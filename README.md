@@ -1,16 +1,6 @@
 # Alt-F-Tetra
 
-A modern, trademark-safe, **100% deterministic**, maximally configurable block-stacking game engine, star-gated Sentinel campaign, and decentralized multiplayer platform built with Rust, WebAssembly, and TypeScript.
-
-## Highlights
-
-- **100% Deterministic Headless Core (`crates/core`):** `#![no_std]`-friendly, `#![forbid(unsafe_code)]`, Q16.16 fixed-point arithmetic (`Fixed16`, zero floats), and separate seeded `ChaCha8Rng` streams for piece generation vs. garbage hole generation.
-- **Content-Addressed JSON Rulesets (`rulesets/`):** Board geometry, custom polyominoes, bag/history/weighted randomizers, SRS/SRS+/ARS/custom kicks, 3-corner T-spin & immobile all-spin detection, gravity curves, lock delay/resets, combat/garbage rules, and win conditions driven by a canonical SHA-256-hashed manifest.
-- **Star-Gated Campaign (*The Grid Protocol*):** 5 star-gated Sectors (25 handcrafted missions + 5 deterministic Sentinel bosses) backed by `ScenarioConfig` (`initial_board`, `fixed_queue`, `SentinelConfig`) inside `crates/core`, so every campaign clear and boss fight is 100% replay-verifiable.
-- **Solo Modes, Procedural Audio & Accessibility:** 40-Line Sprint, 2-Minute Blitz, Cheese Dig, Master 20G, Pentomino Chaos, UTC-seeded Daily Mutator, Web Audio synth SFX driven by `SimEvent`s, Handling presets, Colorblind-safe pattern palette, and Reduced Motion mode.
-- **Decentralized Multiplayer:** Local Ed25519 identities, commit-reveal RNG seed agreement (`SHA256(sorted_nonces)`), WebRTC DataChannel P2P with WebSocket relay fallback, periodic `state_hash()` desync detection, and federated room discovery (`/federation/rooms`).
-
----
+Block stacker
 
 ## Quick Start
 
