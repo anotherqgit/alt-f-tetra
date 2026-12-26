@@ -491,7 +491,7 @@ export class MultiplayerController {
     this.readConfigInputs();
     const preUrl = (document.getElementById("mp-server-url-pre") as HTMLInputElement).value.trim();
     const inUrl = (document.getElementById("mp-server-url") as HTMLInputElement).value.trim();
-    const url = preUrl || inUrl || "ws://localhost:8080/ws";
+    const url = preUrl || inUrl || "wss://alt-f-tetra-relay-server.hostless.app/ws";
     (document.getElementById("mp-server-url") as HTMLInputElement).value = url;
     this.roomId = code.trim().toUpperCase();
 
