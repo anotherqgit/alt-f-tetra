@@ -1,5 +1,5 @@
 # Multi-stage Dockerfile for self-hosting Alt-F-Tetra relay-server
-FROM rust:1.85-slim AS builder
+FROM rust:slim-bookworm AS builder
 WORKDIR /app
 
 COPY Cargo.toml Cargo.lock ./
@@ -18,4 +18,4 @@ COPY --from=builder /app/target/release/alt-f-tetra-relay-server /usr/local/bin/
 
 EXPOSE 8080
 ENTRYPOINT ["alt-f-tetra-relay-server"]
-CMD ["--bind", "0.0.0.0:8080", "--server-id", "alt-f-tetra-community-node"]
+CMD ["--server-id", "alt-f-tetra-community-node"]

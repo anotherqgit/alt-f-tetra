@@ -114,6 +114,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .allow_headers(Any);
 
     Router::new()
+        .route("/", get(health_handler))
         .route("/health", get(health_handler))
         .route("/federation/rooms", get(federation_rooms_handler))
         .route("/ws", get(ws_handler))
@@ -928,8 +929,9 @@ async fn run_federation_gossip(state: Arc<AppState>) {
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
-    let mut bind_addr = String::from("0.0.0.0:8080");
-    let mut server_id = String::from("alt-f-tetra-relay-local");
+    let default_port = env::var("PORT").unwrap_or_else(|_| String::from("8080"));
+    let mut bind_addr = format!("0.0.0.0:{default_port}");
+    let mut server_id = env::var("SERVER_ID").unwrap_or_else(|_| String::from("alt-f-tetra-relay-local"));
     let mut peer_urls: Vec<String> = Vec::new();
 
     let mut i = 0;
