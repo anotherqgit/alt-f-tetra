@@ -374,13 +374,16 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 
             ClientMessage::SeedCommit {
                 room_id,
-                pubkey,
+                pubkey: _,
                 commit_hex,
                 signature_hex,
             } => {
+                let Some(auth_pk) = current_pubkey.clone() else {
+                    continue;
+                };
                 if let Some(sig) = &signature_hex {
                     let payload = commit_signing_payload(&room_id, &commit_hex);
-                    if let Err(e) = verify_ed25519(&pubkey, &payload, sig) {
+                    if let Err(e) = verify_ed25519(&auth_pk, &payload, sig) {
                         let _ = tx.send(ServerMessage::Error {
                             message: format!("commit signature rejected: {e}"),
                         });
@@ -389,14 +392,25 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 }
                 let mut rooms = state.rooms.write().await;
                 if let Some(room) = rooms.get_mut(&room_id) {
+                    if room.round_active {
+                        continue;
+                    }
+                    // Only the room host may initiate a fresh match start
+                    if room.commit_reveal.commits.is_empty() && auth_pk != room.host_pubkey {
+                        let _ = tx.send(ServerMessage::SystemNotice {
+                            room_id,
+                            text: String::from("Only the host can start the match."),
+                        });
+                        continue;
+                    }
                     room.commit_reveal
-                        .record_commit(pubkey.clone(), commit_hex.clone());
+                        .record_commit(auth_pk.clone(), commit_hex.clone());
                     let expected = room.peer_pubkeys();
                     let all_committed = room.commit_reveal.all_committed(&expected);
                     room.broadcast(
                         &ServerMessage::SeedCommitted {
                             room_id: room_id.clone(),
-                            pubkey,
+                            pubkey: auth_pk,
                             commit_hex,
                             all_committed,
                         },
@@ -407,13 +421,16 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 
             ClientMessage::SeedReveal {
                 room_id,
-                pubkey,
+                pubkey: _,
                 nonce_hex,
                 signature_hex,
             } => {
+                let Some(auth_pk) = current_pubkey.clone() else {
+                    continue;
+                };
                 if let Some(sig) = &signature_hex {
                     let payload = reveal_signing_payload(&room_id, &nonce_hex);
-                    if let Err(e) = verify_ed25519(&pubkey, &payload, sig) {
+                    if let Err(e) = verify_ed25519(&auth_pk, &payload, sig) {
                         let _ = tx.send(ServerMessage::Error {
                             message: format!("reveal signature rejected: {e}"),
                         });
@@ -422,7 +439,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 }
                 let mut rooms = state.rooms.write().await;
                 if let Some(room) = rooms.get_mut(&room_id) {
-                    if let Err(e) = room.commit_reveal.record_reveal(&pubkey, nonce_hex) {
+                    if let Err(e) = room.commit_reveal.record_reveal(&auth_pk, nonce_hex) {
                         let _ = tx.send(ServerMessage::Error {
                             message: format!("seed reveal error: {e}"),
                         });
@@ -656,6 +673,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     "abort" => {
                         room.round_active = false;
                         room.turn_owner = None;
+                        room.scores.clear();
                         room.commit_reveal.clear();
                         room.broadcast(
                             &ServerMessage::MatchAborted {

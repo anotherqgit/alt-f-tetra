@@ -74,6 +74,9 @@ export class MultiplayerController {
   private hostPubkey = "";
   private remotePubkey: string | null = null;
   private pendingNonceHex: string | null = null;
+  private revealSent = false;
+  private roundActive = false;
+  private nextRoundTimer: number | null = null;
   private opponentGame: WasmGame | null = null;
   private oppCanvas = document.getElementById("opponent-canvas") as HTMLCanvasElement;
   private oppCtx = this.oppCanvas.getContext("2d")!;
@@ -120,10 +123,15 @@ export class MultiplayerController {
       }
     });
     document.getElementById("btn-mp-ready")!.addEventListener("click", () => {
-      void this.startCommitReveal();
+      if (!this.isHost()) {
+        this.log("Only the room host can start the match.");
+        return;
+      }
+      void this.startCommitReveal(false);
     });
     document.getElementById("btn-mp-ready-toggle")!.addEventListener("click", () => {
       this.myConfig.ready = !this.myConfig.ready;
+      this.updateReadyButtonUI();
       this.syncMyConfigToServer();
     });
     document.getElementById("btn-mp-apply-rules")!.addEventListener("click", () => {
@@ -255,8 +263,25 @@ export class MultiplayerController {
     }
   }
 
+  private updateReadyButtonUI(): void {
+    const btn = document.getElementById("btn-mp-ready-toggle") as HTMLButtonElement | null;
+    if (!btn) return;
+    btn.textContent = this.myConfig.ready ? "Ready ✓" : "Ready";
+    btn.classList.toggle("primary", this.myConfig.ready);
+  }
+
+  private resetCommitState(): void {
+    this.pendingNonceHex = null;
+    this.revealSent = false;
+    if (this.nextRoundTimer !== null) {
+      window.clearTimeout(this.nextRoundTimer);
+      this.nextRoundTimer = null;
+    }
+  }
+
   private updateHostPermissions(): void {
     const host = this.isHost();
+    const inRoom = Boolean(this.ws && this.ws.readyState === WebSocket.OPEN);
     const roleBadge = document.getElementById("mp-role-badge")!;
     roleBadge.textContent = host ? "Host" : "Member";
     roleBadge.className = host ? "badge badge-ok" : "badge";
@@ -270,7 +295,12 @@ export class MultiplayerController {
       "btn-mp-apply-rules",
     ]) {
       const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | HTMLButtonElement | null;
-      if (el) el.disabled = !host;
+      if (el) el.disabled = !host || !inRoom;
+    }
+    const startBtn = document.getElementById("btn-mp-ready") as HTMLButtonElement | null;
+    if (startBtn) {
+      startBtn.disabled = !host || !inRoom || this.roundActive;
+      startBtn.textContent = host ? (this.roundActive ? "In Match..." : "Start Match") : "Waiting for Host";
     }
     const abortBtn = document.getElementById("btn-mp-abort")!;
     abortBtn.style.display = host ? "inline-flex" : "none";
@@ -479,20 +509,23 @@ export class MultiplayerController {
   private setInRoomUI(inRoom: boolean): void {
     document.getElementById("mp-room-settings-wrap")!.style.display = inRoom ? "block" : "none";
     document.getElementById("mp-server-prejoin")!.style.display = inRoom ? "none" : "block";
-    (document.getElementById("btn-mp-ready") as HTMLButtonElement).disabled = !inRoom;
     (document.getElementById("btn-mp-ready-toggle") as HTMLButtonElement).disabled = !inRoom;
     (document.getElementById("btn-mp-disconnect") as HTMLButtonElement).disabled = !inRoom;
     (document.getElementById("btn-mp-chat-send") as HTMLButtonElement).disabled = !inRoom;
-    if (inRoom) this.updateHostPermissions();
+    this.updateReadyButtonUI();
+    this.updateHostPermissions();
   }
 
   async connectAndJoin(code: string): Promise<void> {
     this.disconnect();
     this.readConfigInputs();
+    this.myConfig.ready = false;
+    this.updateReadyButtonUI();
     const preUrl = (document.getElementById("mp-server-url-pre") as HTMLInputElement).value.trim();
     const inUrl = (document.getElementById("mp-server-url") as HTMLInputElement).value.trim();
     const url = preUrl || inUrl || "wss://alt-f-tetra-relay-server.hostless.app/ws";
     (document.getElementById("mp-server-url") as HTMLInputElement).value = url;
+    (document.getElementById("mp-server-url-pre") as HTMLInputElement).value = url;
     this.roomId = code.trim().toUpperCase();
 
     const shareUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(this.roomId)}`;
@@ -540,6 +573,8 @@ export class MultiplayerController {
   }
 
   disconnect(): void {
+    this.resetCommitState();
+    this.roundActive = false;
     this.dc?.close();
     this.dc = null;
     this.pc?.close();
@@ -548,10 +583,12 @@ export class MultiplayerController {
       this.ws.close();
       this.ws = null;
     }
+    this.hostPubkey = "";
     this.remotePubkey = null;
     this.opponentGame = null;
     this.players.clear();
     this.scores = {};
+    this.myConfig.ready = false;
     this.renderRoster();
     this.setInRoomUI(false);
     this.setDesyncBadge("sync: —", "idle");
@@ -597,9 +634,15 @@ export class MultiplayerController {
     }
   }
 
-  async startCommitReveal(): Promise<void> {
-    this.pendingNonceHex = randomHex(32);
-    const commitHex = await sha256Hex(hexToBytes(this.pendingNonceHex));
+  async startCommitReveal(autoResponse = false): Promise<void> {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.pendingNonceHex || this.roundActive) return;
+    if (!autoResponse && !this.isHost()) return;
+
+    const nonceHex = randomHex(32);
+    this.pendingNonceHex = nonceHex;
+    this.revealSent = false;
+    const commitHex = await sha256Hex(hexToBytes(nonceHex));
     const sig = await this.identity.signHex(`alt-f-tetra:commit:${this.roomId}:${commitHex}`);
     this.sendWs({
       type: "seed_commit",
@@ -608,12 +651,16 @@ export class MultiplayerController {
       commit_hex: commitHex,
       signature_hex: sig,
     });
-    this.log("Ready to start match...");
+    if (!autoResponse) {
+      this.log("Starting match (syncing seed with room)...");
+    }
   }
 
   private async handleServerMessage(msg: Record<string, unknown>): Promise<void> {
     switch (msg.type) {
       case "room_state": {
+        this.resetCommitState();
+        this.roundActive = false;
         this.hostPubkey = String(msg.host_pubkey ?? "");
         this.turnBasedPieces = Number(msg.turn_based_pieces ?? 0);
         this.firstTo = Number(msg.first_to ?? 3);
@@ -651,6 +698,7 @@ export class MultiplayerController {
       }
 
       case "room_rules_updated": {
+        this.resetCommitState();
         this.turnBasedPieces = Number(msg.turn_based_pieces ?? 0);
         this.firstTo = Number(msg.first_to ?? 3);
         this.timeControlSecs = Number(msg.time_control_secs ?? 0);
@@ -682,6 +730,13 @@ export class MultiplayerController {
       }
 
       case "match_aborted": {
+        this.resetCommitState();
+        this.roundActive = false;
+        this.scores = {};
+        this.myConfig.ready = false;
+        this.updateReadyButtonUI();
+        this.updateHostPermissions();
+        this.updateFtDisplay();
         this.host.setMultiplayerMatchState(false, 0);
         this.host.setChessTurnState(0, true);
         this.log(`Match aborted: ${String(msg.reason)}`);
@@ -704,6 +759,7 @@ export class MultiplayerController {
       }
 
       case "peer_joined": {
+        this.resetCommitState();
         const pk = String(msg.pubkey);
         const cfg = (msg.config as PlayerConfig) ?? loadMyPlayerConfig();
         this.players.set(pk, cfg);
@@ -726,26 +782,38 @@ export class MultiplayerController {
       }
 
       case "peer_left": {
+        this.resetCommitState();
         const pk = String(msg.pubkey);
         this.players.delete(pk);
         this.renderRoster();
         this.log("A player left the room.");
         if (this.remotePubkey === pk) {
-          this.remotePubkey = null;
           this.dc?.close();
           this.pc?.close();
+          this.remotePubkey =
+            Array.from(this.players.keys()).find((id) => id !== this.identity.pubkeyHex) ?? null;
+          if (this.remotePubkey) {
+            void this.initiateWebRtcIfOfferer(this.remotePubkey);
+          }
         }
         break;
       }
 
       case "seed_committed": {
-        if (msg.all_committed && this.pendingNonceHex) {
-          const sig = await this.identity.signHex(`alt-f-tetra:reveal:${this.roomId}:${this.pendingNonceHex}`);
+        // When Host initiates a match start, non-host peers automatically commit their nonce
+        // so 1 click from Host starts the match while keeping full commit-reveal RNG fairness!
+        if (!this.pendingNonceHex && !this.roundActive) {
+          await this.startCommitReveal(true);
+        }
+        if (msg.all_committed && this.pendingNonceHex && !this.revealSent) {
+          this.revealSent = true;
+          const nonce = this.pendingNonceHex;
+          const sig = await this.identity.signHex(`alt-f-tetra:reveal:${this.roomId}:${nonce}`);
           this.sendWs({
             type: "seed_reveal",
             room_id: this.roomId,
             pubkey: this.identity.pubkeyHex,
-            nonce_hex: this.pendingNonceHex,
+            nonce_hex: nonce,
             signature_hex: sig,
           });
         }
@@ -753,6 +821,9 @@ export class MultiplayerController {
       }
 
       case "seed_agreed": {
+        this.resetCommitState();
+        this.roundActive = true;
+        this.updateHostPermissions();
         const seedHex = String(msg.seed_hex);
         this.roundLostSent = false;
         this.turnSeq = 0;
@@ -792,6 +863,8 @@ export class MultiplayerController {
       }
 
       case "round_ended": {
+        this.resetCommitState();
+        this.roundActive = false;
         this.scores = (msg.scores as Record<string, number>) ?? {};
         this.firstTo = Number(msg.first_to ?? this.firstTo);
         this.updateFtDisplay();
@@ -800,6 +873,9 @@ export class MultiplayerController {
 
         if (matchWinner) {
           const iWon = matchWinner === this.identity.pubkeyHex;
+          this.myConfig.ready = false;
+          this.updateReadyButtonUI();
+          this.updateHostPermissions();
           this.host.setMultiplayerMatchState(false, 0);
           this.host.showCalloutText(iWon ? `VICTORY (FT${this.firstTo})!` : `MATCH LOST (FT${this.firstTo})`);
           this.log(iWon ? `You won the FT${this.firstTo} set!` : `Opponent won the FT${this.firstTo} set.`);
@@ -808,11 +884,15 @@ export class MultiplayerController {
         } else {
           const iWonRound = roundWinner === this.identity.pubkeyHex;
           this.host.showCalloutText(iWonRound ? "ROUND WON! NEXT ROUND..." : "ROUND LOST! NEXT ROUND...");
-          window.setTimeout(() => {
-            if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-              void this.startCommitReveal();
-            }
-          }, 1500);
+          // Only Host initiates the next round's commit; other peers auto-commit on seed_committed
+          if (this.isHost()) {
+            this.nextRoundTimer = window.setTimeout(() => {
+              this.nextRoundTimer = null;
+              if (this.ws && this.ws.readyState === WebSocket.OPEN && !this.roundActive) {
+                void this.startCommitReveal(false);
+              }
+            }, 1500);
+          }
         }
         break;
       }
