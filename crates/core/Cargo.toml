@@ -1,0 +1,18 @@
+[package]
+name = "alt-f-tetra-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "100% deterministic, no_std-friendly headless block-stacking simulation core for Alt-F-Tetra"
+
+[features]
+default = ["std"]
+std = ["serde/std", "serde_json/std", "sha2/std", "hex/std"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+rand_core = { workspace = true }
+rand_chacha = { workspace = true }
+hex = { workspace = true }

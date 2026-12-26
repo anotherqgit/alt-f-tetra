@@ -1,0 +1,259 @@
+import standardModern from "../../rulesets/standard-modern.json";
+import classicHeavy from "../../rulesets/classic-heavy.json";
+import pentominoChaos from "../../rulesets/pentomino-chaos.json";
+import cylinderWrap from "../../rulesets/cylinder-wrap.json";
+import cascadeBombs from "../../rulesets/cascade-bombs.json";
+import phantomInvisible from "../../rulesets/phantom-invisible.json";
+import lavaSqueeze from "../../rulesets/lava-squeeze.json";
+import twinWells from "../../rulesets/twin-wells.json";
+import armoredSiege from "../../rulesets/armored-siege.json";
+import iceFinesse from "../../rulesets/ice-finesse.json";
+import rhythmPulse from "../../rulesets/rhythm-pulse.json";
+import chaosDecay from "../../rulesets/chaos-decay.json";
+import zeroRotSculptor from "../../rulesets/zero-rot-sculptor.json";
+import { sha256Hex } from "./identity";
+import type { Ruleset, ScenarioConfig, SoloModeId } from "./types";
+
+export const BUILTIN_RULESETS: Record<string, Ruleset> = {
+  "standard-modern": standardModern as unknown as Ruleset,
+  "classic-heavy": classicHeavy as unknown as Ruleset,
+  "pentomino-chaos": pentominoChaos as unknown as Ruleset,
+  "cylinder-wrap": cylinderWrap as unknown as Ruleset,
+  "cascade-bombs": cascadeBombs as unknown as Ruleset,
+  "phantom-invisible": phantomInvisible as unknown as Ruleset,
+  "lava-squeeze": lavaSqueeze as unknown as Ruleset,
+  "twin-wells": twinWells as unknown as Ruleset,
+  "armored-siege": armoredSiege as unknown as Ruleset,
+  "ice-finesse": iceFinesse as unknown as Ruleset,
+  "rhythm-pulse": rhythmPulse as unknown as Ruleset,
+  "chaos-decay": chaosDecay as unknown as Ruleset,
+  "zero-rot-sculptor": zeroRotSculptor as unknown as Ruleset,
+};
+
+export function encodeRulesetUrlHash(rulesetJson: string): string {
+  const bytes = new TextEncoder().encode(rulesetJson);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  const b64 = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `#ruleset=${b64}`;
+}
+
+export function decodeRulesetFromUrlHash(hash: string): string | null {
+  if (!hash.startsWith("#ruleset=")) return null;
+  try {
+    let b64 = hash.slice("#ruleset=".length).replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4 !== 0) b64 += "=";
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+export function describeRulesetDiff(rs: Ruleset): string {
+  const std = BUILTIN_RULESETS["standard-modern"];
+  const diffs: string[] = [];
+  if (rs.board.width !== std.board.width || rs.board.height !== std.board.height) {
+    diffs.push(`Board ${rs.board.width}×${rs.board.height}`);
+  }
+  if (rs.pieces.length !== std.pieces.length) diffs.push(`${rs.pieces.length} Pieces`);
+  if (rs.rotation.kick_table.type !== std.rotation.kick_table.type) {
+    diffs.push(`Kicks: ${rs.rotation.kick_table.type.toUpperCase()}`);
+  }
+  if (rs.rotation.spin_detection !== std.rotation.spin_detection) {
+    diffs.push(`Spins: ${rs.rotation.spin_detection}`);
+  }
+  const m = rs.mechanics as Record<string, unknown> | undefined;
+  if (m) {
+    if (m.wrap_x) diffs.push("Cylinder Wrap");
+    if (m.cascade_gravity) diffs.push("Cascade");
+    if (Number(m.garbage_holes_per_line ?? 1) > 1) diffs.push(`${m.garbage_holes_per_line}-Hole Garbage`);
+    if (Number(m.invisible_after_ticks ?? 0) > 0) diffs.push("Invisible");
+    if (m.split_column !== undefined && m.split_column !== null) diffs.push("Split Board");
+    if (Number(m.bpm_auto_drop_ticks ?? 0) > 0) diffs.push("BPM Lock");
+  }
+  return diffs.length > 0 ? diffs.join(" · ") : "Standard Modern rules";
+}
+
+function makeCheeseRows(width: number, rows: number, seedNum: number): string[] {
+  const out: string[] = [];
+  let s = seedNum >>> 0;
+  let lastHole = -1;
+  for (let r = 0; r < rows; r++) {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    let hole = s % width;
+    if (hole === lastHole) hole = (hole + 1) % width;
+    lastHole = hole;
+    let row = "";
+    for (let x = 0; x < width; x++) row += x === hole ? "." : "#";
+    out.push(row);
+  }
+  return out;
+}
+
+export async function buildSoloModeConfig(mode: SoloModeId): Promise<{
+  ruleset: Ruleset;
+  scenario?: ScenarioConfig;
+  seedHex?: string;
+  label: string;
+}> {
+  if (BUILTIN_RULESETS[mode]) {
+    const rs = structuredClone(BUILTIN_RULESETS[mode]);
+    return { ruleset: rs, label: rs.name };
+  }
+
+  switch (mode) {
+    case "sprint-40": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "40-Line Sprint";
+      rs.gravity.curve = [{ at: 0, rows_per_tick: 1092 }];
+      rs.win_condition = { type: "sprint_lines", target_lines: 40 };
+      return { ruleset: rs, label: "40-Line Sprint" };
+    }
+    case "blitz-2m": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "2-Minute Blitz";
+      rs.win_condition = { type: "blitz_ticks", max_ticks: 7200 };
+      return { ruleset: rs, label: "2-Minute Blitz" };
+    }
+    case "cheese-20": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Cheese Dig (10L)";
+      rs.combat.garbage_messiness = 100;
+      rs.win_condition = { type: "cheese_race", target_garbage_lines: 10 };
+      return {
+        ruleset: rs,
+        scenario: { initial_board: makeCheeseRows(10, 10, Date.now() & 0xffff) },
+        label: "Cheese Dig (10L)",
+      };
+    }
+    case "master-20g": {
+      const rs = structuredClone(BUILTIN_RULESETS["classic-heavy"]);
+      rs.name = "Master 20G Survival";
+      rs.gravity.curve = [{ at: 0, rows_per_tick: 1310720 }];
+      return { ruleset: rs, label: "Master 20G" };
+    }
+    case "sculptor": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Sculptor Silhouette";
+      rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
+      rs.mechanics = {
+        sculptor_target_rows: [
+          "...####...",
+          "..######..",
+        ],
+      };
+      return { ruleset: rs, label: "Sculptor (Build the Pyramid)" };
+    }
+    case "grid-run": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Grid Run · Wave 1";
+      rs.win_condition = { type: "sprint_lines", target_lines: 10 };
+      return { ruleset: rs, label: "Grid Run · Wave 1" };
+    }
+    case "daily-mutator": {
+      const today = new Date().toISOString().slice(0, 10);
+      const seedHex = await sha256Hex(new TextEncoder().encode(`alt-f-tetra:daily:${today}`));
+      const keys = Object.keys(BUILTIN_RULESETS);
+      const pickKey = keys[parseInt(seedHex.slice(0, 2), 16) % keys.length];
+      const rs = structuredClone(BUILTIN_RULESETS[pickKey]);
+      rs.name = `Daily Challenge (${today})`;
+      rs.win_condition = { type: "blitz_ticks", max_ticks: 5400 };
+      return { ruleset: rs, seedHex, label: `Daily · ${rs.name}` };
+    }
+    case "adrenaline-duel": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Adrenaline Duel";
+      rs.win_condition = { type: "blitz_ticks", max_ticks: 5400 };
+      rs.mechanics = {
+        danger_zone_row: 10,
+        vampire_heal_on_clear: true,
+        overdrive_attack_mult_pct: 125,
+        sudden_death_ticks: 3600,
+        garbage_rises_per_n_ticks: 240,
+      };
+      rs.hud_stats = ["time", "lines", "attack", "b2b", "combo", "pps"];
+      return { ruleset: rs, label: "Adrenaline Duel" };
+    }
+    case "vampire-surge": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Vampire Surge";
+      rs.win_condition = { type: "sprint_lines", target_lines: 40 };
+      rs.mechanics = {
+        vampire_heal_on_clear: true,
+        surge_b2b_bank: true,
+        reflect_spin_pct: 100,
+        pc_heals_garbage: true,
+        garbage_rises_per_n_ticks: 210,
+      };
+      rs.hud_stats = ["time", "lines", "attack", "b2b", "combo", "pps"];
+      return { ruleset: rs, label: "Vampire Surge" };
+    }
+    case "no-ghost-pro": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "No-Ghost Pro";
+      rs.win_condition = { type: "sprint_lines", target_lines: 40 };
+      rs.mechanics = {
+        ghost_disabled: true,
+        blind_next_queue: true,
+        extra_spin_bonus_attack: 2,
+        quad_bonus_attack: 2,
+      };
+      return { ruleset: rs, label: "No-Ghost Pro" };
+    }
+    case "instant-lock-blitz": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Instant Lock Blitz";
+      rs.win_condition = { type: "blitz_ticks", max_ticks: 5400 };
+      rs.mechanics = {
+        lock_on_ground_instant: true,
+        no_soft_drop: true,
+        double_gravity_on_combo: true,
+        piece_lock_score_bonus: 50,
+      };
+      return { ruleset: rs, label: "Instant Lock Blitz" };
+    }
+    case "survival-drip": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Survival Drip";
+      rs.win_condition = { type: "survival" };
+      rs.mechanics = {
+        garbage_rises_per_n_ticks: 180,
+        garbage_holes_per_line: 2,
+        freeze_gravity_on_spin_ticks: 90,
+        spin_keeps_combo: true,
+      };
+      rs.hud_stats = ["time", "lines", "attack", "b2b", "combo", "pps"];
+      return { ruleset: rs, label: "Survival Drip" };
+    }
+    case "earthquake-shift": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Earthquake Shift";
+      rs.win_condition = { type: "sprint_lines", target_lines: 30 };
+      rs.mechanics = {
+        quake_shift_every_n_pieces: 5,
+        sticky_walls: true,
+        combo_shield_pieces: 2,
+      };
+      return { ruleset: rs, label: "Earthquake Shift" };
+    }
+    case "reverse-brain": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Reverse Brain-Teaser";
+      rs.win_condition = { type: "sprint_lines", target_lines: 25 };
+      rs.mechanics = {
+        reverse_controls_every_n_pieces: 4,
+        mirror_piece_spawn: true,
+        limited_rotations_per_piece: 2,
+      };
+      return { ruleset: rs, label: "Reverse Brain-Teaser" };
+    }
+    case "free-play":
+    default: {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      return { ruleset: rs, label: "Free Play" };
+    }
+  }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "alt-f-tetra-core-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "wasm-bindgen bindings for alt-f-tetra-core simulation, campaign scenarios, and replay verification"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+alt-f-tetra-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+hex = { workspace = true }
+wasm-bindgen = { workspace = true }

@@ -1,0 +1,746 @@
+{
+  "schema_version": 1,
+  "name": "Cylinder Wrap",
+  "tick_rate_hz": 60,
+  "board": {
+    "width": 10,
+    "height": 20,
+    "buffer_height": 20
+  },
+  "pieces": [
+    {
+      "name": "I",
+      "color": 65535,
+      "orientations": [
+        [
+          {
+            "x": -1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": 2,
+            "y": 0
+          }
+        ],
+        [
+          {
+            "x": 1,
+            "y": 1
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": -1
+          },
+          {
+            "x": 1,
+            "y": -2
+          }
+        ],
+        [
+          {
+            "x": -1,
+            "y": -1
+          },
+          {
+            "x": 0,
+            "y": -1
+          },
+          {
+            "x": 1,
+            "y": -1
+          },
+          {
+            "x": 2,
+            "y": -1
+          }
+        ],
+        [
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": -1
+          },
+          {
+            "x": 0,
+            "y": -2
+          }
+        ]
+      ],
+      "spawn_offset": {
+        "x": 0,
+        "y": 0
+      },
+      "pivot_2x": {
+        "x": 1,
+        "y": -1
+      },
+      "is_t_piece": false,
+      "kick_group": "I"
+    },
+    {
+      "name": "O",
+      "color": 16776960,
+      "orientations": [
+        [
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 1,
+            "y": 1
+          }
+        ],
+        [
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 1,
+            "y": 1
+          }
+        ],
+        [
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 1,
+            "y": 1
+          }
+        ],
+        [
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 1,
+            "y": 1
+          }
+        ]
+      ],
+      "spawn_offset": {
+        "x": 0,
+        "y": 0
+      },
+      "pivot_2x": {
+        "x": 1,
+        "y": 1
+      },
+      "is_t_piece": false,
+      "kick_group": "O"
+    },
+    {
+      "name": "T",
+      "color": 10494192,
+      "orientations": [
+        [
+          {
+            "x": -1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 1
+          }
+        ],
+        [
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": -1
+          },
+          {
+            "x": 1,
+            "y": 0
+          }
+        ],
+        [
+          {
+            "x": -1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": -1
+          }
+        ],
+        [
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": -1
+          },
+          {
+            "x": -1,
+            "y": 0
+          }
+        ]
+      ],
+      "spawn_offset": {
+        "x": 0,
+        "y": 0
+      },
+      "pivot_2x": {
+        "x": 0,
+        "y": 0
+      },
+      "is_t_piece": true,
+      "kick_group": "default"
+    },
+    {
+      "name": "S",
+      "color": 65280,
+      "orientations": [
+        [
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 1,
+            "y": 1
+          },
+          {
+            "x": -1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 0
+          }
+        ],
+        [
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": -1
+          }
+        ],
+        [
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": -1,
+            "y": -1
+          },
+          {
+            "x": 0,
+            "y": -1
+          }
+        ],
+        [
+          {
+            "x": -1,
+            "y": 1
+          },
+          {
+            "x": -1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": -1
+          }
+        ]
+      ],
+      "spawn_offset": {
+        "x": 0,
+        "y": 0
+      },
+      "pivot_2x": {
+        "x": 0,
+        "y": 0
+      },
+      "is_t_piece": false,
+      "kick_group": "default"
+    },
+    {
+      "name": "Z",
+      "color": 16711680,
+      "orientations": [
+        [
+          {
+            "x": -1,
+            "y": 1
+          },
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          }
+        ],
+        [
+          {
+            "x": 1,
+            "y": 1
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": -1
+          }
+        ],
+        [
+          {
+            "x": -1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": -1
+          },
+          {
+            "x": 1,
+            "y": -1
+          }
+        ],
+        [
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": -1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": -1,
+            "y": -1
+          }
+        ]
+      ],
+      "spawn_offset": {
+        "x": 0,
+        "y": 0
+      },
+      "pivot_2x": {
+        "x": 0,
+        "y": 0
+      },
+      "is_t_piece": false,
+      "kick_group": "default"
+    },
+    {
+      "name": "J",
+      "color": 255,
+      "orientations": [
+        [
+          {
+            "x": -1,
+            "y": 1
+          },
+          {
+            "x": -1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          }
+        ],
+        [
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 1,
+            "y": 1
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": -1
+          }
+        ],
+        [
+          {
+            "x": -1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": -1
+          }
+        ],
+        [
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": -1
+          },
+          {
+            "x": -1,
+            "y": -1
+          }
+        ]
+      ],
+      "spawn_offset": {
+        "x": 0,
+        "y": 0
+      },
+      "pivot_2x": {
+        "x": 0,
+        "y": 0
+      },
+      "is_t_piece": false,
+      "kick_group": "default"
+    },
+    {
+      "name": "L",
+      "color": 16744192,
+      "orientations": [
+        [
+          {
+            "x": 1,
+            "y": 1
+          },
+          {
+            "x": -1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          }
+        ],
+        [
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": -1
+          },
+          {
+            "x": 1,
+            "y": -1
+          }
+        ],
+        [
+          {
+            "x": -1,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": -1,
+            "y": -1
+          }
+        ],
+        [
+          {
+            "x": -1,
+            "y": 1
+          },
+          {
+            "x": 0,
+            "y": 1
+          },
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 0,
+            "y": -1
+          }
+        ]
+      ],
+      "spawn_offset": {
+        "x": 0,
+        "y": 0
+      },
+      "pivot_2x": {
+        "x": 0,
+        "y": 0
+      },
+      "is_t_piece": false,
+      "kick_group": "default"
+    }
+  ],
+  "randomizer": {
+    "type": "7-bag"
+  },
+  "rotation": {
+    "kick_table": {
+      "type": "srs_plus"
+    },
+    "allow_180": true,
+    "spin_detection": "t_spin_plus_all_spin"
+  },
+  "gravity": {
+    "mode": "lines",
+    "curve": [
+      {
+        "at": 0,
+        "rows_per_tick": 1092
+      },
+      {
+        "at": 10,
+        "rows_per_tick": 1638
+      },
+      {
+        "at": 20,
+        "rows_per_tick": 2621
+      },
+      {
+        "at": 40,
+        "rows_per_tick": 4369
+      },
+      {
+        "at": 60,
+        "rows_per_tick": 8192
+      },
+      {
+        "at": 80,
+        "rows_per_tick": 16384
+      },
+      {
+        "at": 100,
+        "rows_per_tick": 32768
+      },
+      {
+        "at": 130,
+        "rows_per_tick": 65536
+      },
+      {
+        "at": 160,
+        "rows_per_tick": 1310720
+      }
+    ],
+    "soft_drop_multiplier": 20,
+    "soft_drop_min_g": 32768
+  },
+  "lock": {
+    "lock_delay_ticks": 30,
+    "reset_mode": "move_reset",
+    "max_lock_resets": 15
+  },
+  "hold": {
+    "enabled": true,
+    "allow_infinite": false
+  },
+  "next_queue_size": 5,
+  "combat": {
+    "attack_table": {
+      "normal_clears": [
+        0,
+        0,
+        1,
+        2,
+        4,
+        6
+      ],
+      "spin_clears": [
+        0,
+        2,
+        4,
+        6,
+        8
+      ],
+      "mini_spin_clears": [
+        0,
+        0,
+        1,
+        2
+      ],
+      "b2b_bonus": 1,
+      "perfect_clear_bonus": 10
+    },
+    "b2b_chaining": true,
+    "combo_table": [
+      0,
+      0,
+      1,
+      1,
+      2,
+      2,
+      3,
+      3,
+      4,
+      4,
+      4,
+      5
+    ],
+    "garbage_messiness": 30,
+    "garbage_delay_ticks": 30,
+    "garbage_cap_per_frame": 8,
+    "passthrough": "none",
+    "canceling": true
+  },
+  "win_condition": {
+    "type": "last_standing"
+  },
+  "mechanics": {
+    "wrap_x": true,
+    "surge_b2b_bank": true,
+    "garbage_holes_per_line": 2
+  }
+}

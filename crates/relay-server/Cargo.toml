@@ -1,0 +1,22 @@
+[package]
+name = "alt-f-tetra-relay-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Self-hostable community signaling, WebSocket relay, and federated room discovery server for Alt-F-Tetra"
+
+[[bin]]
+name = "alt-f-tetra-relay-server"
+path = "src/main.rs"
+
+[dependencies]
+alt-f-tetra-core = { workspace = true, features = ["std"] }
+alt-f-tetra-protocol = { workspace = true }
+serde = { workspace = true, features = ["std"] }
+serde_json = { workspace = true, features = ["std"] }
+hex = { workspace = true, features = ["std"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net"] }
+axum = { version = "0.7", features = ["ws"] }
+tower-http = { version = "0.5", features = ["cors"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

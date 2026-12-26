@@ -1,0 +1,947 @@
+import { WasmGame, hash_ruleset } from "./wasm/alt_f_tetra_core_wasm.js";
+import { hexToBytes, loadOrCreateIdentity, randomHex, sha256Hex, type BrowserIdentity } from "./identity";
+import { renderGame } from "./renderer";
+import { BUILTIN_RULESETS } from "./rulesets";
+import type { RenderSnapshot, Ruleset, ScenarioConfig } from "./types";
+
+export interface PlayerConfig {
+  callsign: string;
+  ready: boolean;
+  team: string;
+  handicap_attack_pct: number;
+  handicap_garbage_delay_ticks: number;
+  start_garbage_lines: number;
+  color_accent: string;
+}
+
+export interface LobbyPlayer {
+  pubkey: string;
+  config: PlayerConfig;
+}
+
+interface MatchHost {
+  getRuleset(): Ruleset;
+  getRulesetJson(): string;
+  getRulesetHash(): string;
+  getStudioRulesetJson(): string;
+  switchTab(target: string): void;
+  resetMatch(seedHex: string, customRulesetJson?: string, scenario?: ScenarioConfig | null): void;
+  queueIncomingGarbage(lines: number): void;
+  setMultiplayerMatchState(active: boolean, timeControlSecs: number): void;
+  setChessTurnState(turnPieces: number, isMyTurn: boolean): void;
+  setFtScoreText(text: string | undefined): void;
+  showCalloutText(text: string): void;
+  onLocalInputFrame?: (tick: number, bits: number, stateHash: string, garbageQueued: number) => void;
+  onLocalAttackSent?: (lines: number) => void;
+  onLocalTurnCompleted?: () => void;
+  onLocalToppedOut?: () => void;
+  onLeaveToMenu?: () => void;
+}
+
+function generateRoomCode(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => alphabet[b % alphabet.length])
+    .join("");
+}
+
+function loadMyPlayerConfig(): PlayerConfig {
+  try {
+    const raw = localStorage.getItem("alt-f-tetra.mp.config");
+    if (raw) return JSON.parse(raw) as PlayerConfig;
+  } catch {
+    // ignore
+  }
+  return {
+    callsign: "Player",
+    ready: false,
+    team: "FFA",
+    handicap_attack_pct: 100,
+    handicap_garbage_delay_ticks: 0,
+    start_garbage_lines: 0,
+    color_accent: "#ffffff",
+  };
+}
+
+export class MultiplayerController {
+  private identity!: BrowserIdentity;
+  private ws: WebSocket | null = null;
+  private pc: RTCPeerConnection | null = null;
+  private dc: RTCDataChannel | null = null;
+  private roomId = "";
+  private hostPubkey = "";
+  private remotePubkey: string | null = null;
+  private pendingNonceHex: string | null = null;
+  private opponentGame: WasmGame | null = null;
+  private oppCanvas = document.getElementById("opponent-canvas") as HTMLCanvasElement;
+  private oppCtx = this.oppCanvas.getContext("2d")!;
+  private oppInGameCanvas = document.getElementById("opp-ingame-canvas") as HTMLCanvasElement;
+  private oppInGameCtx = this.oppInGameCanvas.getContext("2d")!;
+  private myConfig: PlayerConfig = loadMyPlayerConfig();
+  private players: Map<string, PlayerConfig> = new Map();
+  private turnBasedPieces = 0;
+  private firstTo = 3;
+  private timeControlSecs = 0;
+  private scores: Record<string, number> = {};
+  private turnSeq = 0;
+  private roundLostSent = false;
+
+  constructor(private host: MatchHost) {}
+
+  private isHost(): boolean {
+    return Boolean(this.hostPubkey && this.hostPubkey === this.identity?.pubkeyHex);
+  }
+
+  async init(): Promise<void> {
+    this.identity = await loadOrCreateIdentity();
+    const shortId = `${this.myConfig.callsign}#${this.identity.pubkeyHex.slice(0, 6)}`;
+    document.getElementById("mp-pubkey-short")!.textContent = `id: ${this.identity.pubkeyHex.slice(0, 8)}`;
+    const menuIdPill = document.getElementById("menu-id-pill");
+    if (menuIdPill) menuIdPill.textContent = `Player: ${shortId}`;
+
+    this.syncConfigInputs();
+
+    document.getElementById("btn-mp-create")!.addEventListener("click", () => {
+      const code = generateRoomCode();
+      (document.getElementById("mp-room-name") as HTMLInputElement).value = code;
+      void this.connectAndJoin(code);
+    });
+    document.getElementById("btn-mp-connect")!.addEventListener("click", () => {
+      const code = (document.getElementById("mp-room-name") as HTMLInputElement).value.trim().toUpperCase();
+      void this.connectAndJoin(code || generateRoomCode());
+    });
+    document.getElementById("btn-mp-copy-url")!.addEventListener("click", async () => {
+      const url = document.getElementById("mp-share-url")!.textContent ?? "";
+      if (url) {
+        await navigator.clipboard?.writeText(url);
+        this.setStatus("Invite link copied!");
+      }
+    });
+    document.getElementById("btn-mp-ready")!.addEventListener("click", () => {
+      void this.startCommitReveal();
+    });
+    document.getElementById("btn-mp-ready-toggle")!.addEventListener("click", () => {
+      this.myConfig.ready = !this.myConfig.ready;
+      this.syncMyConfigToServer();
+    });
+    document.getElementById("btn-mp-apply-rules")!.addEventListener("click", () => {
+      this.applyVersusRules();
+    });
+    document.getElementById("btn-mp-abort")!.addEventListener("click", () => {
+      this.sendModCommand("abort");
+    });
+    document.getElementById("btn-mp-disconnect")!.addEventListener("click", () => {
+      this.disconnect();
+    });
+
+    // Lobby chat & Mid-game chat share the same handler + slash command parser
+    const lobbyInput = document.getElementById("mp-chat-input") as HTMLInputElement;
+    document.getElementById("btn-mp-chat-send")!.addEventListener("click", () => {
+      this.sendChatOrCommand(lobbyInput);
+    });
+    lobbyInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") this.sendChatOrCommand(lobbyInput);
+    });
+
+    const ingameInput = document.getElementById("ingame-chat-input") as HTMLInputElement;
+    document.getElementById("btn-ingame-chat-send")!.addEventListener("click", () => {
+      this.sendChatOrCommand(ingameInput);
+    });
+    ingameInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        this.sendChatOrCommand(ingameInput);
+        ingameInput.blur();
+      }
+    });
+
+    // Sliders
+    document.getElementById("mp-cfg-atk")!.addEventListener("input", (e) => {
+      const val = Number((e.target as HTMLInputElement).value);
+      document.getElementById("val-mp-atk")!.textContent = `${val}%`;
+      this.myConfig.handicap_attack_pct = val;
+      if (this.ws?.readyState === WebSocket.OPEN) this.syncMyConfigToServer();
+    });
+    document.getElementById("mp-cfg-callsign")!.addEventListener("change", () => {
+      this.readConfigInputs();
+      if (this.ws?.readyState === WebSocket.OPEN) this.syncMyConfigToServer();
+    });
+    document.getElementById("mp-vs-ft")!.addEventListener("input", (e) => {
+      document.getElementById("val-mp-ft")!.textContent = `FT${(e.target as HTMLInputElement).value}`;
+    });
+    document.getElementById("mp-vs-turn")!.addEventListener("input", (e) => {
+      const v = Number((e.target as HTMLInputElement).value);
+      document.getElementById("val-mp-turn")!.textContent = v === 0 ? "0" : `${v} pcs`;
+    });
+    document.getElementById("mp-vs-time")!.addEventListener("input", (e) => {
+      const v = Number((e.target as HTMLInputElement).value);
+      document.getElementById("val-mp-time")!.textContent = v === 0 ? "Off" : `${v}s`;
+    });
+    document.getElementById("mp-vs-mess")!.addEventListener("input", (e) => {
+      document.getElementById("val-mp-mess")!.textContent = `${(e.target as HTMLInputElement).value}%`;
+    });
+
+    this.host.onLocalInputFrame = (tick, bits, stateHash, garbageQueued) => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      const includeHash = tick % 60 === 0 ? stateHash : undefined;
+      this.sendGamePacket({
+        type: "input",
+        tick,
+        bits,
+        state_hash: includeHash,
+        garbage_queued: garbageQueued,
+      });
+    };
+
+    this.host.onLocalAttackSent = (lines) => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      const scaled = Math.min(24, Math.floor((lines * this.myConfig.handicap_attack_pct) / 100));
+      if (scaled > 0) this.sendGamePacket({ type: "attack", lines: scaled });
+    };
+
+    this.host.onLocalTurnCompleted = () => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      this.turnSeq++;
+      this.sendWs({
+        type: "turn_ended",
+        room_id: this.roomId,
+        from_pubkey: this.identity.pubkeyHex,
+        turn_seq: this.turnSeq,
+      });
+      this.host.setChessTurnState(this.turnBasedPieces, false);
+    };
+
+    this.host.onLocalToppedOut = () => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN || this.roundLostSent) return;
+      this.roundLostSent = true;
+      this.sendWs({
+        type: "round_lost",
+        room_id: this.roomId,
+      });
+    };
+
+    this.host.onLeaveToMenu = () => {
+      if (this.ws) {
+        this.disconnect();
+        window.history.replaceState(null, "", window.location.pathname);
+      }
+    };
+
+    const params = new URLSearchParams(window.location.search);
+    const urlRoom = params.get("room");
+    if (urlRoom) {
+      const code = urlRoom.trim().toUpperCase();
+      (document.getElementById("mp-room-name") as HTMLInputElement).value = code;
+      this.host.switchTab("multiplayer");
+      void this.connectAndJoin(code);
+    }
+  }
+
+  private syncConfigInputs(): void {
+    (document.getElementById("mp-cfg-callsign") as HTMLInputElement).value = this.myConfig.callsign;
+    (document.getElementById("mp-cfg-atk") as HTMLInputElement).value = String(this.myConfig.handicap_attack_pct);
+    document.getElementById("val-mp-atk")!.textContent = `${this.myConfig.handicap_attack_pct}%`;
+  }
+
+  private readConfigInputs(): void {
+    this.myConfig.callsign =
+      (document.getElementById("mp-cfg-callsign") as HTMLInputElement).value.trim() || "Player";
+    this.myConfig.handicap_attack_pct = Number((document.getElementById("mp-cfg-atk") as HTMLInputElement).value);
+    localStorage.setItem("alt-f-tetra.mp.config", JSON.stringify(this.myConfig));
+    const menuIdPill = document.getElementById("menu-id-pill");
+    if (menuIdPill) {
+      menuIdPill.textContent = `Player: ${this.myConfig.callsign}#${this.identity.pubkeyHex.slice(0, 6)}`;
+    }
+  }
+
+  private updateHostPermissions(): void {
+    const host = this.isHost();
+    const roleBadge = document.getElementById("mp-role-badge")!;
+    roleBadge.textContent = host ? "Host" : "Member";
+    roleBadge.className = host ? "badge badge-ok" : "badge";
+
+    for (const id of [
+      "mp-vs-preset",
+      "mp-vs-ft",
+      "mp-vs-turn",
+      "mp-vs-time",
+      "mp-vs-mess",
+      "btn-mp-apply-rules",
+    ]) {
+      const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | HTMLButtonElement | null;
+      if (el) el.disabled = !host;
+    }
+    const abortBtn = document.getElementById("btn-mp-abort")!;
+    abortBtn.style.display = host ? "inline-flex" : "none";
+  }
+
+  private applyVersusRules(): void {
+    if (!this.isHost()) {
+      this.log("Only the host can change room rules.");
+      return;
+    }
+    const presetKey = (document.getElementById("mp-vs-preset") as HTMLSelectElement).value;
+    let rs: Ruleset;
+    if (presetKey === "custom-studio") {
+      rs = JSON.parse(this.host.getStudioRulesetJson()) as Ruleset;
+    } else {
+      rs = structuredClone(BUILTIN_RULESETS[presetKey] ?? BUILTIN_RULESETS["standard-modern"]);
+    }
+    rs.combat.garbage_messiness = Number((document.getElementById("mp-vs-mess") as HTMLInputElement).value);
+    const turnPieces = Number((document.getElementById("mp-vs-turn") as HTMLInputElement).value);
+    const ft = Number((document.getElementById("mp-vs-ft") as HTMLInputElement).value);
+    const timeSecs = Number((document.getElementById("mp-vs-time") as HTMLInputElement).value);
+
+    // Chess-Turn mode enforces NO gravity (0G)
+    if (turnPieces > 0) {
+      rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
+    }
+
+    this.turnBasedPieces = turnPieces;
+    this.firstTo = ft;
+    this.timeControlSecs = timeSecs;
+    const json = JSON.stringify(rs, null, 2);
+    const rsHash = hash_ruleset(json);
+    this.host.resetMatch(randomHex(32), json);
+    this.sendWs({
+      type: "update_room_rules",
+      room_id: this.roomId,
+      ruleset_hash: rsHash,
+      ruleset_name: rs.name,
+      ruleset_json: json,
+      turn_based_pieces: turnPieces,
+      first_to: ft,
+      time_control_secs: timeSecs,
+    });
+    this.log(
+      `Rules updated: ${rs.name} · FT${ft} · ${turnPieces > 0 ? `Chess-Turn ${turnPieces} pcs (0G)` : "Real-Time"}${timeSecs > 0 ? ` · ${timeSecs}s clock` : ""}`
+    );
+  }
+
+  private sendModCommand(command: string, target?: string): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.sendWs({
+      type: "mod_command",
+      room_id: this.roomId,
+      command,
+      target: target ?? null,
+    });
+  }
+
+  private sendChatOrCommand(input: HTMLInputElement): void {
+    const raw = input.value.trim();
+    if (!raw || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    input.value = "";
+
+    if (raw.startsWith("/")) {
+      const [cmdRaw, ...rest] = raw.slice(1).split(/\s+/);
+      const cmd = (cmdRaw ?? "").toLowerCase();
+      const arg = rest.join(" ").trim();
+      switch (cmd) {
+        case "help":
+          this.log("Commands: /help, /clear | Host: /abort, /kick <name>, /ban <name>, /unban <id>, /mute <name>, /unmute <name>, /host <name>, /ft <1-20>, /chess <0-7>, /time <secs>");
+          return;
+        case "clear":
+          document.getElementById("mp-log")!.textContent = "";
+          document.getElementById("ingame-chat-log")!.textContent = "";
+          return;
+        case "abort":
+          this.sendModCommand("abort");
+          return;
+        case "kick":
+        case "ban":
+        case "unban":
+        case "mute":
+        case "unmute":
+        case "host":
+          if (!arg) {
+            this.log(`Usage: /${cmd} <player>`);
+            return;
+          }
+          this.sendModCommand(cmd, arg);
+          return;
+        case "ft": {
+          const n = Math.max(1, Math.min(20, Number(arg) || 3));
+          (document.getElementById("mp-vs-ft") as HTMLInputElement).value = String(n);
+          document.getElementById("val-mp-ft")!.textContent = `FT${n}`;
+          this.applyVersusRules();
+          return;
+        }
+        case "chess": {
+          const n = Math.max(0, Math.min(7, Number(arg) || 0));
+          (document.getElementById("mp-vs-turn") as HTMLInputElement).value = String(n);
+          document.getElementById("val-mp-turn")!.textContent = n === 0 ? "0" : `${n} pcs`;
+          this.applyVersusRules();
+          return;
+        }
+        case "time": {
+          const n = Math.max(0, Math.min(600, Number(arg) || 0));
+          (document.getElementById("mp-vs-time") as HTMLInputElement).value = String(n);
+          document.getElementById("val-mp-time")!.textContent = n === 0 ? "Off" : `${n}s`;
+          this.applyVersusRules();
+          return;
+        }
+        default:
+          this.log(`Unknown command "/${cmd}". Type /help.`);
+          return;
+      }
+    }
+
+    this.sendWs({
+      type: "room_chat",
+      room_id: this.roomId,
+      pubkey: this.identity.pubkeyHex,
+      callsign: this.myConfig.callsign,
+      text: raw,
+    });
+  }
+
+  private updateFtDisplay(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      this.host.setFtScoreText(undefined);
+      return;
+    }
+    const myScore = this.scores[this.identity.pubkeyHex] ?? 0;
+    const oppScore = this.remotePubkey ? (this.scores[this.remotePubkey] ?? 0) : 0;
+    this.host.setFtScoreText(`FT${this.firstTo} · ${myScore}-${oppScore}`);
+  }
+
+  private syncMyConfigToServer(): void {
+    localStorage.setItem("alt-f-tetra.mp.config", JSON.stringify(this.myConfig));
+    this.players.set(this.identity.pubkeyHex, { ...this.myConfig });
+    this.renderRoster();
+    this.sendWs({
+      type: "update_player_config",
+      room_id: this.roomId,
+      pubkey: this.identity.pubkeyHex,
+      config: this.myConfig,
+    });
+  }
+
+  private renderRoster(): void {
+    const el = document.getElementById("mp-roster")!;
+    if (this.players.size === 0) {
+      el.innerHTML = `<div class="status-msg">No players in room yet.</div>`;
+      return;
+    }
+    el.innerHTML = "";
+    for (const [pk, cfg] of this.players.entries()) {
+      const row = document.createElement("div");
+      row.className = "roster-row";
+      const isMe = pk === this.identity.pubkeyHex;
+      const isHost = pk === this.hostPubkey;
+      row.innerHTML = `
+        <div>
+          <span class="roster-dot" style="background:${cfg.color_accent}"></span>
+          <strong>${cfg.callsign}</strong>${isMe ? " (You)" : ""}${isHost ? " ★ Host" : ""}
+        </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <span class="badge">ATK ${cfg.handicap_attack_pct}%</span>
+          <span class="badge ${cfg.ready ? "badge-ok" : ""}">${cfg.ready ? "READY" : "WAITING"}</span>
+        </div>
+      `;
+      el.appendChild(row);
+    }
+  }
+
+  private log(msg: string): void {
+    const line = `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+    const el = document.getElementById("mp-log")!;
+    el.textContent = (line + el.textContent).slice(0, 4000);
+    const ingameEl = document.getElementById("ingame-chat-log");
+    if (ingameEl) {
+      ingameEl.textContent = (line + ingameEl.textContent).slice(0, 2000);
+    }
+  }
+
+  private setStatus(msg: string): void {
+    document.getElementById("mp-status")!.textContent = msg;
+  }
+
+  private setTransportBadge(text: string, ok = false): void {
+    const el = document.getElementById("mp-transport-badge")!;
+    el.textContent = text;
+    el.className = ok ? "badge badge-ok" : "badge";
+  }
+
+  private setDesyncBadge(text: string, state: "idle" | "ok" | "desync"): void {
+    const el = document.getElementById("mp-desync-badge")!;
+    el.textContent = text;
+    el.className =
+      state === "ok"
+        ? "badge badge-ok"
+        : state === "desync"
+          ? "badge badge-danger"
+          : "badge";
+  }
+
+  private setInRoomUI(inRoom: boolean): void {
+    document.getElementById("mp-room-settings-wrap")!.style.display = inRoom ? "block" : "none";
+    document.getElementById("mp-server-prejoin")!.style.display = inRoom ? "none" : "block";
+    (document.getElementById("btn-mp-ready") as HTMLButtonElement).disabled = !inRoom;
+    (document.getElementById("btn-mp-ready-toggle") as HTMLButtonElement).disabled = !inRoom;
+    (document.getElementById("btn-mp-disconnect") as HTMLButtonElement).disabled = !inRoom;
+    (document.getElementById("btn-mp-chat-send") as HTMLButtonElement).disabled = !inRoom;
+    if (inRoom) this.updateHostPermissions();
+  }
+
+  async connectAndJoin(code: string): Promise<void> {
+    this.disconnect();
+    this.readConfigInputs();
+    const preUrl = (document.getElementById("mp-server-url-pre") as HTMLInputElement).value.trim();
+    const inUrl = (document.getElementById("mp-server-url") as HTMLInputElement).value.trim();
+    const url = preUrl || inUrl || "ws://localhost:8080/ws";
+    (document.getElementById("mp-server-url") as HTMLInputElement).value = url;
+    this.roomId = code.trim().toUpperCase();
+
+    const shareUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(this.roomId)}`;
+    window.history.replaceState(null, "", `?room=${encodeURIComponent(this.roomId)}`);
+    document.getElementById("mp-share-url")!.textContent = shareUrl;
+    document.getElementById("mp-share-row")!.style.display = "flex";
+
+    this.setStatus(`Joining room ${this.roomId}...`);
+    const ws = new WebSocket(url);
+    this.ws = ws;
+
+    ws.onopen = async () => {
+      this.setStatus(`In room ${this.roomId}`);
+      this.setTransportBadge("connected", true);
+      const rsHash = this.host.getRulesetHash();
+      const sig = await this.identity.signHex(`alt-f-tetra:join:${this.roomId}:${rsHash}`);
+      this.sendWs({
+        type: "join_room",
+        room_id: this.roomId,
+        pubkey: this.identity.pubkeyHex,
+        ruleset_hash: rsHash,
+        ruleset_name: this.host.getRuleset().name,
+        ruleset_json: this.host.getRulesetJson(),
+        signature_hex: sig,
+        player_config: this.myConfig,
+      });
+    };
+
+    ws.onmessage = (ev) => {
+      void this.handleServerMessage(JSON.parse(String(ev.data)));
+    };
+
+    ws.onerror = () => {
+      this.setStatus("Could not reach server. Start alt-f-tetra-relay-server locally or check the URL.");
+    };
+
+    ws.onclose = () => {
+      this.setStatus("Left room.");
+      this.setTransportBadge("offline", false);
+      this.setInRoomUI(false);
+      document.getElementById("opp-ingame-wrap")!.style.display = "none";
+      this.host.setMultiplayerMatchState(false, 0);
+      this.host.setChessTurnState(0, true);
+    };
+  }
+
+  disconnect(): void {
+    this.dc?.close();
+    this.dc = null;
+    this.pc?.close();
+    this.pc = null;
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+    this.remotePubkey = null;
+    this.opponentGame = null;
+    this.players.clear();
+    this.scores = {};
+    this.renderRoster();
+    this.setInRoomUI(false);
+    this.setDesyncBadge("sync: —", "idle");
+    document.getElementById("mp-share-row")!.style.display = "none";
+    document.getElementById("opp-ingame-wrap")!.style.display = "none";
+    this.host.setMultiplayerMatchState(false, 0);
+    this.host.setChessTurnState(0, true);
+    this.host.setFtScoreText(undefined);
+  }
+
+  private sendWs(msg: Record<string, unknown>): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(msg));
+    }
+  }
+
+  private sendGamePacket(
+    packet:
+      | { type: "input"; tick: number; bits: number; state_hash?: string; garbage_queued?: number }
+      | { type: "attack"; lines: number }
+  ): void {
+    if (this.dc && this.dc.readyState === "open") {
+      this.dc.send(JSON.stringify(packet));
+      return;
+    }
+    if (packet.type === "input") {
+      this.sendWs({
+        type: "relay_input",
+        room_id: this.roomId,
+        pubkey: this.identity.pubkeyHex,
+        tick: packet.tick,
+        input_bits: packet.bits,
+        state_hash: packet.state_hash ?? null,
+        garbage_queued: packet.garbage_queued ?? 0,
+      });
+    } else {
+      this.sendWs({
+        type: "relay_attack",
+        room_id: this.roomId,
+        from_pubkey: this.identity.pubkeyHex,
+        lines: packet.lines,
+      });
+    }
+  }
+
+  async startCommitReveal(): Promise<void> {
+    this.pendingNonceHex = randomHex(32);
+    const commitHex = await sha256Hex(hexToBytes(this.pendingNonceHex));
+    const sig = await this.identity.signHex(`alt-f-tetra:commit:${this.roomId}:${commitHex}`);
+    this.sendWs({
+      type: "seed_commit",
+      room_id: this.roomId,
+      pubkey: this.identity.pubkeyHex,
+      commit_hex: commitHex,
+      signature_hex: sig,
+    });
+    this.log("Ready to start match...");
+  }
+
+  private async handleServerMessage(msg: Record<string, unknown>): Promise<void> {
+    switch (msg.type) {
+      case "room_state": {
+        this.hostPubkey = String(msg.host_pubkey ?? "");
+        this.turnBasedPieces = Number(msg.turn_based_pieces ?? 0);
+        this.firstTo = Number(msg.first_to ?? 3);
+        this.timeControlSecs = Number(msg.time_control_secs ?? 0);
+        this.scores = (msg.scores as Record<string, number>) ?? {};
+
+        (document.getElementById("mp-vs-turn") as HTMLInputElement).value = String(this.turnBasedPieces);
+        document.getElementById("val-mp-turn")!.textContent =
+          this.turnBasedPieces === 0 ? "0" : `${this.turnBasedPieces} pcs`;
+        (document.getElementById("mp-vs-ft") as HTMLInputElement).value = String(this.firstTo);
+        document.getElementById("val-mp-ft")!.textContent = `FT${this.firstTo}`;
+        (document.getElementById("mp-vs-time") as HTMLInputElement).value = String(this.timeControlSecs);
+        document.getElementById("val-mp-time")!.textContent =
+          this.timeControlSecs === 0 ? "Off" : `${this.timeControlSecs}s`;
+
+        this.setInRoomUI(true);
+        this.updateFtDisplay();
+
+        const peers = (msg.peers as string[]) ?? [];
+        const players = (msg.players as LobbyPlayer[]) ?? [];
+        this.players.clear();
+        for (const p of players) this.players.set(p.pubkey, p.config);
+        this.renderRoster();
+        this.log(`Joined room ${String(msg.room_id)} (${peers.length} player(s) · FT${this.firstTo})`);
+
+        if (typeof msg.ruleset_json === "string" && msg.ruleset_hash !== this.host.getRulesetHash()) {
+          this.host.resetMatch(randomHex(32), msg.ruleset_json);
+        }
+        const other = peers.find((p) => p !== this.identity.pubkeyHex);
+        if (other) {
+          this.remotePubkey = other;
+          void this.initiateWebRtcIfOfferer(other);
+        }
+        break;
+      }
+
+      case "room_rules_updated": {
+        this.turnBasedPieces = Number(msg.turn_based_pieces ?? 0);
+        this.firstTo = Number(msg.first_to ?? 3);
+        this.timeControlSecs = Number(msg.time_control_secs ?? 0);
+        this.scores = {};
+        (document.getElementById("mp-vs-turn") as HTMLInputElement).value = String(this.turnBasedPieces);
+        document.getElementById("val-mp-turn")!.textContent =
+          this.turnBasedPieces === 0 ? "0" : `${this.turnBasedPieces} pcs`;
+        (document.getElementById("mp-vs-ft") as HTMLInputElement).value = String(this.firstTo);
+        document.getElementById("val-mp-ft")!.textContent = `FT${this.firstTo}`;
+        (document.getElementById("mp-vs-time") as HTMLInputElement).value = String(this.timeControlSecs);
+        document.getElementById("val-mp-time")!.textContent =
+          this.timeControlSecs === 0 ? "Off" : `${this.timeControlSecs}s`;
+        this.updateFtDisplay();
+        if (typeof msg.ruleset_json === "string") {
+          this.host.resetMatch(randomHex(32), msg.ruleset_json);
+        }
+        this.log(
+          `Room rules: ${String(msg.ruleset_name)} · FT${this.firstTo} · ${this.turnBasedPieces > 0 ? `Chess-Turn ${this.turnBasedPieces} pcs` : "Real-Time"}${this.timeControlSecs > 0 ? ` · ${this.timeControlSecs}s` : ""}`
+        );
+        break;
+      }
+
+      case "host_changed": {
+        this.hostPubkey = String(msg.host_pubkey ?? "");
+        this.updateHostPermissions();
+        this.renderRoster();
+        this.log(this.isHost() ? "You are now the room host." : "Room host changed.");
+        break;
+      }
+
+      case "match_aborted": {
+        this.host.setMultiplayerMatchState(false, 0);
+        this.host.setChessTurnState(0, true);
+        this.log(`Match aborted: ${String(msg.reason)}`);
+        this.host.showCalloutText("MATCH ABORTED");
+        this.host.switchTab("multiplayer");
+        break;
+      }
+
+      case "kicked": {
+        this.log(`Disconnected: ${String(msg.reason)}`);
+        this.setStatus(String(msg.reason));
+        this.disconnect();
+        this.host.switchTab("multiplayer");
+        break;
+      }
+
+      case "system_notice": {
+        this.log(`* ${String(msg.text)}`);
+        break;
+      }
+
+      case "peer_joined": {
+        const pk = String(msg.pubkey);
+        const cfg = (msg.config as PlayerConfig) ?? loadMyPlayerConfig();
+        this.players.set(pk, cfg);
+        this.renderRoster();
+        this.log(`${cfg.callsign} joined.`);
+        this.remotePubkey = pk;
+        void this.initiateWebRtcIfOfferer(pk);
+        break;
+      }
+
+      case "player_config_updated": {
+        this.players.set(String(msg.pubkey), msg.config as PlayerConfig);
+        this.renderRoster();
+        break;
+      }
+
+      case "room_chat": {
+        this.log(`${String(msg.callsign)}: ${String(msg.text)}`);
+        break;
+      }
+
+      case "peer_left": {
+        const pk = String(msg.pubkey);
+        this.players.delete(pk);
+        this.renderRoster();
+        this.log("A player left the room.");
+        if (this.remotePubkey === pk) {
+          this.remotePubkey = null;
+          this.dc?.close();
+          this.pc?.close();
+        }
+        break;
+      }
+
+      case "seed_committed": {
+        if (msg.all_committed && this.pendingNonceHex) {
+          const sig = await this.identity.signHex(`alt-f-tetra:reveal:${this.roomId}:${this.pendingNonceHex}`);
+          this.sendWs({
+            type: "seed_reveal",
+            room_id: this.roomId,
+            pubkey: this.identity.pubkeyHex,
+            nonce_hex: this.pendingNonceHex,
+            signature_hex: sig,
+          });
+        }
+        break;
+      }
+
+      case "seed_agreed": {
+        const seedHex = String(msg.seed_hex);
+        this.roundLostSent = false;
+        this.turnSeq = 0;
+
+        // Enforce 0G in Chess-Turn mode on both local and opponent mirror
+        let matchRulesetJson = this.host.getRulesetJson();
+        if (this.turnBasedPieces > 0) {
+          const rs = JSON.parse(matchRulesetJson) as Ruleset;
+          rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
+          matchRulesetJson = JSON.stringify(rs, null, 2);
+        }
+
+        this.host.resetMatch(seedHex, matchRulesetJson);
+        this.host.setMultiplayerMatchState(true, this.timeControlSecs);
+        // Wait for authoritative TurnChanged if Chess-Turn; otherwise active immediately
+        this.host.setChessTurnState(this.turnBasedPieces, this.turnBasedPieces === 0);
+        this.updateFtDisplay();
+
+        this.opponentGame = new WasmGame(matchRulesetJson, seedHex);
+        const oppWrap = document.getElementById("opp-ingame-wrap")!;
+        oppWrap.style.display = "flex";
+        const oppCfg = this.remotePubkey ? this.players.get(this.remotePubkey) : undefined;
+        document.getElementById("opp-ingame-name")!.textContent = oppCfg?.callsign ?? "Opponent";
+
+        this.setDesyncBadge("sync: OK", "ok");
+        this.renderOpponent();
+        this.host.switchTab("play");
+        break;
+      }
+
+      case "turn_changed": {
+        if (this.turnBasedPieces > 0) {
+          const isMine = String(msg.active_pubkey) === this.identity.pubkeyHex;
+          this.host.setChessTurnState(this.turnBasedPieces, isMine);
+        }
+        break;
+      }
+
+      case "round_ended": {
+        this.scores = (msg.scores as Record<string, number>) ?? {};
+        this.firstTo = Number(msg.first_to ?? this.firstTo);
+        this.updateFtDisplay();
+        const matchWinner = msg.match_winner ? String(msg.match_winner) : null;
+        const roundWinner = msg.winner_pubkey ? String(msg.winner_pubkey) : null;
+
+        if (matchWinner) {
+          const iWon = matchWinner === this.identity.pubkeyHex;
+          this.host.setMultiplayerMatchState(false, 0);
+          this.host.showCalloutText(iWon ? `VICTORY (FT${this.firstTo})!` : `MATCH LOST (FT${this.firstTo})`);
+          this.log(iWon ? `You won the FT${this.firstTo} set!` : `Opponent won the FT${this.firstTo} set.`);
+          this.scores = {};
+          this.updateFtDisplay();
+        } else {
+          const iWonRound = roundWinner === this.identity.pubkeyHex;
+          this.host.showCalloutText(iWonRound ? "ROUND WON! NEXT ROUND..." : "ROUND LOST! NEXT ROUND...");
+          window.setTimeout(() => {
+            if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+              void this.startCommitReveal();
+            }
+          }, 1500);
+        }
+        break;
+      }
+
+      case "rtc_signal": {
+        await this.handleRtcSignal(String(msg.from_pubkey), String(msg.signal_type), msg.payload);
+        break;
+      }
+
+      case "relay_input": {
+        this.applyRemoteInput(
+          Number(msg.tick),
+          Number(msg.input_bits),
+          typeof msg.state_hash === "string" ? msg.state_hash : undefined,
+          Number(msg.garbage_queued ?? 0)
+        );
+        break;
+      }
+
+      case "relay_attack": {
+        const lines = Number(msg.lines);
+        if (lines > 0) this.host.queueIncomingGarbage(lines);
+        break;
+      }
+
+      case "error": {
+        this.log(`Error: ${String(msg.message)}`);
+        break;
+      }
+    }
+  }
+
+  private applyRemoteInput(
+    tick: number,
+    bits: number,
+    remoteHash?: string,
+    garbageQueued = 0
+  ): void {
+    if (!this.opponentGame) return;
+    // Apply exact same incoming garbage on exact same tick -> zero garbage desync!
+    if (garbageQueued > 0) {
+      this.opponentGame.queue_garbage(garbageQueued);
+    }
+    this.opponentGame.step(bits);
+    this.renderOpponent();
+    if (remoteHash) {
+      const localMirrorHash = this.opponentGame.state_hash();
+      if (localMirrorHash === remoteHash) this.setDesyncBadge("sync: OK", "ok");
+      else this.setDesyncBadge(`DESYNC @ t${tick}`, "desync");
+    }
+  }
+
+  private renderOpponent(): void {
+    if (!this.opponentGame) return;
+    const snap = JSON.parse(this.opponentGame.snapshot_json()) as RenderSnapshot;
+    renderGame(this.oppCtx, snap, this.host.getRuleset(), true);
+    renderGame(this.oppInGameCtx, snap, this.host.getRuleset(), true);
+  }
+
+  private createPeerConnection(remotePk: string): RTCPeerConnection {
+    this.pc?.close();
+    const pc = new RTCPeerConnection({
+      iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+    });
+    this.pc = pc;
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate) {
+        this.sendWs({
+          type: "rtc_signal",
+          room_id: this.roomId,
+          target_pubkey: remotePk,
+          signal_type: "ice",
+          payload: ev.candidate.toJSON(),
+        });
+      }
+    };
+    pc.ondatachannel = (ev) => this.attachDataChannel(ev.channel);
+    return pc;
+  }
+
+  private attachDataChannel(channel: RTCDataChannel): void {
+    this.dc = channel;
+    channel.onopen = () => this.setTransportBadge("P2P Direct", true);
+    channel.onclose = () => this.setTransportBadge("Server Relay", true);
+    channel.onmessage = (ev) => {
+      const packet = JSON.parse(String(ev.data)) as
+        | { type: "input"; tick: number; bits: number; state_hash?: string; garbage_queued?: number }
+        | { type: "attack"; lines: number };
+      if (packet.type === "input") {
+        this.applyRemoteInput(packet.tick, packet.bits, packet.state_hash, packet.garbage_queued ?? 0);
+      } else if (packet.type === "attack" && packet.lines > 0) {
+        this.host.queueIncomingGarbage(packet.lines);
+      }
+    };
+  }
+
+  private async initiateWebRtcIfOfferer(remotePk: string): Promise<void> {
+    if (this.identity.pubkeyHex >= remotePk) return;
+    const pc = this.createPeerConnection(remotePk);
+    const dc = pc.createDataChannel("alt-f-tetra", { ordered: true });
+    this.attachDataChannel(dc);
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    this.sendWs({
+      type: "rtc_signal",
+      room_id: this.roomId,
+      target_pubkey: remotePk,
+      signal_type: "offer",
+      payload: offer,
+    });
+  }
+
+  private async handleRtcSignal(fromPk: string, signalType: string, payload: unknown): Promise<void> {
+    if (signalType === "offer") {
+      const pc = this.createPeerConnection(fromPk);
+      await pc.setRemoteDescription(new RTCSessionDescription(payload as RTCSessionDescriptionInit));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      this.sendWs({
+        type: "rtc_signal",
+        room_id: this.roomId,
+        target_pubkey: fromPk,
+        signal_type: "answer",
+        payload: answer,
+      });
+    } else if (signalType === "answer" && this.pc) {
+      await this.pc.setRemoteDescription(new RTCSessionDescription(payload as RTCSessionDescriptionInit));
+    } else if (signalType === "ice" && this.pc) {
+      await this.pc.addIceCandidate(new RTCIceCandidate(payload as RTCIceCandidateInit));
+    }
+  }
+}

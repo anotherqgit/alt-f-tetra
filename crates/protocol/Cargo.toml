@@ -1,0 +1,15 @@
+[package]
+name = "alt-f-tetra-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared wire protocol, Ed25519 identity signing, and commit-reveal RNG handshake for Alt-F-Tetra"
+
+[dependencies]
+alt-f-tetra-core = { workspace = true, features = ["std"] }
+serde = { workspace = true, features = ["std"] }
+serde_json = { workspace = true, features = ["std"] }
+sha2 = { workspace = true, features = ["std"] }
+hex = { workspace = true, features = ["std"] }
+ed25519-dalek = { workspace = true, features = ["std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }

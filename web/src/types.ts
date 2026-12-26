@@ -1,0 +1,272 @@
+export interface Coord {
+  x: number;
+  y: number;
+}
+
+export interface PieceDef {
+  name: string;
+  color: number;
+  orientations: Coord[][];
+  spawn_offset: Coord;
+  pivot_2x: Coord;
+  is_t_piece: boolean;
+  kick_group: string;
+}
+
+export interface Ruleset {
+  schema_version: number;
+  name: string;
+  tick_rate_hz: number;
+  board: {
+    width: number;
+    height: number;
+    buffer_height: number;
+  };
+  pieces: PieceDef[];
+  randomizer: Record<string, unknown>;
+  rotation: {
+    kick_table: { type: string; tables?: Record<string, Record<string, Coord[]>> };
+    allow_180: boolean;
+    spin_detection: "none" | "t_spin_3_corner" | "immobile_all_pieces" | "t_spin_plus_all_spin";
+  };
+  gravity: {
+    mode: "lines" | "ticks";
+    curve: { at: number; rows_per_tick: number }[];
+    soft_drop_multiplier: number;
+    soft_drop_min_g: number;
+  };
+  lock: {
+    lock_delay_ticks: number;
+    reset_mode: "move_reset" | "step_reset" | "none";
+    max_lock_resets: number;
+  };
+  hold: {
+    enabled: boolean;
+    allow_infinite: boolean;
+  };
+  next_queue_size: number;
+  combat: {
+    attack_table: {
+      normal_clears: number[];
+      spin_clears: number[];
+      mini_spin_clears: number[];
+      b2b_bonus: number;
+      perfect_clear_bonus: number;
+    };
+    b2b_chaining: boolean;
+    combo_table: number[];
+    garbage_messiness: number;
+    garbage_delay_ticks: number;
+    garbage_cap_per_frame: number;
+    passthrough: "none" | "limited" | "full";
+    canceling: boolean;
+  };
+  win_condition: Record<string, unknown>;
+  hud_stats?: string[];
+  mechanics?: Record<string, unknown>;
+}
+
+export interface SentinelPhase {
+  hp_threshold: number;
+  interval_ticks: number;
+  attack_lines: number;
+  messiness?: number;
+}
+
+export interface SentinelConfig {
+  name: string;
+  max_hp: number;
+  spin_damage_mult?: number;
+  only_difficult_damages?: boolean;
+  on_b2b_break_lines?: number;
+  phases: SentinelPhase[];
+}
+
+export interface ScenarioConfig {
+  initial_board?: string[];
+  fixed_queue?: string[];
+  boss?: SentinelConfig | null;
+}
+
+export interface SentinelSnapshot {
+  name: string;
+  hp: number;
+  max_hp: number;
+  phase_idx: number;
+  wave_timer: number;
+  wave_interval: number;
+}
+
+export interface ActivePiece {
+  piece_idx: number;
+  x: number;
+  y: number;
+  rotation: number;
+  lowest_y: number;
+  lock_ticks: number;
+  lock_resets: number;
+  last_action_was_rotation: boolean;
+  last_kick_index: number;
+  last_spin: "none" | "mini" | "full" | "all_spin";
+}
+
+export interface GameStats {
+  score: number;
+  lines_cleared: number;
+  garbage_lines_cleared: number;
+  pieces_locked: number;
+  attack_sent: number;
+  garbage_received: number;
+  garbage_canceled: number;
+  spins_full: number;
+  spins_mini: number;
+  perfect_clears: number;
+  max_combo: number;
+  max_b2b: number;
+}
+
+export interface RenderSnapshot {
+  tick: number;
+  status: "playing" | "topped_out" | "won";
+  width: number;
+  height: number;
+  buffer_height: number;
+  cells: number[];
+  invisible_mask?: number[];
+  active: ActivePiece | null;
+  ghost_y: number | null;
+  hold_piece: number | null;
+  hold_slots?: (number | null)[];
+  next_queue: number[];
+  pending_garbage: number;
+  combo: number;
+  b2b_count: number;
+  surge_bank?: number;
+  charge_meter?: number;
+  effective_ceiling?: number;
+  hot_zone_y?: number | null;
+  stats: GameStats;
+  sentinel: SentinelSnapshot | null;
+  state_hash: string;
+}
+
+export interface HandlingConfig {
+  das_ticks: number;
+  arr_ticks: number;
+  sdf: number;
+  dcd_ticks: number;
+  irs: boolean;
+  ihs: boolean;
+  cancel_opposite_das: boolean;
+}
+
+export interface RawInputState {
+  left: boolean;
+  right: boolean;
+  soft_drop: boolean;
+  hard_drop: boolean;
+  rotate_cw: boolean;
+  rotate_ccw: boolean;
+  rotate_180: boolean;
+  hold: boolean;
+}
+
+export type KeyAction = keyof RawInputState;
+export type Keybinds = Record<KeyAction, string[]>;
+
+export type PaletteId = "default" | "neon" | "pastel" | "colorblind";
+
+export type SoloModeId =
+  | "free-play"
+  | "sprint-40"
+  | "blitz-2m"
+  | "cheese-20"
+  | "master-20g"
+  | "pentomino-chaos"
+  | "daily-mutator"
+  | "adrenaline-duel"
+  | "vampire-surge"
+  | "no-ghost-pro"
+  | "instant-lock-blitz"
+  | "survival-drip"
+  | "grid-run"
+  | "sculptor"
+  | "cylinder-wrap"
+  | "cascade-bombs"
+  | "phantom-invisible"
+  | "lava-squeeze"
+  | "twin-wells"
+  | "armored-siege"
+  | "ice-finesse"
+  | "rhythm-pulse"
+  | "chaos-decay"
+  | "zero-rot-sculptor"
+  | "earthquake-shift"
+  | "reverse-brain";
+
+export interface SimEvent {
+  type: string;
+  count?: number;
+  spin?: "none" | "mini" | "full" | "all_spin";
+  b2b?: number;
+  combo?: number;
+  perfect_clear?: boolean;
+  attack_sent?: number;
+  lines?: number;
+  damage?: number;
+  remaining_hp?: number;
+}
+
+export interface StarCriteria {
+  label: string;
+  maxTicks?: number;
+  minScore?: number;
+  minFullSpins?: number;
+  minB2b?: number;
+  minPerfectClears?: number;
+  maxPieces?: number;
+  minCanceled?: number;
+}
+
+export interface FailureMode {
+  label: string;
+  maxTicks?: number;
+  maxPieces?: number;
+  noSingleClears?: boolean;
+  noB2bBreak?: boolean;
+  maxHeight?: number;
+}
+
+export type CampaignPackId = "normal" | "expert";
+
+export interface CampaignMission {
+  id: string;
+  pack: CampaignPackId;
+  index: number; // 1..1000
+  sectorNum: number; // 1..100
+  code: string;
+  title: string;
+  briefing: string;
+  rulesetRef: "standard-modern" | "classic-heavy" | "pentomino-chaos";
+  rulesetPatch?: (rs: Ruleset) => void;
+  seed: string;
+  scenario?: ScenarioConfig;
+  failureMode?: FailureMode;
+  requires: string[];
+  /** Graph coordinates inside the sector (col 0..5, row 0..2). */
+  gx: number;
+  gy: number;
+  twoStar: StarCriteria;
+  threeStar: StarCriteria;
+}
+
+export interface CampaignSector {
+  id: string;
+  pack: CampaignPackId;
+  number: number; // 1..100
+  title: string;
+  subtitle: string;
+  requiredStars: number;
+  unlockReward: string;
+  missions: CampaignMission[];
+}

@@ -1,0 +1,24 @@
+services:
+  relay-primary:
+    build: .
+    ports:
+      - "8080:8080"
+    command:
+      - "--bind"
+      - "0.0.0.0:8080"
+      - "--server-id"
+      - "relay-primary"
+      - "--peers"
+      - "http://relay-peer:8081"
+
+  relay-peer:
+    build: .
+    ports:
+      - "8081:8081"
+    command:
+      - "--bind"
+      - "0.0.0.0:8081"
+      - "--server-id"
+      - "relay-peer"
+      - "--peers"
+      - "http://relay-primary:8080"

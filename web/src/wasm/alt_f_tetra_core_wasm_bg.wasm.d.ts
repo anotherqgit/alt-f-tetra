@@ -1,0 +1,30 @@
+/* tslint:disable */
+/* eslint-disable */
+export const memory: WebAssembly.Memory;
+export const __wbg_wasmgame_free: (a: number, b: number) => void;
+export const __wbg_wasminputtranslator_free: (a: number, b: number) => void;
+export const encode_single_player_replay: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
+export const hash_ruleset: (a: number, b: number) => [number, number, number, number];
+export const validate_ruleset: (a: number, b: number) => [number, number, number, number];
+export const verify_replay: (a: number, b: number) => [number, number, number, number];
+export const wasmgame_clear_board: (a: number) => void;
+export const wasmgame_new: (a: number, b: number, c: number, d: number) => [number, number, number];
+export const wasmgame_new_with_scenario: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+export const wasmgame_queue_garbage: (a: number, b: number) => [number, number, number, number];
+export const wasmgame_ruleset_hash: (a: number) => [number, number, number, number];
+export const wasmgame_set_board_cell: (a: number, b: number, c: number, d: number) => void;
+export const wasmgame_set_queue_json: (a: number, b: number, c: number) => [number, number];
+export const wasmgame_snapshot_json: (a: number) => [number, number, number, number];
+export const wasmgame_state_hash: (a: number) => [number, number];
+export const wasmgame_step: (a: number, b: number) => [number, number, number, number];
+export const wasmgame_tick: (a: number) => bigint;
+export const wasminputtranslator_new: (a: number, b: number) => [number, number, number];
+export const wasminputtranslator_on_piece_lock: (a: number) => void;
+export const wasminputtranslator_set_config: (a: number, b: number, c: number) => [number, number];
+export const wasminputtranslator_translate: (a: number, b: number, c: number, d: number) => [number, number, number];
+export const __wbindgen_export_0: WebAssembly.Table;
+export const __wbindgen_malloc: (a: number, b: number) => number;
+export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+export const __externref_table_dealloc: (a: number) => void;
+export const __wbindgen_free: (a: number, b: number, c: number) => void;
+export const __wbindgen_start: () => void;

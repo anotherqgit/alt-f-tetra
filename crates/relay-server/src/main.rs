@@ -1,0 +1,1024 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::env;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::State;
+use axum::response::IntoResponse;
+use axum::routing::get;
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use alt_f_tetra_protocol::{
+    commit_signing_payload, join_signing_payload, reveal_signing_payload, verify_ed25519,
+    ClientMessage, CommitRevealSession, FederationRoomsResponse, LobbyPlayer, PlayerConfig,
+    RoomSummary, ServerMessage,
+};
+use tokio::sync::{mpsc, RwLock};
+use tower_http::cors::{Any, CorsLayer};
+
+type Tx = mpsc::UnboundedSender<ServerMessage>;
+
+struct PeerConn {
+    tx: Tx,
+    config: PlayerConfig,
+}
+
+struct Room {
+    room_id: String,
+    host_pubkey: String,
+    ruleset_hash: String,
+    ruleset_name: String,
+    ruleset_json: Option<String>,
+    turn_based_pieces: u32,
+    first_to: u32,
+    time_control_secs: u32,
+    scores: BTreeMap<String, u32>,
+    round_active: bool,
+    round_number: u32,
+    turn_owner: Option<String>,
+    turn_seq: u32,
+    banned: HashSet<String>,
+    muted: HashSet<String>,
+    max_players: usize,
+    peers: HashMap<String, PeerConn>,
+    commit_reveal: CommitRevealSession,
+}
+
+impl Room {
+    fn resolve_target(&self, query: &str) -> Option<String> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return None;
+        }
+        // Match by exact/prefix pubkey or case-insensitive callsign
+        for (pk, conn) in &self.peers {
+            if pk.to_lowercase().starts_with(&q) || conn.config.callsign.to_lowercase() == q {
+                return Some(pk.clone());
+            }
+        }
+        None
+    }
+    fn peer_pubkeys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.peers.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    fn lobby_players(&self) -> Vec<LobbyPlayer> {
+        let mut list: Vec<LobbyPlayer> = self
+            .peers
+            .iter()
+            .map(|(pk, conn)| LobbyPlayer {
+                pubkey: pk.clone(),
+                config: conn.config.clone(),
+            })
+            .collect();
+        list.sort_by(|a, b| a.pubkey.cmp(&b.pubkey));
+        list
+    }
+
+    fn broadcast(&self, msg: &ServerMessage, exclude_pubkey: Option<&str>) {
+        for (pk, peer) in &self.peers {
+            if exclude_pubkey == Some(pk.as_str()) {
+                continue;
+            }
+            let _ = peer.tx.send(msg.clone());
+        }
+    }
+}
+
+struct AppState {
+    server_id: String,
+    rooms: RwLock<HashMap<String, Room>>,
+    federated_rooms: RwLock<HashMap<String, Vec<RoomSummary>>>,
+    peer_urls: Vec<String>,
+}
+
+impl AppState {
+    fn new(server_id: String, peer_urls: Vec<String>) -> Self {
+        Self {
+            server_id,
+            rooms: RwLock::new(HashMap::new()),
+            federated_rooms: RwLock::new(HashMap::new()),
+            peer_urls,
+        }
+    }
+}
+
+fn build_router(state: Arc<AppState>) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    Router::new()
+        .route("/health", get(health_handler))
+        .route("/federation/rooms", get(federation_rooms_handler))
+        .route("/ws", get(ws_handler))
+        .layer(cors)
+        .with_state(state)
+}
+
+async fn health_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let local_rooms = state.rooms.read().await.len();
+    Json(serde_json::json!({
+        "status": "ok",
+        "server_id": state.server_id,
+        "local_rooms": local_rooms,
+        "peer_servers": state.peer_urls.len(),
+    }))
+}
+
+async fn federation_rooms_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let mut rooms: Vec<RoomSummary> = {
+        let guard = state.rooms.read().await;
+        guard
+            .values()
+            .map(|r| RoomSummary {
+                room_id: r.room_id.clone(),
+                ruleset_hash: r.ruleset_hash.clone(),
+                ruleset_name: r.ruleset_name.clone(),
+                player_count: r.peers.len(),
+                max_players: r.max_players,
+                host_server: state.server_id.clone(),
+            })
+            .collect()
+    };
+
+    // Merge gossipped rooms from peer servers
+    {
+        let fed = state.federated_rooms.read().await;
+        for peer_rooms in fed.values() {
+            rooms.extend(peer_rooms.iter().cloned());
+        }
+    }
+
+    Json(FederationRoomsResponse {
+        server_id: state.server_id.clone(),
+        rooms,
+    })
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_socket(socket, state))
+}
+
+async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<ServerMessage>();
+
+    let writer = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let Ok(text) = serde_json::to_string(&msg) {
+                if ws_tx.send(Message::Text(text)).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut current_room: Option<String> = None;
+    let mut current_pubkey: Option<String> = None;
+
+    while let Some(Ok(frame)) = ws_rx.next().await {
+        let text = match frame {
+            Message::Text(t) => t,
+            Message::Close(_) => break,
+            _ => continue,
+        };
+
+        let client_msg: ClientMessage = match serde_json::from_str(&text) {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = tx.send(ServerMessage::Error {
+                    message: format!("invalid message json: {e}"),
+                });
+                continue;
+            }
+        };
+
+        match client_msg {
+            ClientMessage::JoinRoom {
+                room_id,
+                pubkey,
+                ruleset_hash,
+                ruleset_name,
+                ruleset_json,
+                signature_hex,
+                player_config,
+            } => {
+                if let Some(sig) = &signature_hex {
+                    let payload = join_signing_payload(&room_id, &ruleset_hash);
+                    if let Err(e) = verify_ed25519(&pubkey, &payload, sig) {
+                        let _ = tx.send(ServerMessage::Error {
+                            message: format!("join signature rejected: {e}"),
+                        });
+                        continue;
+                    }
+                }
+
+                // Leave previous room if any
+                if let (Some(prev_r), Some(prev_pk)) = (current_room.take(), current_pubkey.take()) {
+                    leave_room(&state, &prev_r, &prev_pk).await;
+                }
+
+                let mut cfg = player_config.unwrap_or_default();
+                cfg.handicap_attack_pct = cfg.handicap_attack_pct.clamp(50, 200);
+                cfg.handicap_garbage_delay_ticks = cfg.handicap_garbage_delay_ticks.min(180);
+                cfg.start_garbage_lines = cfg.start_garbage_lines.min(12);
+
+                let mut rooms = state.rooms.write().await;
+                if let Some(existing) = rooms.get(&room_id) {
+                    if existing.banned.contains(&pubkey) {
+                        let _ = tx.send(ServerMessage::Kicked {
+                            room_id,
+                            reason: String::from("You are banned from this room."),
+                        });
+                        continue;
+                    }
+                }
+                let room = rooms.entry(room_id.clone()).or_insert_with(|| Room {
+                    room_id: room_id.clone(),
+                    host_pubkey: pubkey.clone(),
+                    ruleset_hash: ruleset_hash.clone(),
+                    ruleset_name: ruleset_name.clone(),
+                    ruleset_json: ruleset_json.clone(),
+                    turn_based_pieces: 0,
+                    first_to: 3,
+                    time_control_secs: 0,
+                    scores: BTreeMap::new(),
+                    round_active: false,
+                    round_number: 0,
+                    turn_owner: None,
+                    turn_seq: 0,
+                    banned: HashSet::new(),
+                    muted: HashSet::new(),
+                    max_players: 8,
+                    peers: HashMap::new(),
+                    commit_reveal: CommitRevealSession::new(),
+                });
+
+                room.peers.insert(
+                    pubkey.clone(),
+                    PeerConn {
+                        tx: tx.clone(),
+                        config: cfg.clone(),
+                    },
+                );
+                room.commit_reveal.clear();
+
+                let peers = room.peer_pubkeys();
+                let players = room.lobby_players();
+                let _ = tx.send(ServerMessage::RoomState {
+                    room_id: room.room_id.clone(),
+                    host_pubkey: room.host_pubkey.clone(),
+                    ruleset_hash: room.ruleset_hash.clone(),
+                    ruleset_name: room.ruleset_name.clone(),
+                    ruleset_json: room.ruleset_json.clone(),
+                    turn_based_pieces: room.turn_based_pieces,
+                    first_to: room.first_to,
+                    time_control_secs: room.time_control_secs,
+                    scores: room.scores.clone(),
+                    peers,
+                    players,
+                });
+
+                room.broadcast(
+                    &ServerMessage::PeerJoined {
+                        room_id: room.room_id.clone(),
+                        pubkey: pubkey.clone(),
+                        config: cfg,
+                    },
+                    Some(&pubkey),
+                );
+
+                current_room = Some(room_id);
+                current_pubkey = Some(pubkey);
+            }
+
+            ClientMessage::UpdatePlayerConfig {
+                room_id,
+                pubkey: _,
+                mut config,
+            } => {
+                // Anti-spoof: always use the connection's authenticated pubkey
+                let Some(auth_pk) = current_pubkey.clone() else {
+                    continue;
+                };
+                config.handicap_attack_pct = config.handicap_attack_pct.clamp(50, 200);
+                config.handicap_garbage_delay_ticks = config.handicap_garbage_delay_ticks.min(180);
+                config.start_garbage_lines = config.start_garbage_lines.min(12);
+                let mut rooms = state.rooms.write().await;
+                if let Some(room) = rooms.get_mut(&room_id) {
+                    if let Some(peer) = room.peers.get_mut(&auth_pk) {
+                        peer.config = config.clone();
+                    }
+                    room.broadcast(
+                        &ServerMessage::PlayerConfigUpdated {
+                            room_id,
+                            pubkey: auth_pk,
+                            config,
+                        },
+                        None,
+                    );
+                }
+            }
+
+            ClientMessage::RoomChat {
+                room_id,
+                pubkey: _,
+                callsign,
+                text,
+            } => {
+                let Some(auth_pk) = current_pubkey.clone() else {
+                    continue;
+                };
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let clipped: String = trimmed.chars().take(240).collect();
+                let rooms = state.rooms.read().await;
+                if let Some(room) = rooms.get(&room_id) {
+                    if room.muted.contains(&auth_pk) {
+                        let _ = tx.send(ServerMessage::SystemNotice {
+                            room_id,
+                            text: String::from("You are muted in this room."),
+                        });
+                        continue;
+                    }
+                    room.broadcast(
+                        &ServerMessage::RoomChat {
+                            room_id,
+                            pubkey: auth_pk,
+                            callsign,
+                            text: clipped,
+                        },
+                        None,
+                    );
+                }
+            }
+
+            ClientMessage::LeaveRoom { room_id } => {
+                if let Some(pk) = current_pubkey.take() {
+                    leave_room(&state, &room_id, &pk).await;
+                }
+                current_room = None;
+            }
+
+            ClientMessage::SeedCommit {
+                room_id,
+                pubkey,
+                commit_hex,
+                signature_hex,
+            } => {
+                if let Some(sig) = &signature_hex {
+                    let payload = commit_signing_payload(&room_id, &commit_hex);
+                    if let Err(e) = verify_ed25519(&pubkey, &payload, sig) {
+                        let _ = tx.send(ServerMessage::Error {
+                            message: format!("commit signature rejected: {e}"),
+                        });
+                        continue;
+                    }
+                }
+                let mut rooms = state.rooms.write().await;
+                if let Some(room) = rooms.get_mut(&room_id) {
+                    room.commit_reveal
+                        .record_commit(pubkey.clone(), commit_hex.clone());
+                    let expected = room.peer_pubkeys();
+                    let all_committed = room.commit_reveal.all_committed(&expected);
+                    room.broadcast(
+                        &ServerMessage::SeedCommitted {
+                            room_id: room_id.clone(),
+                            pubkey,
+                            commit_hex,
+                            all_committed,
+                        },
+                        None,
+                    );
+                }
+            }
+
+            ClientMessage::SeedReveal {
+                room_id,
+                pubkey,
+                nonce_hex,
+                signature_hex,
+            } => {
+                if let Some(sig) = &signature_hex {
+                    let payload = reveal_signing_payload(&room_id, &nonce_hex);
+                    if let Err(e) = verify_ed25519(&pubkey, &payload, sig) {
+                        let _ = tx.send(ServerMessage::Error {
+                            message: format!("reveal signature rejected: {e}"),
+                        });
+                        continue;
+                    }
+                }
+                let mut rooms = state.rooms.write().await;
+                if let Some(room) = rooms.get_mut(&room_id) {
+                    if let Err(e) = room.commit_reveal.record_reveal(&pubkey, nonce_hex) {
+                        let _ = tx.send(ServerMessage::Error {
+                            message: format!("seed reveal error: {e}"),
+                        });
+                        continue;
+                    }
+                    let expected = room.peer_pubkeys();
+                    match room.commit_reveal.try_finalize(&expected) {
+                        Ok(Some(seed)) => {
+                            room.round_active = true;
+                            room.round_number = room.round_number.wrapping_add(1);
+                            room.turn_seq = 0;
+                            for pk in &expected {
+                                room.scores.entry(pk.clone()).or_insert(0);
+                            }
+                            // Alternate starting player each round in Chess-Turn mode
+                            let starter = if !expected.is_empty() {
+                                Some(expected[(room.round_number as usize) % expected.len()].clone())
+                            } else {
+                                None
+                            };
+                            room.turn_owner = starter.clone();
+                            room.broadcast(
+                                &ServerMessage::SeedAgreed {
+                                    room_id: room_id.clone(),
+                                    seed_hex: hex::encode(seed),
+                                    peers: expected,
+                                },
+                                None,
+                            );
+                            if room.turn_based_pieces > 0 {
+                                if let Some(active_pk) = starter {
+                                    room.broadcast(
+                                        &ServerMessage::TurnChanged {
+                                            room_id: room_id.clone(),
+                                            active_pubkey: active_pk,
+                                            turn_seq: 0,
+                                        },
+                                        None,
+                                    );
+                                }
+                            }
+                            room.commit_reveal.clear();
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            let _ = tx.send(ServerMessage::Error {
+                                message: format!("seed finalize error: {e}"),
+                            });
+                        }
+                    }
+                }
+            }
+
+            ClientMessage::RtcSignal {
+                room_id,
+                target_pubkey,
+                signal_type,
+                payload,
+            } => {
+                let Some(from_pk) = current_pubkey.clone() else {
+                    continue;
+                };
+                let rooms = state.rooms.read().await;
+                if let Some(room) = rooms.get(&room_id) {
+                    if let Some(target) = room.peers.get(&target_pubkey) {
+                        let _ = target.tx.send(ServerMessage::RtcSignal {
+                            room_id,
+                            from_pubkey: from_pk,
+                            signal_type,
+                            payload,
+                        });
+                    }
+                }
+            }
+
+            ClientMessage::RelayInput {
+                room_id,
+                pubkey: _,
+                tick,
+                input_bits,
+                state_hash,
+                garbage_queued,
+            } => {
+                // Anti-spoof: bind input stream to authenticated connection pubkey
+                let Some(auth_pk) = current_pubkey.clone() else {
+                    continue;
+                };
+                let rooms = state.rooms.read().await;
+                if let Some(room) = rooms.get(&room_id) {
+                    room.broadcast(
+                        &ServerMessage::RelayInput {
+                            room_id,
+                            pubkey: auth_pk.clone(),
+                            tick,
+                            input_bits,
+                            state_hash,
+                            garbage_queued: garbage_queued.min(24),
+                        },
+                        Some(&auth_pk),
+                    );
+                }
+            }
+
+            ClientMessage::RelayAttack {
+                room_id,
+                from_pubkey: _,
+                lines,
+            } => {
+                // Anti-spoof & anti-exploit: bind sender to auth_pk and cap per-clear attack lines
+                let Some(auth_pk) = current_pubkey.clone() else {
+                    continue;
+                };
+                let capped_lines = lines.min(24);
+                if capped_lines == 0 {
+                    continue;
+                }
+                let rooms = state.rooms.read().await;
+                if let Some(room) = rooms.get(&room_id) {
+                    room.broadcast(
+                        &ServerMessage::RelayAttack {
+                            room_id,
+                            from_pubkey: auth_pk.clone(),
+                            lines: capped_lines,
+                        },
+                        Some(&auth_pk),
+                    );
+                }
+            }
+
+            ClientMessage::UpdateRoomRules {
+                room_id,
+                ruleset_hash,
+                ruleset_name,
+                ruleset_json,
+                turn_based_pieces,
+                first_to,
+                time_control_secs,
+            } => {
+                let Some(auth_pk) = current_pubkey.clone() else {
+                    continue;
+                };
+                let mut rooms = state.rooms.write().await;
+                if let Some(room) = rooms.get_mut(&room_id) {
+                    if room.host_pubkey != auth_pk {
+                        let _ = tx.send(ServerMessage::Error {
+                            message: String::from("only the room host can change versus rules"),
+                        });
+                        continue;
+                    }
+                    let clamped_ft = first_to.clamp(1, 20);
+                    let clamped_turn = turn_based_pieces.min(10);
+                    let clamped_time = time_control_secs.min(600);
+                    room.ruleset_hash = ruleset_hash.clone();
+                    room.ruleset_name = ruleset_name.clone();
+                    room.ruleset_json = Some(ruleset_json.clone());
+                    room.turn_based_pieces = clamped_turn;
+                    room.first_to = clamped_ft;
+                    room.time_control_secs = clamped_time;
+                    room.scores.clear();
+                    room.broadcast(
+                        &ServerMessage::RoomRulesUpdated {
+                            room_id,
+                            ruleset_hash,
+                            ruleset_name,
+                            ruleset_json,
+                            turn_based_pieces: clamped_turn,
+                            first_to: clamped_ft,
+                            time_control_secs: clamped_time,
+                        },
+                        None,
+                    );
+                }
+            }
+
+            ClientMessage::TurnEnded {
+                room_id,
+                from_pubkey: _,
+                turn_seq: _,
+            } => {
+                let Some(auth_pk) = current_pubkey.clone() else {
+                    continue;
+                };
+                let mut rooms = state.rooms.write().await;
+                if let Some(room) = rooms.get_mut(&room_id) {
+                    if !room.round_active || room.turn_based_pieces == 0 {
+                        continue;
+                    }
+                    // Authoritative turn check: only current turn_owner can hand off the turn!
+                    if room.turn_owner.as_deref() != Some(auth_pk.as_str()) {
+                        continue;
+                    }
+                    let peers = room.peer_pubkeys();
+                    if let Some(pos) = peers.iter().position(|p| p == &auth_pk) {
+                        let next_pk = peers[(pos + 1) % peers.len()].clone();
+                        room.turn_owner = Some(next_pk.clone());
+                        room.turn_seq = room.turn_seq.wrapping_add(1);
+                        let seq = room.turn_seq;
+                        room.broadcast(
+                            &ServerMessage::TurnChanged {
+                                room_id,
+                                active_pubkey: next_pk,
+                                turn_seq: seq,
+                            },
+                            None,
+                        );
+                    }
+                }
+            }
+
+            ClientMessage::ModCommand {
+                room_id,
+                command,
+                target,
+            } => {
+                let Some(auth_pk) = current_pubkey.clone() else {
+                    continue;
+                };
+                let mut rooms = state.rooms.write().await;
+                let Some(room) = rooms.get_mut(&room_id) else {
+                    continue;
+                };
+                if room.host_pubkey != auth_pk {
+                    let _ = tx.send(ServerMessage::SystemNotice {
+                        room_id,
+                        text: String::from("Host permission required for this command."),
+                    });
+                    continue;
+                }
+
+                match command.as_str() {
+                    "abort" => {
+                        room.round_active = false;
+                        room.turn_owner = None;
+                        room.commit_reveal.clear();
+                        room.broadcast(
+                            &ServerMessage::MatchAborted {
+                                room_id,
+                                reason: String::from("Host aborted the match."),
+                            },
+                            None,
+                        );
+                    }
+                    "kick" | "ban" => {
+                        let Some(q) = target.as_deref() else { continue };
+                        let Some(target_pk) = room.resolve_target(q) else {
+                            let _ = tx.send(ServerMessage::SystemNotice {
+                                room_id,
+                                text: format!("Player '{q}' not found."),
+                            });
+                            continue;
+                        };
+                        if target_pk == auth_pk {
+                            continue;
+                        }
+                        if command == "ban" {
+                            room.banned.insert(target_pk.clone());
+                        }
+                        if let Some(removed) = room.peers.remove(&target_pk) {
+                            let _ = removed.tx.send(ServerMessage::Kicked {
+                                room_id: room_id.clone(),
+                                reason: if command == "ban" {
+                                    String::from("You were banned by the host.")
+                                } else {
+                                    String::from("You were kicked by the host.")
+                                },
+                            });
+                            room.scores.remove(&target_pk);
+                            room.broadcast(
+                                &ServerMessage::PeerLeft {
+                                    room_id: room_id.clone(),
+                                    pubkey: target_pk.clone(),
+                                },
+                                None,
+                            );
+                            room.broadcast(
+                                &ServerMessage::SystemNotice {
+                                    room_id,
+                                    text: format!(
+                                        "{} was {} by host.",
+                                        removed.config.callsign,
+                                        if command == "ban" { "banned" } else { "kicked" }
+                                    ),
+                                },
+                                None,
+                            );
+                        }
+                    }
+                    "unban" => {
+                        if let Some(q) = target.as_deref() {
+                            let q_low = q.trim().to_lowercase();
+                            room.banned.retain(|pk| !pk.to_lowercase().starts_with(&q_low));
+                            room.broadcast(
+                                &ServerMessage::SystemNotice {
+                                    room_id,
+                                    text: format!("Unbanned '{q}'."),
+                                },
+                                None,
+                            );
+                        }
+                    }
+                    "mute" | "unmute" => {
+                        let Some(q) = target.as_deref() else { continue };
+                        let Some(target_pk) = room.resolve_target(q) else {
+                            let _ = tx.send(ServerMessage::SystemNotice {
+                                room_id,
+                                text: format!("Player '{q}' not found."),
+                            });
+                            continue;
+                        };
+                        let name = room
+                            .peers
+                            .get(&target_pk)
+                            .map(|p| p.config.callsign.clone())
+                            .unwrap_or_else(|| target_pk.clone());
+                        if command == "mute" {
+                            room.muted.insert(target_pk);
+                        } else {
+                            room.muted.remove(&target_pk);
+                        }
+                        room.broadcast(
+                            &ServerMessage::SystemNotice {
+                                room_id,
+                                text: format!(
+                                    "{name} was {}.",
+                                    if command == "mute" { "muted" } else { "unmuted" }
+                                ),
+                            },
+                            None,
+                        );
+                    }
+                    "host" => {
+                        let Some(q) = target.as_deref() else { continue };
+                        let Some(target_pk) = room.resolve_target(q) else {
+                            let _ = tx.send(ServerMessage::SystemNotice {
+                                room_id,
+                                text: format!("Player '{q}' not found."),
+                            });
+                            continue;
+                        };
+                        room.host_pubkey = target_pk.clone();
+                        room.broadcast(
+                            &ServerMessage::HostChanged {
+                                room_id: room_id.clone(),
+                                host_pubkey: target_pk,
+                            },
+                            None,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+
+            ClientMessage::RoundLost { room_id } => {
+                let Some(auth_pk) = current_pubkey.clone() else {
+                    continue;
+                };
+                let mut rooms = state.rooms.write().await;
+                if let Some(room) = rooms.get_mut(&room_id) {
+                    if !room.round_active {
+                        continue;
+                    }
+                    room.round_active = false;
+                    // Award +1 point to the surviving opponent in 1v1
+                    let winner = room
+                        .peers
+                        .keys()
+                        .find(|pk| *pk != &auth_pk)
+                        .cloned();
+                    let mut match_winner = None;
+                    if let Some(ref w) = winner {
+                        let score = room.scores.entry(w.clone()).or_insert(0);
+                        *score += 1;
+                        if *score >= room.first_to {
+                            match_winner = Some(w.clone());
+                        }
+                    }
+                    let scores = room.scores.clone();
+                    let ft = room.first_to;
+                    room.broadcast(
+                        &ServerMessage::RoundEnded {
+                            room_id,
+                            loser_pubkey: auth_pk,
+                            winner_pubkey: winner,
+                            scores,
+                            first_to: ft,
+                            match_winner: match_winner.clone(),
+                        },
+                        None,
+                    );
+                    // Reset scoreboard if someone won the FT(x) set
+                    if match_winner.is_some() {
+                        room.scores.clear();
+                    }
+                }
+            }
+        }
+    }
+
+    if let (Some(room_id), Some(pubkey)) = (current_room, current_pubkey) {
+        leave_room(&state, &room_id, &pubkey).await;
+    }
+    writer.abort();
+}
+
+async fn leave_room(state: &Arc<AppState>, room_id: &str, pubkey: &str) {
+    let mut rooms = state.rooms.write().await;
+    if let Some(room) = rooms.get_mut(room_id) {
+        let departed_name = room
+            .peers
+            .get(pubkey)
+            .map(|p| p.config.callsign.clone())
+            .unwrap_or_else(|| pubkey.chars().take(8).collect());
+        let was_active = room.round_active;
+
+        room.peers.remove(pubkey);
+        room.scores.remove(pubkey);
+        room.round_active = false;
+        room.turn_owner = None;
+        room.commit_reveal.clear();
+
+        // Forfeit handling: if a player leaves/disconnects mid-match, remaining opponent wins the set!
+        if was_active {
+            if let Some(winner_pk) = room.peer_pubkeys().into_iter().next() {
+                room.scores.insert(winner_pk.clone(), room.first_to);
+                let scores = room.scores.clone();
+                let ft = room.first_to;
+                room.broadcast(
+                    &ServerMessage::SystemNotice {
+                        room_id: room_id.to_string(),
+                        text: format!("{departed_name} disconnected — forfeit victory!"),
+                    },
+                    None,
+                );
+                room.broadcast(
+                    &ServerMessage::RoundEnded {
+                        room_id: room_id.to_string(),
+                        loser_pubkey: pubkey.to_string(),
+                        winner_pubkey: Some(winner_pk.clone()),
+                        scores,
+                        first_to: ft,
+                        match_winner: Some(winner_pk),
+                    },
+                    None,
+                );
+                room.scores.clear();
+            }
+        }
+
+        // Deterministic host migration if host left
+        if room.host_pubkey == pubkey {
+            if let Some(next_host) = room.peer_pubkeys().into_iter().next() {
+                room.host_pubkey = next_host.clone();
+                room.broadcast(
+                    &ServerMessage::HostChanged {
+                        room_id: room_id.to_string(),
+                        host_pubkey: next_host,
+                    },
+                    None,
+                );
+            }
+        }
+        room.broadcast(
+            &ServerMessage::PeerLeft {
+                room_id: room_id.to_string(),
+                pubkey: pubkey.to_string(),
+            },
+            None,
+        );
+        if room.peers.is_empty() {
+            rooms.remove(room_id);
+        }
+    }
+}
+
+async fn run_federation_gossip(state: Arc<AppState>) {
+    if state.peer_urls.is_empty() {
+        return;
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap_or_default();
+
+    loop {
+        for peer in &state.peer_urls {
+            let url = format!("{}/federation/rooms", peer.trim_end_matches('/'));
+            if let Ok(resp) = client.get(&url).send().await {
+                if let Ok(body) = resp.json::<FederationRoomsResponse>().await {
+                    let mut fed = state.federated_rooms.write().await;
+                    // Only store rooms actually hosted by that peer to avoid echo loops
+                    let direct: Vec<RoomSummary> = body
+                        .rooms
+                        .into_iter()
+                        .filter(|r| r.host_server == body.server_id && r.host_server != state.server_id)
+                        .collect();
+                    fed.insert(peer.clone(), direct);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(15)).await;
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut bind_addr = String::from("0.0.0.0:8080");
+    let mut server_id = String::from("alt-f-tetra-relay-local");
+    let mut peer_urls: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--bind" if i + 1 < args.len() => {
+                bind_addr = args[i + 1].clone();
+                i += 2;
+            }
+            "--server-id" if i + 1 < args.len() => {
+                server_id = args[i + 1].clone();
+                i += 2;
+            }
+            "--peers" if i + 1 < args.len() => {
+                peer_urls = args[i + 1]
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                i += 2;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    let state = Arc::new(AppState::new(server_id.clone(), peer_urls.clone()));
+    tokio::spawn(run_federation_gossip(state.clone()));
+
+    let app = build_router(state);
+    let addr: SocketAddr = bind_addr.parse().expect("invalid --bind address");
+    println!("Alt-F-Tetra relay-server ({server_id}) listening on http://{addr}");
+    println!("  WebSocket : ws://{addr}/ws");
+    println!("  Federation: http://{addr}/federation/rooms");
+    if !peer_urls.is_empty() {
+        println!("  Peers     : {}", peer_urls.join(", "));
+    }
+
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .expect("failed to bind TCP listener");
+    axum::serve(listener, app).await.expect("server error");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn federation_rooms_returns_local_and_gossipped_rooms() {
+        let state = Arc::new(AppState::new("node-a".to_string(), vec![]));
+        {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let mut rooms = state.rooms.write().await;
+            let mut peers = HashMap::new();
+            peers.insert(
+                "pk1".to_string(),
+                PeerConn {
+                    tx,
+                    config: PlayerConfig::default(),
+                },
+            );
+            rooms.insert(
+                "room-1".to_string(),
+                Room {
+                    room_id: "room-1".to_string(),
+                    host_pubkey: "pk1".to_string(),
+                    ruleset_hash: "abc123".to_string(),
+                    ruleset_name: "Standard Modern".to_string(),
+                    ruleset_json: None,
+                    turn_based_pieces: 0,
+                    first_to: 3,
+                    time_control_secs: 0,
+                    scores: BTreeMap::new(),
+                    round_active: false,
+                    round_number: 0,
+                    turn_owner: None,
+                    turn_seq: 0,
+                    banned: HashSet::new(),
+                    muted: HashSet::new(),
+                    max_players: 8,
+                    peers,
+                    commit_reveal: CommitRevealSession::new(),
+                },
+            );
+        }
+
+        let resp = federation_rooms_handler(State(state)).await.into_response();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+}
