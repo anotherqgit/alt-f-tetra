@@ -118,6 +118,10 @@ pub enum SimEvent {
     BossDefeated {
         tick: u64,
     },
+    ArrangementCompleted {
+        complexity: u32,
+        attack_sent: u32,
+    },
 }
 
 /// Cumulative match statistics tracked deterministically inside `GameState`.
@@ -175,6 +179,8 @@ pub struct GameState {
     pub combo_shield_left: u32,
     pub ticks_since_b2b: u32,
     pub gravity_freeze_ticks: u32,
+    pub arrangements_completed: u32,
+    pub arrangement_cells: Vec<(usize, usize)>,
     pub stats: GameStats,
     pub sentinel: Option<SentinelState>,
     piece_rng: DeterministicRng,
@@ -217,7 +223,12 @@ impl GameState {
                 let y = (row_count - 1 - i) as i32;
                 for (x, ch) in row_str.chars().enumerate() {
                     if x < board.width && ch != '.' && ch != ' ' {
-                        board.set(x as i32, y, Cell::Garbage);
+                        let cell = if ch == 'D' {
+                            Cell::Divider
+                        } else {
+                            Cell::Garbage
+                        };
+                        board.set(x as i32, y, cell);
                     }
                 }
             }
@@ -273,6 +284,8 @@ impl GameState {
             combo_shield_left: 0,
             ticks_since_b2b: 0,
             gravity_freeze_ticks: 0,
+            arrangements_completed: 0,
+            arrangement_cells: Vec::new(),
             stats: GameStats::default(),
             sentinel,
             piece_rng,
@@ -280,9 +293,88 @@ impl GameState {
             randomizer,
         };
 
+        if state.ruleset.mechanics.arrangement_mode {
+            state.generate_next_arrangement();
+        }
         let mut init_events = Vec::new();
         state.spawn_next_piece(&mut init_events);
         Ok(state)
+    }
+
+    /// Deterministically generates the next escalating piece arrangement blueprint.
+    fn generate_next_arrangement(&mut self) {
+        let w = self.board.width;
+        let h = self.board.height;
+        if w < 4 || h < 6 {
+            self.arrangement_cells.clear();
+            return;
+        }
+        let level = self.arrangements_completed;
+        let templates: &[&[(usize, usize)]] = if level < 2 {
+            &[
+                &[(0, 0), (1, 0), (2, 0), (1, 1)], // T-pad (4)
+                &[(0, 0), (1, 0), (0, 1), (1, 1)], // 2x2 Square (4)
+                &[(0, 0), (1, 0), (2, 0), (2, 1)], // L-pad (4)
+                &[(0, 0), (1, 0), (2, 0), (3, 0)], // 4-bar (4)
+            ]
+        } else if level < 5 {
+            &[
+                &[(0, 0), (1, 0), (2, 0), (0, 1), (2, 1), (1, 2)], // Arch (6)
+                &[(0, 0), (1, 0), (1, 1), (2, 1), (2, 2), (3, 2)], // Stairs (6)
+                &[(1, 0), (0, 1), (1, 1), (2, 1), (1, 2)],         // Plus (5)
+                &[(0, 0), (0, 1), (0, 2), (1, 0), (2, 0), (2, 1), (2, 2)], // U-Cup (7)
+            ]
+        } else if level < 9 {
+            &[
+                &[(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (1, 1), (2, 1), (3, 1), (2, 2)], // Pyramid (9)
+                &[(0, 0), (0, 1), (0, 2), (1, 2), (2, 2), (3, 2), (3, 1), (3, 0), (1, 0), (2, 0)], // Gate (10)
+                &[(2, 0), (1, 1), (2, 1), (3, 1), (0, 2), (1, 2), (2, 2), (3, 2), (4, 2)], // Spire (9)
+            ]
+        } else {
+            &[
+                &[
+                    (0, 0), (1, 0), (2, 0), (3, 0), (4, 0),
+                    (0, 1), (2, 1), (4, 1),
+                    (0, 2), (1, 2), (2, 2), (3, 2), (4, 2),
+                    (1, 3), (3, 3),
+                ], // Crown Fortress (15)
+                &[
+                    (0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0),
+                    (0, 1), (5, 1),
+                    (0, 2), (1, 2), (4, 2), (5, 2),
+                    (1, 3), (2, 3), (3, 3), (4, 3),
+                ], // Citadel (16)
+            ]
+        };
+
+        let pick = self.garbage_rng.gen_range(templates.len() as u32) as usize;
+        let tmpl = templates[pick];
+        let max_dx = tmpl.iter().map(|&(x, _)| x).max().unwrap_or(0);
+        let max_dy = tmpl.iter().map(|&(_, y)| y).max().unwrap_or(0);
+        let avail_x = w.saturating_sub(max_dx + 1);
+        let ax = if avail_x > 0 {
+            self.garbage_rng.gen_range((avail_x + 1) as u32) as usize
+        } else {
+            0
+        };
+        let ay = if level >= 4 && h > max_dy + 3 {
+            self.garbage_rng.gen_range(2) as usize
+        } else {
+            0
+        };
+
+        self.arrangement_cells = tmpl
+            .iter()
+            .filter_map(|&(dx, dy)| {
+                let x = ax + dx;
+                let y = ay + dy;
+                if x < w && y < h {
+                    Some((x, y))
+                } else {
+                    None
+                }
+            })
+            .collect();
     }
 
     /// Queues incoming garbage lines (e.g. from an opponent attack) with the ruleset's delay.
@@ -693,11 +785,41 @@ impl GameState {
         let wrap = self.ruleset.mechanics.wrap_x;
         let ceil = self.effective_ceiling;
 
-        let spawn_y = if self.board.can_place_ex(offsets, base_x, base_y, wrap, ceil) {
-            base_y
-        } else if self.board.can_place_ex(offsets, base_x, base_y + 1, wrap, ceil) {
-            base_y + 1
+        let mut candidate_xs: Vec<i32> = Vec::new();
+        if let Some(split_col) = self.ruleset.mechanics.split_column {
+            let sc = split_col as i32;
+            let w = self.board.width as i32;
+            let left_x = (sc / 2 - 1 + piece.spawn_offset.x).clamp(0, (sc - 1).max(0));
+            let right_w = (w - sc - 1).max(1);
+            let right_x = (sc + 1 + right_w / 2 - 1 + piece.spawn_offset.x)
+                .clamp(sc + 1, (w - 1).max(sc + 1));
+            if self.stats.pieces_locked % 2 == 0 {
+                candidate_xs.push(left_x);
+                candidate_xs.push(right_x);
+            } else {
+                candidate_xs.push(right_x);
+                candidate_xs.push(left_x);
+            }
+            candidate_xs.push((left_x - 1).max(0));
+            candidate_xs.push((right_x - 1).max(sc + 1));
+            candidate_xs.push(0);
+            candidate_xs.push(sc + 1);
         } else {
+            candidate_xs.push(base_x);
+        }
+
+        let mut chosen: Option<(i32, i32)> = None;
+        for cx in candidate_xs {
+            if self.board.can_place_ex(offsets, cx, base_y, wrap, ceil) {
+                chosen = Some((cx, base_y));
+                break;
+            } else if self.board.can_place_ex(offsets, cx, base_y + 1, wrap, ceil) {
+                chosen = Some((cx, base_y + 1));
+                break;
+            }
+        }
+
+        let Some((spawn_x, spawn_y)) = chosen else {
             self.active = None;
             self.status = MatchStatus::ToppedOut;
             events.push(SimEvent::ToppedOut { tick: self.tick });
@@ -709,7 +831,7 @@ impl GameState {
         self.piece_rotations_count = 0;
         self.active = Some(ActivePiece {
             piece_idx,
-            x: base_x,
+            x: spawn_x,
             y: spawn_y,
             rotation: rot,
             lowest_y: spawn_y,
@@ -722,7 +844,7 @@ impl GameState {
 
         events.push(SimEvent::PieceSpawned {
             piece_idx,
-            x: base_x,
+            x: spawn_x,
             y: spawn_y,
             rotation: rot,
         });
@@ -1334,6 +1456,43 @@ impl GameState {
             }
         }
 
+        // Arrangement Crafting Mechanic: if all blueprint cells are filled, consume them & send escalating attack!
+        if self.ruleset.mechanics.arrangement_mode && !self.arrangement_cells.is_empty() {
+            let all_filled = self
+                .arrangement_cells
+                .iter()
+                .all(|&(ax, ay)| matches!(self.board.get(ax as i32, ay as i32), Some(c) if c != Cell::Empty));
+            if all_filled {
+                for &(ax, ay) in &self.arrangement_cells {
+                    self.board.set(ax as i32, ay as i32, Cell::Empty);
+                }
+                self.arrangements_completed = self.arrangements_completed.saturating_add(1);
+                let complexity = self.arrangements_completed;
+                let raw_atk = 2u32.saturating_add(complexity.saturating_mul(2));
+                let atk_sent = if self.ruleset.combat.canceling && raw_atk > 0 {
+                    let (canceled, remaining) = self.cancel_pending_garbage(raw_atk);
+                    if canceled > 0 {
+                        self.stats.garbage_canceled =
+                            self.stats.garbage_canceled.saturating_add(canceled as u64);
+                        events.push(SimEvent::GarbageCanceled { lines: canceled });
+                    }
+                    remaining
+                } else {
+                    raw_atk
+                };
+                self.stats.attack_sent = self.stats.attack_sent.saturating_add(atk_sent as u64);
+                self.stats.score = self
+                    .stats
+                    .score
+                    .saturating_add((complexity as u64).saturating_mul(1500));
+                events.push(SimEvent::ArrangementCompleted {
+                    complexity,
+                    attack_sent: atk_sent,
+                });
+                self.generate_next_arrangement();
+            }
+        }
+
         if all_above_visible && count == 0 {
             self.status = MatchStatus::ToppedOut;
             events.push(SimEvent::ToppedOut { tick: self.tick });
@@ -1598,6 +1757,12 @@ impl GameState {
         h.update(self.charge_meter.to_le_bytes());
         h.update((self.effective_ceiling as u32).to_le_bytes());
         h.update(self.hot_zone_y.map(|v| v as i32).unwrap_or(-1).to_le_bytes());
+        h.update(self.arrangements_completed.to_le_bytes());
+        h.update((self.arrangement_cells.len() as u32).to_le_bytes());
+        for &(ax, ay) in &self.arrangement_cells {
+            h.update((ax as u32).to_le_bytes());
+            h.update((ay as u32).to_le_bytes());
+        }
         h.update(self.stats.score.to_le_bytes());
         h.update(self.stats.lines_cleared.to_le_bytes());
         h.update(self.stats.garbage_lines_cleared.to_le_bytes());

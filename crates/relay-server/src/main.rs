@@ -23,6 +23,9 @@ type Tx = mpsc::UnboundedSender<ServerMessage>;
 struct PeerConn {
     tx: Tx,
     config: PlayerConfig,
+    board_height: u16,
+    last_attacker: Option<String>,
+    alive: bool,
 }
 
 struct Room {
@@ -34,6 +37,8 @@ struct Room {
     turn_based_pieces: u32,
     first_to: u32,
     time_control_secs: u32,
+    is_public: bool,
+    attack_seq: u64,
     scores: BTreeMap<String, u32>,
     round_active: bool,
     round_number: u32,
@@ -116,6 +121,7 @@ fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(health_handler))
         .route("/health", get(health_handler))
+        .route("/rooms/public", get(federation_rooms_handler))
         .route("/federation/rooms", get(federation_rooms_handler))
         .route("/ws", get(ws_handler))
         .layer(cors)
@@ -137,6 +143,7 @@ async fn federation_rooms_handler(State(state): State<Arc<AppState>>) -> impl In
         let guard = state.rooms.read().await;
         guard
             .values()
+            .filter(|r| r.is_public)
             .map(|r| RoomSummary {
                 room_id: r.room_id.clone(),
                 ruleset_hash: r.ruleset_hash.clone(),
@@ -252,6 +259,8 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     turn_based_pieces: 0,
                     first_to: 3,
                     time_control_secs: 0,
+                    is_public: false,
+                    attack_seq: 0,
                     scores: BTreeMap::new(),
                     round_active: false,
                     round_number: 0,
@@ -259,7 +268,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     turn_seq: 0,
                     banned: HashSet::new(),
                     muted: HashSet::new(),
-                    max_players: 8,
+                    max_players: 32,
                     peers: HashMap::new(),
                     commit_reveal: CommitRevealSession::new(),
                 });
@@ -269,6 +278,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     PeerConn {
                         tx: tx.clone(),
                         config: cfg.clone(),
+                        board_height: 0,
+                        last_attacker: None,
+                        alive: true,
                     },
                 );
                 room.commit_reveal.clear();
@@ -284,6 +296,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     turn_based_pieces: room.turn_based_pieces,
                     first_to: room.first_to,
                     time_control_secs: room.time_control_secs,
+                    is_public: room.is_public,
                     scores: room.scores.clone(),
                     peers,
                     players,
@@ -451,6 +464,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                             room.round_active = true;
                             room.round_number = room.round_number.wrapping_add(1);
                             room.turn_seq = 0;
+                            for peer in room.peers.values_mut() {
+                                peer.alive = true;
+                                peer.board_height = 0;
+                                peer.last_attacker = None;
+                            }
                             for pk in &expected {
                                 room.scores.entry(pk.clone()).or_insert(0);
                             }
@@ -522,13 +540,17 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 input_bits,
                 state_hash,
                 garbage_queued,
+                board_height,
             } => {
                 // Anti-spoof: bind input stream to authenticated connection pubkey
                 let Some(auth_pk) = current_pubkey.clone() else {
                     continue;
                 };
-                let rooms = state.rooms.read().await;
-                if let Some(room) = rooms.get(&room_id) {
+                let mut rooms = state.rooms.write().await;
+                if let Some(room) = rooms.get_mut(&room_id) {
+                    if let Some(p) = room.peers.get_mut(&auth_pk) {
+                        p.board_height = board_height;
+                    }
                     room.broadcast(
                         &ServerMessage::RelayInput {
                             room_id,
@@ -548,7 +570,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 from_pubkey: _,
                 lines,
             } => {
-                // Anti-spoof & anti-exploit: bind sender to auth_pk and cap per-clear attack lines
+                // Anti-spoof & anti-exploit: bind sender to auth_pk, cap lines, and route via 3+ player targeting
                 let Some(auth_pk) = current_pubkey.clone() else {
                     continue;
                 };
@@ -556,16 +578,69 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 if capped_lines == 0 {
                     continue;
                 }
-                let rooms = state.rooms.read().await;
-                if let Some(room) = rooms.get(&room_id) {
-                    room.broadcast(
-                        &ServerMessage::RelayAttack {
+                let mut rooms = state.rooms.write().await;
+                if let Some(room) = rooms.get_mut(&room_id) {
+                    let (target_mode, manual_pk, last_atk) = room
+                        .peers
+                        .get(&auth_pk)
+                        .map(|p| {
+                            (
+                                p.config.target_mode.clone(),
+                                p.config.manual_target_pubkey.clone(),
+                                p.last_attacker.clone(),
+                            )
+                        })
+                        .unwrap_or_else(|| (String::from("random"), None, None));
+
+                    let mut candidates: Vec<(String, u16)> = room
+                        .peers
+                        .iter()
+                        .filter(|(pk, p)| *pk != &auth_pk && p.alive)
+                        .map(|(pk, p)| (pk.clone(), p.board_height))
+                        .collect();
+                    candidates.sort_by(|a, b| a.0.cmp(&b.0));
+
+                    if candidates.is_empty() {
+                        continue;
+                    }
+
+                    room.attack_seq = room.attack_seq.wrapping_add(1);
+                    let chosen_pk = if candidates.len() == 1 {
+                        candidates[0].0.clone()
+                    } else {
+                        match target_mode.as_str() {
+                            "lowboard" => candidates
+                                .iter()
+                                .min_by_key(|(_, h)| *h)
+                                .map(|(pk, _)| pk.clone())
+                                .unwrap_or_else(|| candidates[0].0.clone()),
+                            "highboard" => candidates
+                                .iter()
+                                .max_by_key(|(_, h)| *h)
+                                .map(|(pk, _)| pk.clone())
+                                .unwrap_or_else(|| candidates[0].0.clone()),
+                            "payback" => last_atk
+                                .filter(|pk| candidates.iter().any(|(c, _)| c == pk))
+                                .unwrap_or_else(|| {
+                                    candidates[(room.attack_seq as usize) % candidates.len()].0.clone()
+                                }),
+                            "manual" => manual_pk
+                                .filter(|pk| candidates.iter().any(|(c, _)| c == pk))
+                                .unwrap_or_else(|| {
+                                    candidates[(room.attack_seq as usize) % candidates.len()].0.clone()
+                                }),
+                            _ => candidates[(room.attack_seq as usize) % candidates.len()].0.clone(),
+                        }
+                    };
+
+                    if let Some(target_peer) = room.peers.get_mut(&chosen_pk) {
+                        target_peer.last_attacker = Some(auth_pk.clone());
+                        let _ = target_peer.tx.send(ServerMessage::RelayAttack {
                             room_id,
-                            from_pubkey: auth_pk.clone(),
+                            from_pubkey: auth_pk,
                             lines: capped_lines,
-                        },
-                        Some(&auth_pk),
-                    );
+                        });
+                    }
                 }
             }
 
@@ -577,6 +652,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 turn_based_pieces,
                 first_to,
                 time_control_secs,
+                is_public,
             } => {
                 let Some(auth_pk) = current_pubkey.clone() else {
                     continue;
@@ -598,7 +674,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     room.turn_based_pieces = clamped_turn;
                     room.first_to = clamped_ft;
                     room.time_control_secs = clamped_time;
+                    room.is_public = is_public;
                     room.scores.clear();
+                    room.commit_reveal.clear();
                     room.broadcast(
                         &ServerMessage::RoomRulesUpdated {
                             room_id,
@@ -608,6 +686,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                             turn_based_pieces: clamped_turn,
                             first_to: clamped_ft,
                             time_control_secs: clamped_time,
+                            is_public,
                         },
                         None,
                     );
@@ -802,13 +881,20 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     if !room.round_active {
                         continue;
                     }
-                    room.round_active = false;
-                    // Award +1 point to the surviving opponent in 1v1
-                    let winner = room
+                    if let Some(p) = room.peers.get_mut(&auth_pk) {
+                        p.alive = false;
+                    }
+                    let alive_peers: Vec<String> = room
                         .peers
-                        .keys()
-                        .find(|pk| *pk != &auth_pk)
-                        .cloned();
+                        .iter()
+                        .filter(|(_, p)| p.alive)
+                        .map(|(pk, _)| pk.clone())
+                        .collect();
+                    if alive_peers.len() > 1 {
+                        continue;
+                    }
+                    room.round_active = false;
+                    let winner = alive_peers.into_iter().next();
                     let mut match_winner = None;
                     if let Some(ref w) = winner {
                         let score = room.scores.entry(w.clone()).or_insert(0);
@@ -1011,6 +1097,9 @@ mod tests {
                 PeerConn {
                     tx,
                     config: PlayerConfig::default(),
+                    board_height: 0,
+                    last_attacker: None,
+                    alive: true,
                 },
             );
             rooms.insert(
@@ -1024,6 +1113,8 @@ mod tests {
                     turn_based_pieces: 0,
                     first_to: 3,
                     time_control_secs: 0,
+                    is_public: true,
+                    attack_seq: 0,
                     scores: BTreeMap::new(),
                     round_active: false,
                     round_number: 0,
@@ -1031,7 +1122,7 @@ mod tests {
                     turn_seq: 0,
                     banned: HashSet::new(),
                     muted: HashSet::new(),
-                    max_players: 8,
+                    max_players: 32,
                     peers,
                     commit_reveal: CommitRevealSession::new(),
                 },

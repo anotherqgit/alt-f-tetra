@@ -127,6 +127,21 @@
               <h3>Daily Challenge</h3>
               <p>A fresh ruleset and seed every day—everyone gets identical pieces.</p>
             </button>
+            <button class="mode-card" data-solo="tetra-league-s2">
+              <span class="menu-tag">TL S2 · 1:1</span>
+              <h3>Tetra League S2</h3>
+              <p>1:1 Season 2 rules: SRS+, All-Spin, B2B Surge Bank, PC 5, Cap 8, 2m Margin Time.</p>
+            </button>
+            <button class="mode-card" data-solo="four-wide">
+              <span class="menu-tag">4W COMBO</span>
+              <h3>4-Wide Arena (4W)</h3>
+              <p>Pure 4×20 combo well with SRS+, 180° flips, and high-scaling combo attack.</p>
+            </button>
+            <button class="mode-card" data-solo="arrangement-rush">
+              <span class="menu-tag">7-MIN CRAFTING</span>
+              <h3>Arrangement Rush (7m)</h3>
+              <p>Build glowing piece arrangements for 7 minutes! Completed patterns vanish &amp; send escalating attack.</p>
+            </button>
             <button class="mode-card" data-solo="adrenaline-duel">
               <span class="menu-tag">DANGER + SUDDEN DEATH</span>
               <h3>Adrenaline Duel</h3>
@@ -397,6 +412,8 @@
                     <span>Ruleset</span>
                     <select id="mp-vs-preset">
                       <option value="standard-modern">Standard Modern</option>
+                      <option value="tetra-league-s2">Tetra League S2 (1:1)</option>
+                      <option value="four-wide">4-Wide Arena (4W)</option>
                       <option value="classic-heavy">Classic Heavy (20G)</option>
                       <option value="pentomino-chaos">Pentomino Chaos</option>
                       <option value="cylinder-wrap">Cylinder Wrap</option>
@@ -432,6 +449,10 @@
                     <span>Server</span>
                     <input type="text" id="mp-server-url" value="wss://alt-f-tetra-relay-server.hostless.app/ws" />
                   </label>
+                  <label class="field checkbox">
+                    <input type="checkbox" id="mp-vs-public" />
+                    <span>Public Room (list in lobby)</span>
+                  </label>
                 </div>
                 <div class="btn-row">
                   <button id="btn-mp-apply-rules" class="btn btn-sm" disabled>Apply Rules</button>
@@ -444,10 +465,46 @@
                 <div class="form-grid">
                   <label class="field"><span>Nickname</span><input type="text" id="mp-cfg-callsign" value="Player" maxlength="20" /></label>
                   <label class="field"><span>Attack %: <strong id="val-mp-atk">100%</strong></span><input type="range" id="mp-cfg-atk" min="50" max="200" step="10" value="100" /></label>
+                  <label class="field">
+                    <span>Targeting (3+ Players)</span>
+                    <select id="mp-cfg-target">
+                      <option value="random">Random</option>
+                      <option value="lowboard">Low Board</option>
+                      <option value="highboard">High Board</option>
+                      <option value="payback">Payback</option>
+                      <option value="manual">Manual (Click Player)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <h3 style="margin-top:10px">Quad-Stacking Bots (Host)</h3>
+                <div class="form-grid">
+                  <label class="field"><span>Add Count (1-20)</span><input type="number" id="mp-bot-count" min="1" max="20" value="1" /></label>
+                  <label class="field"><span>Bot PPS</span><input type="number" id="mp-bot-pps" min="0.5" max="10" step="0.1" value="1.5" /></label>
+                  <label class="field">
+                    <span>Bot Target</span>
+                    <select id="mp-bot-target">
+                      <option value="random">Random</option>
+                      <option value="lowboard">Low Board</option>
+                      <option value="highboard">High Board</option>
+                      <option value="payback">Payback</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="btn-row" style="margin-top:6px">
+                  <button id="btn-mp-add-bots" class="btn btn-sm" disabled>Add Bots</button>
+                  <button id="btn-mp-clear-bots" class="btn btn-sm" disabled>Remove All Bots</button>
                 </div>
               </div>
               <div id="mp-server-prejoin" style="margin-top:10px">
                 <label class="field"><span>Server URL</span><input type="text" id="mp-server-url-pre" value="wss://alt-f-tetra-relay-server.hostless.app/ws" /></label>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px">
+                  <h4 style="margin:0">Public Rooms</h4>
+                  <button id="btn-mp-refresh-public" class="btn btn-sm">Refresh</button>
+                </div>
+                <div id="mp-public-rooms-list" class="stack-list" style="margin-top:6px;max-height:140px;overflow:auto">
+                  <div class="status-msg">Click Refresh to load public rooms.</div>
+                </div>
               </div>
             </div>
 
@@ -491,22 +548,55 @@
             </div>
 
             <div class="card">
-              <h3>Random Puzzle Generator</h3>
-              <p class="status-msg">Create a fresh solvable puzzle from any number.</p>
-              <div class="form-grid" style="margin-top:10px">
+              <h3>Puzzle Generator &amp; Streak Mode</h3>
+              <p class="status-msg" id="puz-stats-line">Solved: 0 · Best Streak: 0</p>
+              <div class="btn-row" style="margin-top:8px">
+                <button id="btn-puz-streak" class="btn primary">Start Puzzle Streak</button>
+                <button id="btn-puz-daily" class="btn btn-sm">Daily Seed</button>
+                <button id="btn-puz-hint" class="btn btn-sm">Show Hint</button>
+                <button id="btn-puz-share-code" class="btn btn-sm">Copy Code</button>
+              </div>
+              <p class="status-msg" id="puz-hint-text"></p>
+              <div class="form-grid" style="margin-top:8px">
                 <label class="field">
-                  <span>Type</span>
+                  <span>Category</span>
                   <select id="puz-gen-cat">
-                    <option value="allspin">Spin Pocket</option>
+                    <option value="allspin">All-Spin Chain</option>
+                    <option value="tsd">T-Spin Double</option>
+                    <option value="tst">T-Spin Triple</option>
                     <option value="downstack">Cheese Downstack</option>
                     <option value="objective">Perfect Clear</option>
+                    <option value="combo">3-Wide Combo</option>
+                    <option value="fourwide">4-Wide Well</option>
+                    <option value="bomb">Bomb Blast Dig</option>
+                    <option value="armored">Armored Break</option>
+                    <option value="cascade">Cascade Chain</option>
+                    <option value="arrangement">Arrangement Craft</option>
                   </select>
                 </label>
-                <label class="field"><span>Puzzle #</span><input type="number" id="puz-gen-seed" value="1337" /></label>
+                <label class="field"><span>Seed #</span><input type="number" id="puz-gen-seed" value="1337" /></label>
+                <label class="field"><span>Difficulty (1-10)</span><input type="number" id="puz-gen-diff" min="1" max="10" value="3" /></label>
+                <label class="field"><span>Board Width</span><input type="number" id="puz-gen-width" min="6" max="12" value="10" /></label>
+                <label class="field"><span>Decoy Pieces</span><input type="number" id="puz-gen-decoys" min="0" max="5" value="2" /></label>
+                <label class="field"><span>Overhang Depth</span><input type="number" id="puz-gen-overhang" min="0" max="3" value="1" /></label>
+                <label class="field"><span>Garbage Holes</span><input type="number" id="puz-gen-holes" min="1" max="3" value="1" /></label>
+                <label class="field"><span>Timer Limit (s, 0=off)</span><input type="number" id="puz-gen-timer" min="0" max="120" value="0" /></label>
               </div>
-              <div class="btn-row">
-                <button id="btn-puz-generate" class="btn primary">Play Puzzle</button>
+              <div class="form-grid" style="margin-top:6px">
+                <label class="field checkbox"><input type="checkbox" id="puz-gen-hold" checked /><span>Allow Hold</span></label>
+                <label class="field checkbox"><input type="checkbox" id="puz-gen-180" checked /><span>Allow 180°</span></label>
+                <label class="field checkbox"><input type="checkbox" id="puz-gen-strictpar" /><span>Strict Par</span></label>
+                <label class="field checkbox"><input type="checkbox" id="puz-gen-noundo" /><span>No Undo</span></label>
+                <label class="field checkbox"><input type="checkbox" id="puz-gen-sym" /><span>Symmetric</span></label>
+                <label class="field checkbox"><input type="checkbox" id="puz-gen-bombs" /><span>Bombs</span></label>
+                <label class="field checkbox"><input type="checkbox" id="puz-gen-armored" /><span>Armored</span></label>
+                <label class="field checkbox"><input type="checkbox" id="puz-gen-invis" /><span>Invisible</span></label>
+                <label class="field checkbox"><input type="checkbox" id="puz-gen-grav" /><span>Live Gravity</span></label>
+              </div>
+              <div class="btn-row" style="margin-top:8px">
+                <button id="btn-puz-generate" class="btn primary">Play Generated</button>
                 <button id="btn-puz-random" class="btn">Random #</button>
+                <button id="btn-puz-next-seed" class="btn btn-sm">Next #</button>
               </div>
 
               <h3 style="margin-top:16px">Your Saved Puzzles</h3>
@@ -766,16 +856,23 @@
 
             <div class="card">
               <h3>Speed &amp; Feel</h3>
-              <div class="btn-row" style="margin-bottom: 12px">
-                <button class="btn btn-sm" id="preset-h-arcade">Relaxed</button>
-                <button class="btn btn-sm" id="preset-h-modern">Balanced</button>
-                <button class="btn btn-sm" id="preset-h-snappy">Ultra Snappy</button>
-              </div>
               <div class="slider-list">
-                <label class="field"><span>Hold Delay (DAS): <strong id="val-das">8</strong></span><input type="range" id="h-das" min="1" max="20" value="8" /></label>
-                <label class="field"><span>Repeat Speed (ARR, 0=instant): <strong id="val-arr">1</strong></span><input type="range" id="h-arr" min="0" max="10" value="1" /></label>
-                <label class="field"><span>Soft Drop Speed (0=instant): <strong id="val-sdf">20</strong></span><input type="range" id="h-sdf" min="0" max="40" value="20" /></label>
-                <label class="field"><span>Lock Pause (DCD): <strong id="val-dcd">0</strong></span><input type="range" id="h-dcd" min="0" max="10" value="0" /></label>
+                <label class="field">
+                  <span>Hold Delay (DAS): <strong id="val-das">8.0</strong> <input type="number" id="h-das-num" min="1" max="20" step="0.1" value="8.0" style="width:68px;margin-left:6px;padding:2px 6px" /></span>
+                  <input type="range" id="h-das" min="1" max="20" step="0.1" value="8" />
+                </label>
+                <label class="field">
+                  <span>Repeat Speed (ARR, 0=instant): <strong id="val-arr">1.0</strong> <input type="number" id="h-arr-num" min="0" max="10" step="0.1" value="1.0" style="width:68px;margin-left:6px;padding:2px 6px" /></span>
+                  <input type="range" id="h-arr" min="0" max="10" step="0.1" value="1" />
+                </label>
+                <label class="field">
+                  <span>Soft Drop Speed (0=instant): <strong id="val-sdf">20.0</strong> <input type="number" id="h-sdf-num" min="0" max="40" step="0.1" value="20.0" style="width:68px;margin-left:6px;padding:2px 6px" /></span>
+                  <input type="range" id="h-sdf" min="0" max="40" step="0.1" value="20" />
+                </label>
+                <label class="field">
+                  <span>Lock Pause (DCD): <strong id="val-dcd">0.0</strong> <input type="number" id="h-dcd-num" min="0" max="10" step="0.1" value="0.0" style="width:68px;margin-left:6px;padding:2px 6px" /></span>
+                  <input type="range" id="h-dcd" min="0" max="10" step="0.1" value="0" />
+                </label>
                 <label class="field checkbox"><input type="checkbox" id="h-irs" checked /><span>Early Rotate on Spawn</span></label>
                 <label class="field checkbox"><input type="checkbox" id="h-ihs" checked /><span>Early Hold on Spawn</span></label>
                 <label class="field checkbox"><input type="checkbox" id="h-cancel-das" checked /><span>Reset Hold on Direction Flip</span></label>

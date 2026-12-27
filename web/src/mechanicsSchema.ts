@@ -61,4 +61,5 @@ export const MECHANIC_FIELDS: MechanicFieldDef[] = [
   { key: "limited_rotations_per_piece", label: "Max Rotations Per Piece", kind: "num", defaultVal: 0, min: 0, max: 20 },
   { key: "mirror_piece_spawn", label: "Mirror Spawned Pieces (S/Z,J/L)", kind: "bool", defaultVal: false },
   { key: "sudden_death_ticks", label: "Sudden Death Trigger (ticks)", kind: "num", defaultVal: 0, min: 0, max: 36000 },
+  { key: "arrangement_mode", label: "Arrangement Crafting (Consume for Attack)", kind: "bool", defaultVal: false },
 ];

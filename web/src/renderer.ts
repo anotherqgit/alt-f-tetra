@@ -251,6 +251,26 @@ export function renderGame(
     ctx.setLineDash([]);
   }
 
+  // Arrangement Crafting glowing blueprint guide
+  const arrCells = snap.arrangement_cells ?? [];
+  if (arrCells.length > 0) {
+    ctx.save();
+    ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 2]);
+    for (const [ax, ay] of arrCells) {
+      if (ax < snap.width && ay < snap.height) {
+        const px = boardX + ax * cellSize;
+        const py = boardY + (snap.height - 1 - ay) * cellSize;
+        ctx.fillRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
+        ctx.strokeRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
+      }
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
   // Locked cells (y=0 bottom, y=height-1 top visible)
   const invMask = snap.invisible_mask ?? [];
   for (let y = 0; y < snap.height; y++) {

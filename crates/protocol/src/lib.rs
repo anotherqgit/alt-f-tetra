@@ -220,6 +220,16 @@ pub struct PlayerConfig {
     /// Player UI accent hex color (e.g. "#38bdf8").
     #[serde(default = "default_accent")]
     pub color_accent: String,
+    /// Targeting mode for 3+ player lobbies: "random" | "lowboard" | "highboard" | "payback" | "manual".
+    #[serde(default = "default_target_mode")]
+    pub target_mode: String,
+    /// Manual target pubkey when `target_mode == "manual"`.
+    #[serde(default)]
+    pub manual_target_pubkey: Option<String>,
+}
+
+fn default_target_mode() -> String {
+    String::from("random")
 }
 
 fn default_team() -> String {
@@ -244,6 +254,8 @@ impl Default for PlayerConfig {
             handicap_garbage_delay_ticks: 0,
             start_garbage_lines: 0,
             color_accent: default_accent(),
+            target_mode: default_target_mode(),
+            manual_target_pubkey: None,
         }
     }
 }
@@ -314,6 +326,9 @@ pub enum ClientMessage {
         /// Garbage lines queued onto sender's board on this exact tick (keeps opponent mirrors 100% in sync).
         #[serde(default)]
         garbage_queued: u32,
+        /// Current stack height for 3+ player lowboard/highboard targeting.
+        #[serde(default)]
+        board_height: u16,
     },
     RelayAttack {
         room_id: String,
@@ -334,6 +349,9 @@ pub enum ClientMessage {
         /// Time control per player in seconds (0 = unlimited).
         #[serde(default)]
         time_control_secs: u32,
+        /// Whether this room is listed in the Public Rooms directory.
+        #[serde(default)]
+        is_public: bool,
     },
     /// Signals end of a player's turn in Chess-Turn 1v1 mode.
     TurnEnded {
@@ -375,6 +393,8 @@ pub enum ServerMessage {
         first_to: u32,
         #[serde(default)]
         time_control_secs: u32,
+        #[serde(default)]
+        is_public: bool,
         #[serde(default)]
         scores: BTreeMap<String, u32>,
         peers: Vec<String>,
@@ -439,6 +459,8 @@ pub enum ServerMessage {
         turn_based_pieces: u32,
         first_to: u32,
         time_control_secs: u32,
+        #[serde(default)]
+        is_public: bool,
     },
     TurnChanged {
         room_id: String,

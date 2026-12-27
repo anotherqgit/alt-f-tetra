@@ -1,4 +1,5 @@
 import { WasmGame, hash_ruleset } from "./wasm/alt_f_tetra_core_wasm.js";
+import { BotSwarmManager } from "./bot";
 import { hexToBytes, loadOrCreateIdentity, randomHex, sha256Hex, type BrowserIdentity } from "./identity";
 import { renderGame } from "./renderer";
 import { BUILTIN_RULESETS } from "./rulesets";
@@ -12,6 +13,8 @@ export interface PlayerConfig {
   handicap_garbage_delay_ticks: number;
   start_garbage_lines: number;
   color_accent: string;
+  target_mode?: "random" | "lowboard" | "highboard" | "payback" | "manual";
+  manual_target_pubkey?: string | null;
 }
 
 export interface LobbyPlayer {
@@ -31,7 +34,7 @@ interface MatchHost {
   setChessTurnState(turnPieces: number, isMyTurn: boolean): void;
   setFtScoreText(text: string | undefined): void;
   showCalloutText(text: string): void;
-  onLocalInputFrame?: (tick: number, bits: number, stateHash: string, garbageQueued: number) => void;
+  onLocalInputFrame?: (tick: number, bits: number, stateHash: string, garbageQueued: number, boardHeight: number) => void;
   onLocalAttackSent?: (lines: number) => void;
   onLocalTurnCompleted?: () => void;
   onLocalToppedOut?: () => void;
@@ -62,6 +65,8 @@ function loadMyPlayerConfig(): PlayerConfig {
     handicap_garbage_delay_ticks: 0,
     start_garbage_lines: 0,
     color_accent: "#ffffff",
+    target_mode: "random",
+    manual_target_pubkey: null,
   };
 }
 
@@ -77,6 +82,8 @@ export class MultiplayerController {
   private revealSent = false;
   private roundActive = false;
   private nextRoundTimer: number | null = null;
+  private botManager = new BotSwarmManager();
+  private currentWsUrl = "";
   private opponentGame: WasmGame | null = null;
   private oppCanvas = document.getElementById("opponent-canvas") as HTMLCanvasElement;
   private oppCtx = this.oppCanvas.getContext("2d")!;
@@ -87,6 +94,7 @@ export class MultiplayerController {
   private turnBasedPieces = 0;
   private firstTo = 3;
   private timeControlSecs = 0;
+  private isPublicRoom = false;
   private scores: Record<string, number> = {};
   private turnSeq = 0;
   private roundLostSent = false;
@@ -143,6 +151,36 @@ export class MultiplayerController {
     document.getElementById("btn-mp-disconnect")!.addEventListener("click", () => {
       this.disconnect();
     });
+    document.getElementById("btn-mp-refresh-public")?.addEventListener("click", () => {
+      void this.refreshPublicRooms();
+    });
+    document.getElementById("mp-cfg-target")?.addEventListener("change", (e) => {
+      const val = (e.target as HTMLSelectElement).value as PlayerConfig["target_mode"];
+      this.myConfig.target_mode = val ?? "random";
+      if (this.ws?.readyState === WebSocket.OPEN) this.syncMyConfigToServer();
+      this.renderRoster();
+    });
+    document.getElementById("btn-mp-add-bots")?.addEventListener("click", async () => {
+      if (!this.isHost() || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      const count = Number((document.getElementById("mp-bot-count") as HTMLInputElement).value) || 1;
+      const pps = Number((document.getElementById("mp-bot-pps") as HTMLInputElement).value) || 1.5;
+      const target = ((document.getElementById("mp-bot-target") as HTMLSelectElement).value ||
+        "random") as NonNullable<PlayerConfig["target_mode"]>;
+      const total = await this.botManager.addBots(
+        count,
+        pps,
+        target,
+        this.currentWsUrl,
+        this.roomId,
+        this.host.getRulesetJson(),
+        this.host.getRulesetHash()
+      );
+      this.log(`Added ${Math.min(20, Math.max(1, count))} QuadBot(s) @ ${pps.toFixed(1)} PPS (${target}) — total bots: ${total}`);
+    });
+    document.getElementById("btn-mp-clear-bots")?.addEventListener("click", () => {
+      this.botManager.removeAll();
+      this.log("Removed all bots from room.");
+    });
 
     // Lobby chat & Mid-game chat share the same handler + slash command parser
     const lobbyInput = document.getElementById("mp-chat-input") as HTMLInputElement;
@@ -190,7 +228,7 @@ export class MultiplayerController {
       document.getElementById("val-mp-mess")!.textContent = `${(e.target as HTMLInputElement).value}%`;
     });
 
-    this.host.onLocalInputFrame = (tick, bits, stateHash, garbageQueued) => {
+    this.host.onLocalInputFrame = (tick, bits, stateHash, garbageQueued, boardHeight) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       const includeHash = tick % 60 === 0 ? stateHash : undefined;
       this.sendGamePacket({
@@ -199,6 +237,7 @@ export class MultiplayerController {
         bits,
         state_hash: includeHash,
         garbage_queued: garbageQueued,
+        board_height: boardHeight,
       });
     };
 
@@ -250,6 +289,54 @@ export class MultiplayerController {
     (document.getElementById("mp-cfg-callsign") as HTMLInputElement).value = this.myConfig.callsign;
     (document.getElementById("mp-cfg-atk") as HTMLInputElement).value = String(this.myConfig.handicap_attack_pct);
     document.getElementById("val-mp-atk")!.textContent = `${this.myConfig.handicap_attack_pct}%`;
+    const tgtEl = document.getElementById("mp-cfg-target") as HTMLSelectElement | null;
+    if (tgtEl) tgtEl.value = this.myConfig.target_mode ?? "random";
+  }
+
+  private async refreshPublicRooms(): Promise<void> {
+    const listEl = document.getElementById("mp-public-rooms-list");
+    if (!listEl) return;
+    const wsUrl =
+      (document.getElementById("mp-server-url-pre") as HTMLInputElement)?.value.trim() ||
+      "wss://alt-f-tetra-relay-server.hostless.app/ws";
+    const httpBase = wsUrl
+      .replace(/^wss:\/\//i, "https://")
+      .replace(/^ws:\/\//i, "http://")
+      .replace(/\/ws\/?$/i, "");
+    listEl.innerHTML = `<div class="status-msg">Loading public rooms...</div>`;
+    try {
+      const resp = await fetch(`${httpBase}/rooms/public`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = (await resp.json()) as {
+        rooms: Array<{
+          room_id: string;
+          ruleset_name: string;
+          player_count: number;
+          max_players: number;
+        }>;
+      };
+      if (!data.rooms || data.rooms.length === 0) {
+        listEl.innerHTML = `<div class="status-msg">No public rooms open right now.</div>`;
+        return;
+      }
+      listEl.innerHTML = "";
+      for (const r of data.rooms) {
+        const row = document.createElement("div");
+        row.className = "roster-row";
+        row.innerHTML = `<div><strong>${r.room_id}</strong> · <span class="mono-sm">${r.ruleset_name}</span> (${r.player_count}/${r.max_players})</div>`;
+        const joinBtn = document.createElement("button");
+        joinBtn.className = "btn primary btn-sm";
+        joinBtn.textContent = "Join";
+        joinBtn.addEventListener("click", () => {
+          (document.getElementById("mp-room-name") as HTMLInputElement).value = r.room_id;
+          void this.connectAndJoin(r.room_id);
+        });
+        row.appendChild(joinBtn);
+        listEl.appendChild(row);
+      }
+    } catch (err) {
+      listEl.innerHTML = `<div class="status-msg">Could not load rooms (${String(err)})</div>`;
+    }
   }
 
   private readConfigInputs(): void {
@@ -292,7 +379,13 @@ export class MultiplayerController {
       "mp-vs-turn",
       "mp-vs-time",
       "mp-vs-mess",
+      "mp-vs-public",
       "btn-mp-apply-rules",
+      "mp-bot-count",
+      "mp-bot-pps",
+      "mp-bot-target",
+      "btn-mp-add-bots",
+      "btn-mp-clear-bots",
     ]) {
       const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | HTMLButtonElement | null;
       if (el) el.disabled = !host || !inRoom;
@@ -322,6 +415,7 @@ export class MultiplayerController {
     const turnPieces = Number((document.getElementById("mp-vs-turn") as HTMLInputElement).value);
     const ft = Number((document.getElementById("mp-vs-ft") as HTMLInputElement).value);
     const timeSecs = Number((document.getElementById("mp-vs-time") as HTMLInputElement).value);
+    const isPublic = (document.getElementById("mp-vs-public") as HTMLInputElement | null)?.checked ?? false;
 
     // Chess-Turn mode enforces NO gravity (0G)
     if (turnPieces > 0) {
@@ -331,6 +425,7 @@ export class MultiplayerController {
     this.turnBasedPieces = turnPieces;
     this.firstTo = ft;
     this.timeControlSecs = timeSecs;
+    this.isPublicRoom = isPublic;
     const json = JSON.stringify(rs, null, 2);
     const rsHash = hash_ruleset(json);
     this.host.resetMatch(randomHex(32), json);
@@ -343,9 +438,10 @@ export class MultiplayerController {
       turn_based_pieces: turnPieces,
       first_to: ft,
       time_control_secs: timeSecs,
+      is_public: isPublic,
     });
     this.log(
-      `Rules updated: ${rs.name} · FT${ft} · ${turnPieces > 0 ? `Chess-Turn ${turnPieces} pcs (0G)` : "Real-Time"}${timeSecs > 0 ? ` · ${timeSecs}s clock` : ""}`
+      `Rules updated: ${rs.name} · FT${ft} · ${isPublic ? "Public" : "Private"} · ${turnPieces > 0 ? `Chess-Turn ${turnPieces} pcs (0G)` : "Real-Time"}${timeSecs > 0 ? ` · ${timeSecs}s clock` : ""}`
     );
   }
 
@@ -461,16 +557,30 @@ export class MultiplayerController {
       row.className = "roster-row";
       const isMe = pk === this.identity.pubkeyHex;
       const isHost = pk === this.hostPubkey;
+      const isManualTarget = this.myConfig.target_mode === "manual" && this.myConfig.manual_target_pubkey === pk;
       row.innerHTML = `
         <div>
           <span class="roster-dot" style="background:${cfg.color_accent}"></span>
-          <strong>${cfg.callsign}</strong>${isMe ? " (You)" : ""}${isHost ? " ★ Host" : ""}
+          <strong>${cfg.callsign}</strong>${isMe ? " (You)" : ""}${isHost ? " ★ Host" : ""}${isManualTarget ? " 🎯" : ""}
         </div>
         <div style="display:flex;align-items:center;gap:6px">
           <span class="badge">ATK ${cfg.handicap_attack_pct}%</span>
           <span class="badge ${cfg.ready ? "badge-ok" : ""}">${cfg.ready ? "READY" : "WAITING"}</span>
         </div>
       `;
+      if (!isMe && this.players.size >= 3) {
+        const tgtBtn = document.createElement("button");
+        tgtBtn.className = `btn btn-sm${isManualTarget ? " primary" : ""}`;
+        tgtBtn.textContent = isManualTarget ? "Targeted" : "Target";
+        tgtBtn.addEventListener("click", () => {
+          this.myConfig.target_mode = "manual";
+          this.myConfig.manual_target_pubkey = pk;
+          const sel = document.getElementById("mp-cfg-target") as HTMLSelectElement | null;
+          if (sel) sel.value = "manual";
+          this.syncMyConfigToServer();
+        });
+        row.lastElementChild?.appendChild(tgtBtn);
+      }
       el.appendChild(row);
     }
   }
@@ -524,6 +634,7 @@ export class MultiplayerController {
     const preUrl = (document.getElementById("mp-server-url-pre") as HTMLInputElement).value.trim();
     const inUrl = (document.getElementById("mp-server-url") as HTMLInputElement).value.trim();
     const url = preUrl || inUrl || "wss://alt-f-tetra-relay-server.hostless.app/ws";
+    this.currentWsUrl = url;
     (document.getElementById("mp-server-url") as HTMLInputElement).value = url;
     (document.getElementById("mp-server-url-pre") as HTMLInputElement).value = url;
     this.roomId = code.trim().toUpperCase();
@@ -573,6 +684,7 @@ export class MultiplayerController {
   }
 
   disconnect(): void {
+    this.botManager.removeAll();
     this.resetCommitState();
     this.roundActive = false;
     this.dc?.close();
@@ -607,10 +719,10 @@ export class MultiplayerController {
 
   private sendGamePacket(
     packet:
-      | { type: "input"; tick: number; bits: number; state_hash?: string; garbage_queued?: number }
+      | { type: "input"; tick: number; bits: number; state_hash?: string; garbage_queued?: number; board_height?: number }
       | { type: "attack"; lines: number }
   ): void {
-    if (this.dc && this.dc.readyState === "open") {
+    if (this.dc && this.dc.readyState === "open" && this.players.size <= 2) {
       this.dc.send(JSON.stringify(packet));
       return;
     }
@@ -623,6 +735,7 @@ export class MultiplayerController {
         input_bits: packet.bits,
         state_hash: packet.state_hash ?? null,
         garbage_queued: packet.garbage_queued ?? 0,
+        board_height: packet.board_height ?? 0,
       });
     } else {
       this.sendWs({
@@ -665,6 +778,9 @@ export class MultiplayerController {
         this.turnBasedPieces = Number(msg.turn_based_pieces ?? 0);
         this.firstTo = Number(msg.first_to ?? 3);
         this.timeControlSecs = Number(msg.time_control_secs ?? 0);
+        this.isPublicRoom = Boolean(msg.is_public);
+        const pubCb = document.getElementById("mp-vs-public") as HTMLInputElement | null;
+        if (pubCb) pubCb.checked = this.isPublicRoom;
         this.scores = (msg.scores as Record<string, number>) ?? {};
 
         (document.getElementById("mp-vs-turn") as HTMLInputElement).value = String(this.turnBasedPieces);
@@ -702,6 +818,9 @@ export class MultiplayerController {
         this.turnBasedPieces = Number(msg.turn_based_pieces ?? 0);
         this.firstTo = Number(msg.first_to ?? 3);
         this.timeControlSecs = Number(msg.time_control_secs ?? 0);
+        this.isPublicRoom = Boolean(msg.is_public);
+        const pubCb2 = document.getElementById("mp-vs-public") as HTMLInputElement | null;
+        if (pubCb2) pubCb2.checked = this.isPublicRoom;
         this.scores = {};
         (document.getElementById("mp-vs-turn") as HTMLInputElement).value = String(this.turnBasedPieces);
         document.getElementById("val-mp-turn")!.textContent =

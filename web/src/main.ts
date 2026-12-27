@@ -28,12 +28,20 @@ import { musicPlayer } from "./music";
 import { assetPacks } from "./packs";
 import {
   buildPuzzlePlayConfig,
+  dailyPuzzleSeedNum,
+  decodePuzzleShareCode,
+  encodePuzzleShareCode,
   evaluatePuzzleSuccess,
   generateProceduralPuzzle,
+  generateStreakPuzzle,
+  loadPuzzleStats,
   loadUserPuzzles,
+  savePuzzleStats,
   saveUserPuzzles,
   type PuzzleCategory,
   type PuzzleDef,
+  type PuzzleGeneratorOptions,
+  type PuzzleStats,
 } from "./puzzles";
 import { renderGame } from "./renderer";
 import { pickDraftChoices } from "./roguelike";
@@ -182,10 +190,15 @@ class AltFTetraApp {
   private escHoldStart: number | null = null;
   private escHintUntil = 0;
 
-  // Custom puzzle painter state
+  // Custom puzzle painter & streak state
   private painterRows: boolean[][] = Array.from({ length: 12 }, () => Array(10).fill(false));
   private painterQueue: string[] = ["T", "I", "O"];
   private userPuzzles: PuzzleDef[] = loadUserPuzzles();
+  private puzzleStats: PuzzleStats = loadPuzzleStats();
+  private isPuzzleStreak = false;
+  private puzzleStreakCount = 0;
+  private puzzleStreakSeed = 1;
+  private lastGeneratedPuzzle: PuzzleDef | null = null;
 
   // Replay playback state
   private loadedReplay: {
@@ -200,7 +213,7 @@ class AltFTetraApp {
   private playbackSpeed = 1;
 
   // Multiplayer hooks
-  public onLocalInputFrame?: (tick: number, bits: number, stateHash: string, garbageQueued: number) => void;
+  public onLocalInputFrame?: (tick: number, bits: number, stateHash: string, garbageQueued: number, boardHeight: number) => void;
   public onLocalAttackSent?: (lines: number) => void;
   public onLocalTurnCompleted?: () => void;
   public onLocalToppedOut?: () => void;
@@ -643,7 +656,37 @@ class AltFTetraApp {
       trainList.appendChild(card);
     }
 
-    const launchPuzzle = (p: PuzzleDef) => {
+    const refreshPuzzleStatsUI = () => {
+      const el = document.getElementById("puz-stats-line");
+      if (el) {
+        el.textContent = `Solved: ${this.puzzleStats.totalSolved} · Best Streak: ${this.puzzleStats.bestStreak}`;
+      }
+    };
+    refreshPuzzleStatsUI();
+
+    const readGenOptions = (): PuzzleGeneratorOptions => ({
+      category: (document.getElementById("puz-gen-cat") as HTMLSelectElement).value as PuzzleCategory,
+      seedNum: Number((document.getElementById("puz-gen-seed") as HTMLInputElement).value) || 1,
+      difficulty: Number((document.getElementById("puz-gen-diff") as HTMLInputElement).value) || 3,
+      boardWidth: Number((document.getElementById("puz-gen-width") as HTMLInputElement).value) || 10,
+      decoyPieces: Number((document.getElementById("puz-gen-decoys") as HTMLInputElement).value) || 0,
+      overhangDepth: Number((document.getElementById("puz-gen-overhang") as HTMLInputElement).value) || 1,
+      garbageHoles: Number((document.getElementById("puz-gen-holes") as HTMLInputElement).value) || 1,
+      timeLimitSecs: Number((document.getElementById("puz-gen-timer") as HTMLInputElement).value) || 0,
+      allowHold: (document.getElementById("puz-gen-hold") as HTMLInputElement).checked,
+      allow180: (document.getElementById("puz-gen-180") as HTMLInputElement).checked,
+      strictPar: (document.getElementById("puz-gen-strictpar") as HTMLInputElement).checked,
+      noUndo: (document.getElementById("puz-gen-noundo") as HTMLInputElement).checked,
+      symmetric: (document.getElementById("puz-gen-sym") as HTMLInputElement).checked,
+      injectBombs: (document.getElementById("puz-gen-bombs") as HTMLInputElement).checked,
+      injectArmored: (document.getElementById("puz-gen-armored") as HTMLInputElement).checked,
+      invisibleStack: (document.getElementById("puz-gen-invis") as HTMLInputElement).checked,
+      liveGravity: (document.getElementById("puz-gen-grav") as HTMLInputElement).checked,
+    });
+
+    const launchPuzzle = (p: PuzzleDef, streakMode = false) => {
+      this.isPuzzleStreak = streakMode;
+      this.lastGeneratedPuzzle = p;
       const cfg = buildPuzzlePlayConfig(p);
       this.returnTab = "training";
       this.setChessTurnState(0, true);
@@ -652,15 +695,36 @@ class AltFTetraApp {
       this.showCallout(p.title.toUpperCase());
     };
 
+    document.getElementById("btn-puz-streak")!.addEventListener("click", () => {
+      this.puzzleStreakCount = 0;
+      this.puzzleStreakSeed = Math.floor(Math.random() * 99999) + 1;
+      launchPuzzle(generateStreakPuzzle(0, this.puzzleStreakSeed), true);
+    });
+    document.getElementById("btn-puz-daily")!.addEventListener("click", () => {
+      (document.getElementById("puz-gen-seed") as HTMLInputElement).value = String(dailyPuzzleSeedNum());
+    });
     document.getElementById("btn-puz-random")!.addEventListener("click", () => {
       (document.getElementById("puz-gen-seed") as HTMLInputElement).value = String(
         Math.floor(Math.random() * 99999) + 1
       );
     });
+    document.getElementById("btn-puz-next-seed")!.addEventListener("click", () => {
+      const inp = document.getElementById("puz-gen-seed") as HTMLInputElement;
+      inp.value = String((Number(inp.value) || 0) + 1);
+      launchPuzzle(generateProceduralPuzzle(readGenOptions()), false);
+    });
+    document.getElementById("btn-puz-hint")!.addEventListener("click", () => {
+      const p = this.lastGeneratedPuzzle ?? generateProceduralPuzzle(readGenOptions());
+      document.getElementById("puz-hint-text")!.textContent = `Hint: ${p.hint || p.description}`;
+    });
+    document.getElementById("btn-puz-share-code")!.addEventListener("click", async () => {
+      const p = this.lastGeneratedPuzzle ?? generateProceduralPuzzle(readGenOptions());
+      const code = encodePuzzleShareCode(p);
+      await navigator.clipboard?.writeText(code);
+      document.getElementById("puz-hint-text")!.textContent = "Copied shareable puzzle code!";
+    });
     document.getElementById("btn-puz-generate")!.addEventListener("click", () => {
-      const cat = (document.getElementById("puz-gen-cat") as HTMLSelectElement).value as PuzzleCategory;
-      const seedNum = Number((document.getElementById("puz-gen-seed") as HTMLInputElement).value) || 1;
-      launchPuzzle(generateProceduralPuzzle(cat, seedNum));
+      launchPuzzle(generateProceduralPuzzle(readGenOptions()), false);
     });
 
     const painterEl = document.getElementById("puzzle-painter-grid")!;
@@ -723,7 +787,22 @@ class AltFTetraApp {
         title: (document.getElementById("puz-title") as HTMLInputElement).value.trim() || "Custom Puzzle",
         category: (document.getElementById("puz-cat") as HTMLSelectElement).value as PuzzleCategory,
         description: "Custom puzzle",
+        hint: "Solve using the custom piece queue.",
+        difficulty: 3,
+        boardWidth: 10,
         spinMode: (document.getElementById("puz-spin-mode") as HTMLSelectElement).value as PuzzleDef["spinMode"],
+        allowHold: true,
+        allow180: true,
+        strictPar: false,
+        noUndo: false,
+        timeLimitSecs: 0,
+        invisibleStack: false,
+        liveGravity: false,
+        injectBombs: false,
+        injectArmored: false,
+        garbageHoles: 1,
+        cascadeGravity: false,
+        arrangementMode: false,
         initialBoard: asciiRows,
         fixedQueue: [...this.painterQueue],
         targetLines: Number((document.getElementById("puz-target-lines") as HTMLInputElement).value) || 2,
@@ -783,17 +862,17 @@ class AltFTetraApp {
       puzStatus.textContent = "Copied!";
     });
     document.getElementById("btn-painter-import")!.addEventListener("click", () => {
-      const raw = prompt("Paste Puzzle JSON:");
+      const raw = prompt("Paste Puzzle JSON or AFT-PUZ-... share code:");
       if (!raw) return;
-      try {
-        const p = JSON.parse(raw) as PuzzleDef;
-        this.userPuzzles.unshift(p);
-        saveUserPuzzles(this.userPuzzles);
-        renderUserPuzzles();
-        launchPuzzle(p);
-      } catch (err) {
-        puzStatus.textContent = `Invalid puzzle: ${String(err)}`;
+      const p = decodePuzzleShareCode(raw);
+      if (!p) {
+        puzStatus.textContent = "Invalid puzzle JSON or share code.";
+        return;
       }
+      this.userPuzzles.unshift(p);
+      saveUserPuzzles(this.userPuzzles);
+      renderUserPuzzles();
+      launchPuzzle(p);
     });
   }
 
@@ -1081,6 +1160,10 @@ class AltFTetraApp {
 
   private undoLastPiece(): void {
     if (!this.isFreePlay && !this.activeTraining && !this.activePuzzle) return;
+    if (this.activePuzzle?.noUndo || this.isPuzzleStreak) {
+      this.showCallout("NO UNDO IN THIS PUZZLE");
+      return;
+    }
     if (this.lockTickHistory.length <= 1) {
       this.triggerRestartWithCooldown();
       return;
@@ -1560,45 +1643,59 @@ class AltFTetraApp {
   }
 
   private setupHandlingUI(): void {
+    const getTenths = (
+      tenthsKey: "das_tenths" | "arr_tenths" | "sdf_tenths" | "dcd_tenths",
+      baseKey: "das_ticks" | "arr_ticks" | "sdf" | "dcd_ticks"
+    ) => {
+      const t = this.handling[tenthsKey];
+      return t !== undefined ? t : Math.round((this.handling[baseKey] ?? 0) * 10);
+    };
+
+    const pairs: [
+      string,
+      string,
+      string,
+      "das_ticks" | "arr_ticks" | "sdf" | "dcd_ticks",
+      "das_tenths" | "arr_tenths" | "sdf_tenths" | "dcd_tenths",
+    ][] = [
+      ["h-das", "h-das-num", "val-das", "das_ticks", "das_tenths"],
+      ["h-arr", "h-arr-num", "val-arr", "arr_ticks", "arr_tenths"],
+      ["h-sdf", "h-sdf-num", "val-sdf", "sdf", "sdf_tenths"],
+      ["h-dcd", "h-dcd-num", "val-dcd", "dcd_ticks", "dcd_tenths"],
+    ];
+
     const syncSliders = () => {
-      const pairs: [string, string, "das_ticks" | "arr_ticks" | "sdf" | "dcd_ticks"][] = [
-        ["h-das", "val-das", "das_ticks"],
-        ["h-arr", "val-arr", "arr_ticks"],
-        ["h-sdf", "val-sdf", "sdf"],
-        ["h-dcd", "val-dcd", "dcd_ticks"],
-      ];
-      for (const [id, valId, key] of pairs) {
-        (document.getElementById(id) as HTMLInputElement).value = String(this.handling[key]);
-        document.getElementById(valId)!.textContent = String(this.handling[key]);
+      for (const [id, numId, valId, baseKey, tenthsKey] of pairs) {
+        const val = (getTenths(tenthsKey, baseKey) / 10).toFixed(1);
+        (document.getElementById(id) as HTMLInputElement).value = val;
+        const numEl = document.getElementById(numId) as HTMLInputElement | null;
+        if (numEl) numEl.value = val;
+        document.getElementById(valId)!.textContent = val;
       }
     };
 
-    const applyPreset = (das: number, arr: number, sdf: number) => {
-      this.handling.das_ticks = das;
-      this.handling.arr_ticks = arr;
-      this.handling.sdf = sdf;
+    const setHandlingDecimal = (
+      baseKey: "das_ticks" | "arr_ticks" | "sdf" | "dcd_ticks",
+      tenthsKey: "das_tenths" | "arr_tenths" | "sdf_tenths" | "dcd_tenths",
+      rawVal: number
+    ) => {
+      const clamped = Math.max(0, Math.round(rawVal * 10));
+      this.handling[tenthsKey] = clamped;
+      this.handling[baseKey] = Math.round(clamped / 10);
       syncSliders();
       this.persistHandling();
     };
 
-    document.getElementById("preset-h-arcade")!.addEventListener("click", () => applyPreset(12, 3, 6));
-    document.getElementById("preset-h-modern")!.addEventListener("click", () => applyPreset(8, 1, 20));
-    document.getElementById("preset-h-snappy")!.addEventListener("click", () => applyPreset(6, 0, 0));
-
-    const bindSlider = (id: string, valId: string, key: "das_ticks" | "arr_ticks" | "sdf" | "dcd_ticks") => {
-      const el = document.getElementById(id) as HTMLInputElement;
-      const val = document.getElementById(valId)!;
-      el.addEventListener("input", () => {
-        this.handling[key] = Number(el.value);
-        val.textContent = el.value;
-        this.persistHandling();
+    for (const [id, numId, , baseKey, tenthsKey] of pairs) {
+      const slider = document.getElementById(id) as HTMLInputElement;
+      slider.addEventListener("input", () => {
+        setHandlingDecimal(baseKey, tenthsKey, Number(slider.value) || 0);
       });
-    };
-
-    bindSlider("h-das", "val-das", "das_ticks");
-    bindSlider("h-arr", "val-arr", "arr_ticks");
-    bindSlider("h-sdf", "val-sdf", "sdf");
-    bindSlider("h-dcd", "val-dcd", "dcd_ticks");
+      const numInput = document.getElementById(numId) as HTMLInputElement | null;
+      numInput?.addEventListener("change", () => {
+        setHandlingDecimal(baseKey, tenthsKey, Number(numInput.value) || 0);
+      });
+    }
     syncSliders();
 
     const bindCheck = (id: string, key: "irs" | "ihs" | "cancel_opposite_das") => {
@@ -1990,6 +2087,10 @@ class AltFTetraApp {
         this.showCallout(`WAVE +${ev.lines ?? 0}`);
       } else if (ev.type === "boss_defeated") {
         this.showCallout("BOSS DEFEATED!");
+      } else if (ev.type === "arrangement_completed") {
+        const atk = ev.attack_sent ?? 0;
+        this.showCallout(`ARRANGEMENT #${ev.complexity ?? 1} · +${atk} ATK!`);
+        if (atk > 0 && !this.playbackMode) this.onLocalAttackSent?.(atk);
       } else if (ev.type === "lines_cleared") {
         const parts: string[] = [];
         if (ev.perfect_clear) parts.push("PERFECT CLEAR!");
@@ -2021,7 +2122,24 @@ class AltFTetraApp {
     if (!this.playbackMode) {
       const gq = this.garbageQueuedThisTick;
       this.garbageQueuedThisTick = 0;
-      this.onLocalInputFrame?.(Number(this.game.tick()), bits, this.game.state_hash(), gq);
+      let boardHeight = 0;
+      if (this.inMultiplayerMatch) {
+        const s = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+        for (let y = s.height - 1; y >= 0; y--) {
+          let rowHas = false;
+          for (let x = 0; x < s.width; x++) {
+            if (s.cells[y * s.width + x] !== 0) {
+              rowHas = true;
+              break;
+            }
+          }
+          if (rowHas) {
+            boardHeight = y + 1;
+            break;
+          }
+        }
+      }
+      this.onLocalInputFrame?.(Number(this.game.tick()), bits, this.game.state_hash(), gq, boardHeight);
     }
     return events;
   }
@@ -2120,6 +2238,24 @@ class AltFTetraApp {
         });
         this.updateBossStrip(snap);
 
+        // Check Puzzle Timer Limit
+        if (
+          this.activePuzzle &&
+          this.activePuzzle.timeLimitSecs > 0 &&
+          !this.matchOutcomeHandled &&
+          snap.status === "playing" &&
+          snap.tick >= this.activePuzzle.timeLimitSecs * Math.max(1, this.ruleset.tick_rate_hz)
+        ) {
+          this.matchOutcomeHandled = true;
+          if (this.isPuzzleStreak) {
+            this.isPuzzleStreak = false;
+            this.showCallout(`STREAK ENDED AT ${this.puzzleStreakCount}!`);
+            this.openPostGameModal("STREAK ENDED", `Time limit reached · Final Streak: ${this.puzzleStreakCount}`, snap);
+          } else {
+            this.openPostGameModal("TIME UP", `Exceeded ${this.activePuzzle.timeLimitSecs}s limit`, snap);
+          }
+        }
+
         if (snap.status === "topped_out" && !this.matchOutcomeHandled && !this.playbackMode) {
           if (this.isFreePlay && !this.inMultiplayerMatch) {
             // Free Play: auto-clear board seamlessly on top-out!
@@ -2128,7 +2264,11 @@ class AltFTetraApp {
           } else {
             this.matchOutcomeHandled = true;
             this.onLocalToppedOut?.();
-            if (!this.inMultiplayerMatch) {
+            if (this.isPuzzleStreak) {
+              this.isPuzzleStreak = false;
+              this.showCallout(`STREAK ENDED AT ${this.puzzleStreakCount}!`);
+              this.openPostGameModal("STREAK ENDED", `Topped out · Final Streak: ${this.puzzleStreakCount}`, snap);
+            } else if (!this.inMultiplayerMatch) {
               this.openPostGameModal("GAME OVER", this.ruleset.name, snap);
             }
           }
@@ -2156,7 +2296,42 @@ class AltFTetraApp {
           } else if (this.activePuzzle) {
             const res = evaluatePuzzleSuccess(this.activePuzzle, snap);
             this.showCallout(res.note);
-            this.openPostGameModal(res.solved ? "PUZZLE SOLVED" : "TRY AGAIN", res.note, snap);
+            if (res.solved) {
+              this.puzzleStats.totalSolved += 1;
+              this.puzzleStats.solvedByCategory[this.activePuzzle.category] =
+                (this.puzzleStats.solvedByCategory[this.activePuzzle.category] ?? 0) + 1;
+              if (this.isPuzzleStreak) {
+                this.puzzleStreakCount += 1;
+                if (this.puzzleStreakCount > this.puzzleStats.bestStreak) {
+                  this.puzzleStats.bestStreak = this.puzzleStreakCount;
+                }
+                savePuzzleStats(this.puzzleStats);
+                const statsEl = document.getElementById("puz-stats-line");
+                if (statsEl) {
+                  statsEl.textContent = `Solved: ${this.puzzleStats.totalSolved} · Best Streak: ${this.puzzleStats.bestStreak}`;
+                }
+                const nextPuz = generateStreakPuzzle(this.puzzleStreakCount, this.puzzleStreakSeed);
+                const cfg = buildPuzzlePlayConfig(nextPuz);
+                window.setTimeout(() => {
+                  if (this.activeTab === "play" && this.isPuzzleStreak) {
+                    this.resetMatch(nextPuz.seed, JSON.stringify(cfg.ruleset, null, 2), cfg.scenario, null, nextPuz, null);
+                    this.showCallout(`STREAK ${this.puzzleStreakCount} · NEXT PUZZLE!`);
+                  }
+                }, 900);
+              } else {
+                savePuzzleStats(this.puzzleStats);
+                const statsEl = document.getElementById("puz-stats-line");
+                if (statsEl) {
+                  statsEl.textContent = `Solved: ${this.puzzleStats.totalSolved} · Best Streak: ${this.puzzleStats.bestStreak}`;
+                }
+                this.openPostGameModal("PUZZLE SOLVED", res.note, snap);
+              }
+            } else if (this.isPuzzleStreak) {
+              this.isPuzzleStreak = false;
+              this.openPostGameModal("STREAK ENDED", `${res.note} · Final Streak: ${this.puzzleStreakCount}`, snap);
+            } else {
+              this.openPostGameModal("TRY AGAIN", res.note, snap);
+            }
           } else if (this.isGridRun && this.gridRunWave < 10) {
             this.openGridRunDraft();
           } else {

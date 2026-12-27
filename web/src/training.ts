@@ -1,7 +1,12 @@
 import { BUILTIN_RULESETS } from "./rulesets";
 import type { Ruleset, ScenarioConfig } from "./types";
 
-export type TrainingModeId = "finesse" | "downstack-inf" | "four-wide" | "allspin-sandbox";
+export type TrainingModeId =
+  | "finesse"
+  | "downstack-inf"
+  | "four-wide-3"
+  | "four-wide-5"
+  | "allspin-sandbox";
 
 export interface TrainingPreset {
   id: TrainingModeId;
@@ -61,17 +66,37 @@ export const TRAINING_MODES: TrainingPreset[] = [
     },
   },
   {
-    id: "four-wide",
-    title: "4-Wide Center Combo Trainer",
-    description: "Pre-built 3-column side walls leaving a clean 4-wide center combo well.",
-    tips: "Maintain a 3-cell residue at the bottom of the 4-wide well to chain 10+ combos effortlessly.",
+    id: "four-wide-3",
+    title: "4-Wide Center (3-Residue · Infinite Wall)",
+    description: "Indestructible infinite 3-column walls with classic 3-cell bottom residue.",
+    tips: "Walls never break on line clear! Keep a 3-cell residue at the bottom of the 4-wide center well to chain 15+ combos.",
     build() {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
-      rs.name = "Training: 4-Wide Combo";
+      rs.name = "Training: 4-Wide (3-Residue)";
       rs.gravity.curve = [{ at: 0, rows_per_tick: 546 }];
       rs.win_condition = { type: "survival" };
-      const wallRows = Array(14).fill("###....###");
-      wallRows.push("###.##.###");
+      const wallRows = Array(18).fill("DDD....DDD");
+      wallRows.push("DDD#...DDD");
+      wallRows.push("DDD##..DDD");
+      return {
+        ruleset: rs,
+        scenario: { initial_board: wallRows },
+      };
+    },
+  },
+  {
+    id: "four-wide-5",
+    title: "4-Wide Center (5-Residue · Infinite Wall)",
+    description: "Indestructible infinite 3-column walls with 5-cell bottom residue for combo continuity.",
+    tips: "Walls stay indestructible forever! Practice 5-residue 4-wide shapes for ultra-consistent combo chains.",
+    build() {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Training: 4-Wide (5-Residue)";
+      rs.gravity.curve = [{ at: 0, rows_per_tick: 546 }];
+      rs.win_condition = { type: "survival" };
+      const wallRows = Array(18).fill("DDD....DDD");
+      wallRows.push("DDD##..DDD");
+      wallRows.push("DDD###.DDD");
       return {
         ruleset: rs,
         scenario: { initial_board: wallRows },

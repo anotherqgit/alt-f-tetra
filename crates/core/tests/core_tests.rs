@@ -331,6 +331,7 @@ fn handling_translator_das_arr_sonic_and_irs() {
         irs: true,
         ihs: true,
         cancel_opposite_das: true,
+        ..HandlingConfig::default()
     });
 
     let hold_left = RawInputState {

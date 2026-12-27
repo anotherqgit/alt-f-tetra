@@ -11,6 +11,8 @@ import iceFinesse from "../../rulesets/ice-finesse.json";
 import rhythmPulse from "../../rulesets/rhythm-pulse.json";
 import chaosDecay from "../../rulesets/chaos-decay.json";
 import zeroRotSculptor from "../../rulesets/zero-rot-sculptor.json";
+import tetraLeagueS2 from "../../rulesets/tetra-league-s2.json";
+import fourWide from "../../rulesets/four-wide.json";
 import { sha256Hex } from "./identity";
 import type { Ruleset, ScenarioConfig, SoloModeId } from "./types";
 
@@ -28,6 +30,8 @@ export const BUILTIN_RULESETS: Record<string, Ruleset> = {
   "rhythm-pulse": rhythmPulse as unknown as Ruleset,
   "chaos-decay": chaosDecay as unknown as Ruleset,
   "zero-rot-sculptor": zeroRotSculptor as unknown as Ruleset,
+  "tetra-league-s2": tetraLeagueS2 as unknown as Ruleset,
+  "four-wide": fourWide as unknown as Ruleset,
 };
 
 export function encodeRulesetUrlHash(rulesetJson: string): string {
@@ -162,6 +166,17 @@ export async function buildSoloModeConfig(mode: SoloModeId): Promise<{
       rs.name = `Daily Challenge (${today})`;
       rs.win_condition = { type: "blitz_ticks", max_ticks: 5400 };
       return { ruleset: rs, seedHex, label: `Daily · ${rs.name}` };
+    }
+    case "arrangement-rush": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Arrangement Rush (7m)";
+      rs.win_condition = { type: "blitz_ticks", max_ticks: 25200 }; // 7 minutes @ 60Hz
+      rs.gravity.curve = [{ at: 0, rows_per_tick: 655 }];
+      rs.mechanics = {
+        arrangement_mode: true,
+      };
+      rs.hud_stats = ["time", "attack", "score", "lines", "pps", "pieces"];
+      return { ruleset: rs, label: "Arrangement Rush (7m)" };
     }
     case "adrenaline-duel": {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);

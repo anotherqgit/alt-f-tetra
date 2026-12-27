@@ -59,7 +59,7 @@ pub struct RawInputState {
     pub hold: bool,
 }
 
-/// Client-side handling configuration (pure integer tick units, zero floats).
+/// Client-side handling configuration (pure integer / tenths-of-a-tick units, zero floats).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandlingConfig {
     /// Delayed Auto Shift in ticks before auto-repeat begins.
@@ -70,12 +70,40 @@ pub struct HandlingConfig {
     pub sdf: u32,
     /// DAS Cut Delay in ticks after a piece locks/spawns.
     pub dcd_ticks: u32,
+    /// Optional 0.1-tick precision overrides (e.g. 62 = 6.2 ticks).
+    #[serde(default)]
+    pub das_tenths: Option<u32>,
+    #[serde(default)]
+    pub arr_tenths: Option<u32>,
+    #[serde(default)]
+    pub sdf_tenths: Option<u32>,
+    #[serde(default)]
+    pub dcd_tenths: Option<u32>,
     /// Initial Rotation System (buffer rotation while spawning).
     pub irs: bool,
     /// Initial Hold System (buffer hold while spawning).
     pub ihs: bool,
     /// Cancel DAS charge when pressing the opposite horizontal direction.
     pub cancel_opposite_das: bool,
+}
+
+impl HandlingConfig {
+    #[inline]
+    pub fn effective_das_tenths(&self) -> u32 {
+        self.das_tenths.unwrap_or(self.das_ticks.saturating_mul(10))
+    }
+    #[inline]
+    pub fn effective_arr_tenths(&self) -> u32 {
+        self.arr_tenths.unwrap_or(self.arr_ticks.saturating_mul(10))
+    }
+    #[inline]
+    pub fn effective_sdf_tenths(&self) -> u32 {
+        self.sdf_tenths.unwrap_or(self.sdf.saturating_mul(10))
+    }
+    #[inline]
+    pub fn effective_dcd_tenths(&self) -> u32 {
+        self.dcd_tenths.unwrap_or(self.dcd_ticks.saturating_mul(10))
+    }
 }
 
 impl Default for HandlingConfig {
@@ -85,6 +113,10 @@ impl Default for HandlingConfig {
             arr_ticks: 1,
             sdf: 20,
             dcd_ticks: 0,
+            das_tenths: None,
+            arr_tenths: None,
+            sdf_tenths: None,
+            dcd_tenths: None,
             irs: true,
             ihs: true,
             cancel_opposite_das: true,
@@ -123,8 +155,9 @@ impl InputTranslator {
 
     /// Notify translator that a piece just locked/spawned so DCD (DAS Cut Delay) can apply.
     pub fn on_piece_lock(&mut self) {
-        if self.config.dcd_ticks > 0 {
-            self.dcd_timer = self.config.dcd_ticks;
+        let dcd = self.config.effective_dcd_tenths();
+        if dcd > 0 {
+            self.dcd_timer = dcd;
         }
     }
 
@@ -163,7 +196,7 @@ impl InputTranslator {
 
         // Soft drop / Sonic drop
         if raw.soft_drop {
-            if self.config.sdf == 0 {
+            if self.config.effective_sdf_tenths() == 0 {
                 frame.set(InputFrame::SONIC_DROP);
             } else {
                 frame.set(InputFrame::SOFT_DROP);
@@ -228,19 +261,21 @@ impl InputTranslator {
             }
 
             if self.dcd_timer > 0 {
-                self.dcd_timer -= 1;
+                self.dcd_timer = self.dcd_timer.saturating_sub(10);
             } else if let Some(dir) = self.active_dir {
-                self.das_timer = self.das_timer.saturating_add(1);
-                if self.das_timer >= self.config.das_ticks {
-                    if self.config.arr_ticks == 0 {
+                let das_target = self.config.effective_das_tenths();
+                let arr_target = self.config.effective_arr_tenths();
+                self.das_timer = self.das_timer.saturating_add(10);
+                if self.das_timer >= das_target {
+                    if arr_target == 0 {
                         match dir {
                             HorizDir::Left => frame.set(InputFrame::SONIC_LEFT),
                             HorizDir::Right => frame.set(InputFrame::SONIC_RIGHT),
                         }
                     } else {
-                        self.arr_timer = self.arr_timer.saturating_add(1);
-                        if self.arr_timer >= self.config.arr_ticks {
-                            self.arr_timer = 0;
+                        self.arr_timer = self.arr_timer.saturating_add(10);
+                        if self.arr_timer >= arr_target {
+                            self.arr_timer -= arr_target;
                             match dir {
                                 HorizDir::Left => frame.set(InputFrame::MOVE_LEFT),
                                 HorizDir::Right => frame.set(InputFrame::MOVE_RIGHT),

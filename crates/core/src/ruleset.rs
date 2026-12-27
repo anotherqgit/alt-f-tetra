@@ -214,6 +214,9 @@ pub struct MechanicsConfig {
     /// 51. Sudden Death: after N ticks, activates 2x attack & +1 garbage every 120 ticks (0 = off).
     #[serde(default)]
     pub sudden_death_ticks: u64,
+    /// 52. Arrangement Crafting: build glowing piece arrangements to consume them & send escalating attack.
+    #[serde(default)]
+    pub arrangement_mode: bool,
 }
 
 fn default_hundred_u16() -> u16 {
@@ -281,6 +284,7 @@ impl Default for MechanicsConfig {
             limited_rotations_per_piece: 0,
             mirror_piece_spawn: false,
             sudden_death_ticks: 0,
+            arrangement_mode: false,
         }
     }
 }

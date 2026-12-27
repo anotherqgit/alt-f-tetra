@@ -145,6 +145,8 @@ export interface RenderSnapshot {
   charge_meter?: number;
   effective_ceiling?: number;
   hot_zone_y?: number | null;
+  arrangements_completed?: number;
+  arrangement_cells?: [number, number][];
   stats: GameStats;
   sentinel: SentinelSnapshot | null;
   state_hash: string;
@@ -155,6 +157,10 @@ export interface HandlingConfig {
   arr_ticks: number;
   sdf: number;
   dcd_ticks: number;
+  das_tenths?: number;
+  arr_tenths?: number;
+  sdf_tenths?: number;
+  dcd_tenths?: number;
   irs: boolean;
   ihs: boolean;
   cancel_opposite_das: boolean;
@@ -184,6 +190,9 @@ export type SoloModeId =
   | "master-20g"
   | "pentomino-chaos"
   | "daily-mutator"
+  | "tetra-league-s2"
+  | "four-wide"
+  | "arrangement-rush"
   | "adrenaline-duel"
   | "vampire-surge"
   | "no-ghost-pro"
@@ -215,6 +224,7 @@ export interface SimEvent {
   lines?: number;
   damage?: number;
   remaining_hp?: number;
+  complexity?: number;
 }
 
 export interface StarCriteria {
