@@ -335,7 +335,7 @@
             </div>
 
             <!-- Free Play Sandbox Tools (only shown in Free Play) -->
-            <div class="freeplay-tools card" id="freeplay-tools" style="display:none">
+            <div class="freeplay-tools card" id="freeplay-tools" style="display:none;max-height:680px;overflow-y:auto">
               <h3>Free Play Sandbox</h3>
               <div class="btn-row">
                 <button id="btn-fp-undo" class="btn btn-sm">Undo</button>
@@ -345,6 +345,12 @@
               <div class="btn-row">
                 <button id="btn-fp-paint" class="btn btn-sm">Paint Board: OFF</button>
                 <button id="btn-fp-rules" class="btn btn-sm">Edit Rules</button>
+              </div>
+              <div class="btn-row">
+                <label class="btn btn-sm file-btn" style="width:100%;justify-content:center">
+                  Import Board Image
+                  <input type="file" id="fp-import-img" accept="image/*" hidden />
+                </label>
               </div>
               <div class="mono-sm" style="margin:4px 0">Queue: <span id="fp-queue-preview">(auto)</span></div>
               <div class="btn-row" id="fp-queue-picker">
@@ -356,9 +362,80 @@
                 <button class="btn btn-sm" data-fp-piece="J">J</button>
                 <button class="btn btn-sm" data-fp-piece="L">L</button>
               </div>
-              <div class="btn-row" style="margin:0">
+              <div class="btn-row" style="margin:0 0 8px 0">
                 <button id="btn-fp-q-apply" class="btn primary btn-sm">Set Queue</button>
                 <button id="btn-fp-q-clear" class="btn btn-sm">Reset</button>
+              </div>
+
+              <h4 style="margin:6px 0 4px 0;font-size:11px;color:var(--muted)">GARBAGE SPAWNER &amp; APM SIM</h4>
+              <label class="field" style="margin:0 0 4px 0">
+                <span>Garbage Type (All 28)</span>
+                <select id="fp-garbage-type" style="font-size:11px;padding:4px">
+                  <option value="standard">Standard Garbage</option>
+                  <option value="armored">Armored (2-Hit)</option>
+                  <option value="bomb">Bomb (3×3 Blast)</option>
+                  <option value="ice">Ice (2-Hit Frozen)</option>
+                  <option value="heavy">Heavy (2x Gravity)</option>
+                  <option value="spark">Spark (+1 Counter)</option>
+                  <option value="stealth">Stealth (Hidden Hole)</option>
+                  <option value="shift">Shift (Moving Hole)</option>
+                  <option value="special:1">Special #1: Sludge</option>
+                  <option value="special:2">Special #2: Magnet</option>
+                  <option value="special:3">Special #3: Volatile</option>
+                  <option value="special:4">Special #4: Mirror</option>
+                  <option value="special:5">Special #5: Cursed</option>
+                  <option value="special:6">Special #6: Sponge</option>
+                  <option value="special:7">Special #7: EMP</option>
+                  <option value="special:8">Special #8: Frostbite</option>
+                  <option value="special:9">Special #9: Overclock</option>
+                  <option value="special:10">Special #10: Glass</option>
+                  <option value="special:11">Special #11: Anchor</option>
+                  <option value="special:12">Special #12: Splitter</option>
+                  <option value="special:13">Special #13: Gold</option>
+                  <option value="special:14">Special #14: Void</option>
+                  <option value="special:15">Special #15: Mimic</option>
+                  <option value="special:16">Special #16: Prism</option>
+                  <option value="special:17">Special #17: Quake</option>
+                  <option value="special:18">Special #18: Leech</option>
+                  <option value="special:19">Special #19: Static</option>
+                  <option value="special:20">Special #20: Nova</option>
+                </select>
+              </label>
+              <div class="btn-row" style="margin:0 0 6px 0;align-items:center">
+                <input type="number" id="fp-garbage-lines" min="1" max="12" value="4" style="width:52px;padding:3px 6px" />
+                <button id="btn-fp-spawn-garbage" class="btn primary btn-sm" style="flex:1">Spawn Garbage</button>
+              </div>
+              <label class="field checkbox" style="margin:0 0 4px 0">
+                <input type="checkbox" id="fp-apm-sim-toggle" />
+                <span>APM Garbage Simulator</span>
+              </label>
+              <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:4px;margin-bottom:6px">
+                <label class="field" style="margin:0">
+                  <span>APM</span>
+                  <input type="number" id="fp-apm-val" min="5" max="240" value="60" style="padding:3px 5px" />
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Mess %</span>
+                  <input type="number" id="fp-apm-mess" min="0" max="100" value="30" style="padding:3px 5px" />
+                </label>
+              </div>
+              <label class="field" style="margin:0 0 8px 0">
+                <span>Consistency</span>
+                <select id="fp-apm-mode" style="font-size:11px;padding:4px">
+                  <option value="per_attack">Per-Attack Clean (2-4L spikes)</option>
+                  <option value="per_line">Per-Line Random %</option>
+                  <option value="steady_1">Steady 1L Drip</option>
+                  <option value="heavy_4">Heavy 4L Spikes</option>
+                </select>
+              </label>
+
+              <h4 style="margin:6px 0 4px 0;font-size:11px;color:var(--muted)">XGBOOST AI CRITIC COACH</h4>
+              <label class="field checkbox" style="margin:0 0 4px 0">
+                <input type="checkbox" id="fp-ai-critic-toggle" />
+                <span>Live AI Critic Coach</span>
+              </label>
+              <div class="status-msg" id="fp-ai-critic-box" style="display:none;margin:0;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);font-size:11px">
+                Lock a piece to receive XGBoost move critique.
               </div>
             </div>
 
@@ -378,6 +455,22 @@
               </div>
             </div>
           </div>
+
+          <!-- SIDE-OF-BOARD PUZZLE OBJECTIVE PANEL (Fixed beside board so board stays 100% centered!) -->
+          <aside class="puzzle-obj-panel card" id="puzzle-objective-panel" style="display:none">
+            <div class="puzzle-obj-head">
+              <strong id="puz-obj-title">Puzzle Objective</strong>
+              <span class="badge" id="puz-obj-tier">MEDIUM · Top 50%</span>
+            </div>
+            <div class="mono-sm" id="puz-obj-verify" style="color:#4ade80;margin:4px 0 8px 0">✓ Verified Buildable</div>
+            <ul class="puzzle-obj-list" id="puz-obj-list"></ul>
+            <div class="mono-sm" id="puz-obj-queue" style="margin-top:8px;color:var(--muted)"></div>
+            <div class="btn-row" id="puz-obj-hint-row" style="margin:10px 0 0 0">
+              <button id="btn-ingame-puz-hint" class="btn btn-sm">Show Hint</button>
+              <button id="btn-ingame-puz-solution" class="btn btn-sm">Show Solution</button>
+            </div>
+            <div class="status-msg" id="ingame-puz-hint-box" style="display:none;margin-top:8px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2)"></div>
+          </aside>
 
           <!-- GRID RUN ROGUELIKE DRAFT MODAL -->
           <div class="postgame-modal" id="roguelike-modal">
@@ -710,29 +803,45 @@
             <div class="card">
               <h3>Puzzle Generator &amp; Streak Mode</h3>
               <p class="status-msg" id="puz-stats-line">Solved: 0 · Best Streak: 0</p>
-              <div class="btn-row" style="margin-top:8px">
+              <div class="btn-row" style="margin-top:8px;align-items:center">
                 <button id="btn-puz-streak" class="btn primary">Start Puzzle Streak</button>
                 <button id="btn-puz-daily" class="btn btn-sm">Daily Seed</button>
-                <button id="btn-puz-hint" class="btn btn-sm">Show Hint</button>
                 <button id="btn-puz-share-code" class="btn btn-sm">Copy Code</button>
+                <label class="field checkbox" style="margin:0 0 0 6px"><input type="checkbox" id="puz-streak-cheats" /><span>Streak Cheats</span></label>
               </div>
               <p class="status-msg" id="puz-hint-text"></p>
               <div class="form-grid" style="margin-top:8px">
                 <label class="field">
                   <span>Category</span>
                   <select id="puz-gen-cat">
-                    <option value="allspin">Reverse All-Spin (Limited Queue)</option>
-                    <option value="multispin">Multi-Spin Interlock (Reverse-Carved)</option>
-                    <option value="tsd">T-Spin Double</option>
-                    <option value="tst">T-Spin Triple</option>
-                    <option value="downstack">Cheese Downstack</option>
-                    <option value="objective">Reverse-Carved Perfect Clear</option>
+                    <option value="allspin" selected>Reverse All-Spin (S/Z/L/J · No Holes)</option>
+                    <option value="downstack_puzzle">Downstack Puzzle (No Holes)</option>
+                    <option value="downstack_combo">Downstack Combo (No Holes)</option>
+                    <option value="multispin">Multi-Spin Interlock (2+ Spins · No Holes)</option>
+                    <option value="allspin_quad">All-Spin + Quad (No Holes)</option>
+                    <option value="tsd">T-Spin Double Challenge (No Holes)</option>
+                    <option value="tsd_quad">T-Spin Double + Quad (No Holes)</option>
+                    <option value="tst">T-Spin Triple Kick (No Holes)</option>
+                    <option value="objective">All-Spin Perfect Clear (Limited Queue)</option>
+                    <option value="downstack">Cheese Downstack (Free Queue)</option>
                     <option value="combo">3-Wide Combo</option>
                     <option value="fourwide">4-Wide Well</option>
                     <option value="bomb">Bomb Blast Dig</option>
                     <option value="armored">Armored Break</option>
                     <option value="cascade">Cascade Chain</option>
                     <option value="arrangement">Arrangement Craft</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Difficulty Filter</span>
+                  <select id="puz-gen-tier">
+                    <option value="any">Any (Use Slider 1-10)</option>
+                    <option value="easy">Easy (Top 70–95%)</option>
+                    <option value="medium">Medium (Top 40–69%)</option>
+                    <option value="hard">Hard (Top 18–39%)</option>
+                    <option value="expert">Expert (Top 6–17%)</option>
+                    <option value="master">Master (Top 1.5–5.9%)</option>
+                    <option value="impossible">Impossible (Top &lt;1.5%)</option>
                   </select>
                 </label>
                 <label class="field"><span>Seed #</span><input type="number" id="puz-gen-seed" value="1337" /></label>

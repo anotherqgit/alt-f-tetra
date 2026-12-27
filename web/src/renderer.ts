@@ -1,4 +1,5 @@
 import { assetPacks } from "./packs";
+import { REVERSE_PIECE_SHAPES, type SolutionStep } from "./reversePuzzleEngine";
 import type { PaletteId, PieceDef, RenderSnapshot, Ruleset } from "./types";
 
 const PALETTES: Record<PaletteId, string[] | null> = {
@@ -168,6 +169,10 @@ export interface BoardOverlayInfo {
   clockText?: string;
   waitingForOpponent?: boolean;
   finesseGuide?: FinesseGuide;
+  solutionGhost?: {
+    steps: SolutionStep[];
+    currentStepIdx: number;
+  };
 }
 
 const DEFAULT_HUD_STATS = ["time", "lines", "score", "pps", "b2b", "combo"];
@@ -650,6 +655,62 @@ export function renderGame(
       ctx.fillStyle = ag;
       ctx.fillRect(boardX, boardY, boardW, cellSize * 4);
     }
+  }
+
+  // Puzzle Solution Ghost Outlines directly on the board (when Show Solution is toggled!)
+  if (overlayInfo?.solutionGhost && snap.status === "playing") {
+    const { steps, currentStepIdx } = overlayInfo.solutionGhost;
+    const solColors: Record<string, string> = {
+      I: "#38bdf8",
+      O: "#facc15",
+      T: "#c084fc",
+      S: "#4ade80",
+      Z: "#f87171",
+      J: "#60a5fa",
+      L: "#fb923c",
+    };
+    ctx.save();
+    // Draw the current exact forward-verified step brightly (avoid overlapping post-clear future heights!)
+    const maxDraw = Math.min(steps.length, currentStepIdx + 1);
+    for (let idx = currentStepIdx; idx < maxDraw; idx++) {
+      const st = steps[idx];
+      const shapes = REVERSE_PIECE_SHAPES[st.piece];
+      if (!shapes) continue;
+      const footprint = shapes[st.ori % shapes.length];
+      const isNext = idx === currentStepIdx;
+      const color = solColors[st.piece] ?? "#ffffff";
+      let sumX = 0;
+      let sumY = 0;
+      let countC = 0;
+      for (const [dx, dy] of footprint) {
+        const gx = st.x + dx;
+        const gy = st.y + dy;
+        if (gy >= 0 && gy < snap.height && gx >= 0 && gx < snap.width) {
+          const px = boardX + gx * cellSize;
+          const py = boardY + (snap.height - 1 - gy) * cellSize;
+          ctx.fillStyle = isNext ? `${color}38` : `${color}14`;
+          ctx.fillRect(px + 1, py + 1, cellSize - 2, cellSize - 2);
+          ctx.strokeStyle = color;
+          ctx.globalAlpha = isNext ? 0.95 : 0.42;
+          ctx.lineWidth = isNext ? 2.2 : 1.2;
+          ctx.setLineDash(isNext ? [5, 3] : [3, 4]);
+          ctx.strokeRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
+          sumX += px + cellSize / 2;
+          sumY += py + cellSize / 2;
+          countC++;
+        }
+      }
+      if (countC > 0) {
+        ctx.setLineDash([]);
+        ctx.globalAlpha = isNext ? 1 : 0.6;
+        ctx.fillStyle = "#ffffff";
+        ctx.font = `700 ${Math.max(10, Math.floor(cellSize * 0.42))}px 'JetBrains Mono', monospace`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`#${idx + 1} ${st.piece}`, sumX / countC, sumY / countC);
+      }
+    }
+    ctx.restore();
   }
 
   // Strict Finesse Trainer: Target Ghost Piece + Optimal Input Sequence on Mistake!

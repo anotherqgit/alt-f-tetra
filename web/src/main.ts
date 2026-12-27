@@ -42,8 +42,11 @@ import {
   loadUserPuzzles,
   savePuzzleStats,
   saveUserPuzzles,
+  scorePuzzleDifficulty,
+  verifyPuzzleBuildable,
   type PuzzleCategory,
   type PuzzleDef,
+  type PuzzleDifficultyTier,
   type PuzzleGeneratorOptions,
   type PuzzleStats,
 } from "./puzzles";
@@ -74,6 +77,7 @@ import {
 import {
   analyzeSmartCoachXGBoost,
   auditReplayXGBoost,
+  critiqueFreePlayMoveXGBoost,
   predictPuzzleDifficultyXGBoost,
   recordMatchForCoach,
 } from "./xgboost";
@@ -174,6 +178,14 @@ class AltFTetraApp {
   private freePlayQueueBuf: string[] = [];
   private activeMission: CampaignMission | null = null;
   private finesseGuide: FinesseGuide | null = null;
+  private puzzleDidQuad = false;
+  private showPuzzleSolutionGhost = false;
+  private streakReplayLevels: { level: number; title: string; replay_json: string }[] = [];
+  private fpApmSimEnabled = false;
+  private fpApmAccMs = 0;
+  private fpAiCriticEnabled = false;
+  private fpPrevCells: number[] | null = null;
+  private fpLastGarbageKey = "standard";
   private autoContinueCampaign = localStorage.getItem("alt-f-tetra.campaign.autocontinue") === "1";
   private autoContinueTimer: number | null = null;
   private activePuzzle: PuzzleDef | null = null;
@@ -588,6 +600,8 @@ class AltFTetraApp {
     this.activePuzzle = puzzle ?? null;
     this.activeTraining = training ?? null;
     this.finesseGuide = null;
+    this.puzzleDidQuad = false;
+    this.showPuzzleSolutionGhost = false;
     this.matchOutcomeHandled = false;
     this.missionFailedReason = null;
     this.hadB2b = false;
@@ -615,8 +629,91 @@ class AltFTetraApp {
     this.recordedInputs = [];
     this.paused = this.activeTab !== "play";
     this.justSpawned = true;
+    this.fpPrevCells = null;
+    this.fpApmAccMs = 0;
     this.updateBadges();
     this.updateTurnBanner();
+    const hintBox = document.getElementById("ingame-puz-hint-box");
+    if (hintBox) {
+      hintBox.style.display = "none";
+      hintBox.textContent = "";
+    }
+    this.updatePuzzleObjectivePanel();
+  }
+
+  private updatePuzzleObjectivePanel(snap?: RenderSnapshot): void {
+    const panel = document.getElementById("puzzle-objective-panel");
+    if (!panel) return;
+    const p = this.activePuzzle;
+    if (!p) {
+      panel.style.display = "none";
+      return;
+    }
+    panel.style.display = "block";
+    const diff = p.difficultyReport ?? scorePuzzleDifficulty(p);
+    const build = p.buildability ?? verifyPuzzleBuildable(p);
+    document.getElementById("puz-obj-title")!.textContent = p.title;
+    const tierEl = document.getElementById("puz-obj-tier")!;
+    tierEl.textContent = `${diff.tierLabel.toUpperCase()} · Top ${diff.percentile}% (Score ${diff.score})`;
+
+    const verEl = document.getElementById("puz-obj-verify")!;
+    verEl.textContent = build.buildable ? `✓ ${build.reason}` : `⚠ ${build.reason}`;
+    verEl.style.color = build.buildable ? "#4ade80" : "#f87171";
+
+    const lines = snap?.stats.lines_cleared ?? 0;
+    const spins =
+      p.spinMode === "immobile_all_pieces"
+        ? (snap?.stats.spins_full ?? 0) + (snap?.stats.spins_mini ?? 0)
+        : (snap?.stats.spins_full ?? 0);
+    const items: { text: string; done: boolean }[] = [];
+    if (p.targetLines > 0) {
+      items.push({ text: `Clear ${p.targetLines}+ lines (${lines}/${p.targetLines})`, done: lines >= p.targetLines });
+    }
+    if (p.targetSpins && p.targetSpins > 0) {
+      const spinLabel = p.spinMode === "immobile_all_pieces" ? "All-Spin(s)" : "T-Spin(s)";
+      items.push({ text: `${p.targetSpins}+ ${spinLabel} (${spins}/${p.targetSpins})`, done: spins >= p.targetSpins });
+    }
+    if (p.requireQuad) {
+      items.push({ text: "Clear a Quad (4 lines)", done: this.puzzleDidQuad });
+    }
+    if (p.minB2b && p.minB2b > 0) {
+      const b2b = snap?.stats.max_b2b ?? 0;
+      items.push({ text: `Reach B2B ≥ ${p.minB2b} (${b2b}/${p.minB2b})`, done: b2b >= p.minB2b });
+    }
+    if (p.targetCombo && p.targetCombo > 0) {
+      const c = snap?.stats.max_combo ?? 0;
+      items.push({ text: `Reach ${p.targetCombo}+ Combo (${c}/${p.targetCombo})`, done: c >= p.targetCombo });
+    }
+    if (p.requirePerfectClear) {
+      items.push({ text: "Perfect Clear (Empty Board)", done: (snap?.stats.perfect_clears ?? 0) >= 1 });
+    }
+    if (p.requireNoHoles) {
+      items.push({ text: "No empty space below blocks at end", done: false });
+    }
+    if (p.strictPar) {
+      items.push({ text: `Strict Par: ≤ ${p.parPieces} pieces`, done: false });
+    }
+
+    const listEl = document.getElementById("puz-obj-list")!;
+    listEl.innerHTML = items
+      .map((it) => `<li class="${it.done ? "done" : ""}">${it.text}</li>`)
+      .join("");
+
+    const qEl = document.getElementById("puz-obj-queue")!;
+    if (p.limitedQueue && p.fixedQueue.length > 0) {
+      const used = snap?.stats.pieces_locked ?? 0;
+      const left = Math.max(0, p.fixedQueue.length - used);
+      qEl.textContent = `Limited Queue: ${left} / ${p.fixedQueue.length} pieces left`;
+    } else {
+      qEl.textContent = `Par: ${p.parPieces} pieces`;
+    }
+
+    // Hide in-game Hint & Solution buttons during Puzzle Streak unless Streak Cheats is ticked!
+    const streakCheats = (document.getElementById("puz-streak-cheats") as HTMLInputElement | null)?.checked ?? false;
+    const hintRow = document.getElementById("puz-obj-hint-row");
+    if (hintRow) {
+      hintRow.style.display = !this.isPuzzleStreak || streakCheats ? "flex" : "none";
+    }
   }
 
   /** Computes the exact optimal 2-step finesse key sequence for (pieceIdx, targetX, targetRot). */
@@ -821,6 +918,51 @@ class AltFTetraApp {
       refreshQ();
     });
 
+    // 1. Import Board by Image in Free Play
+    const imgInput = document.getElementById("fp-import-img") as HTMLInputElement | null;
+    imgInput?.addEventListener("change", async () => {
+      const file = imgInput.files?.[0];
+      if (!file) return;
+      await this.importBoardFromImage(file);
+      imgInput.value = "";
+    });
+
+    // 2. Spawn Garbage Button (All 28 Garbage Types)
+    document.getElementById("btn-fp-spawn-garbage")?.addEventListener("click", () => {
+      if (!this.isFreePlay) return;
+      const gType = (document.getElementById("fp-garbage-type") as HTMLSelectElement)?.value ?? "standard";
+      const lines = Math.max(1, Math.min(12, Number((document.getElementById("fp-garbage-lines") as HTMLInputElement)?.value) || 4));
+      const mess = Math.max(0, Math.min(100, Number((document.getElementById("fp-apm-mess") as HTMLInputElement)?.value) || 30));
+      const mode = (document.getElementById("fp-apm-mode") as HTMLSelectElement)?.value ?? "per_attack";
+      this.syncFreePlayGarbageRuleset(gType, mess, mode === "per_attack" || mode === "heavy_4");
+      this.queueIncomingGarbage(lines);
+      this.showCallout(`+${lines}L ${gType.toUpperCase()} GARBAGE`);
+    });
+
+    // 3. Garbage APM Simulator Toggle
+    const apmCb = document.getElementById("fp-apm-sim-toggle") as HTMLInputElement | null;
+    apmCb?.addEventListener("change", () => {
+      this.fpApmSimEnabled = apmCb.checked;
+      this.fpApmAccMs = 0;
+      if (this.fpApmSimEnabled) {
+        const gType = (document.getElementById("fp-garbage-type") as HTMLSelectElement)?.value ?? "standard";
+        const mess = Math.max(0, Math.min(100, Number((document.getElementById("fp-apm-mess") as HTMLInputElement)?.value) || 30));
+        const mode = (document.getElementById("fp-apm-mode") as HTMLSelectElement)?.value ?? "per_attack";
+        this.syncFreePlayGarbageRuleset(gType, mess, mode === "per_attack" || mode === "heavy_4");
+      }
+    });
+
+    // 4. Togglable XGBoost AI Critic Coach
+    const criticCb = document.getElementById("fp-ai-critic-toggle") as HTMLInputElement | null;
+    const criticBox = document.getElementById("fp-ai-critic-box");
+    criticCb?.addEventListener("change", () => {
+      this.fpAiCriticEnabled = criticCb.checked;
+      if (criticBox) {
+        criticBox.style.display = this.fpAiCriticEnabled ? "block" : "none";
+      }
+      this.fpPrevCells = null;
+    });
+
     // Direct canvas click/drag cell painting in Free Play Paint Mode
     let isDragging = false;
     let paintVal = 65535;
@@ -1014,6 +1156,7 @@ class AltFTetraApp {
       category: (document.getElementById("puz-gen-cat") as HTMLSelectElement).value as PuzzleCategory,
       seedNum: Number((document.getElementById("puz-gen-seed") as HTMLInputElement).value) || 1,
       difficulty: Number((document.getElementById("puz-gen-diff") as HTMLInputElement).value) || 3,
+      difficultyTier: ((document.getElementById("puz-gen-tier") as HTMLSelectElement | null)?.value ?? "any") as PuzzleDifficultyTier,
       boardWidth: Number((document.getElementById("puz-gen-width") as HTMLInputElement).value) || 10,
       decoyPieces: Number((document.getElementById("puz-gen-decoys") as HTMLInputElement).value) || 0,
       overhangDepth: Number((document.getElementById("puz-gen-overhang") as HTMLInputElement).value) || 1,
@@ -1055,6 +1198,7 @@ class AltFTetraApp {
 
     document.getElementById("btn-puz-streak")!.addEventListener("click", () => {
       this.puzzleStreakCount = 0;
+      this.streakReplayLevels = [];
       this.puzzleStreakSeed = Math.floor(Math.random() * 99999) + 1;
       launchPuzzle(generateStreakPuzzle(0, this.puzzleStreakSeed), true);
     });
@@ -1071,9 +1215,28 @@ class AltFTetraApp {
       inp.value = String((Number(inp.value) || 0) + 1);
       launchPuzzle(generateProceduralPuzzle(readGenOptions()), false);
     });
-    document.getElementById("btn-puz-hint")!.addEventListener("click", () => {
-      const p = this.lastGeneratedPuzzle ?? generateProceduralPuzzle(readGenOptions());
-      document.getElementById("puz-hint-text")!.textContent = `Hint: ${p.hint || p.description}`;
+    document.getElementById("btn-ingame-puz-hint")?.addEventListener("click", () => {
+      const streakCheats = (document.getElementById("puz-streak-cheats") as HTMLInputElement | null)?.checked ?? false;
+      if (!this.activePuzzle || (this.isPuzzleStreak && !streakCheats)) return;
+      const box = document.getElementById("ingame-puz-hint-box");
+      if (!box) return;
+      box.style.display = "block";
+      box.textContent = `Hint: ${this.activePuzzle.hint || this.activePuzzle.description}`;
+    });
+    document.getElementById("btn-ingame-puz-solution")?.addEventListener("click", () => {
+      const streakCheats = (document.getElementById("puz-streak-cheats") as HTMLInputElement | null)?.checked ?? false;
+      if (!this.activePuzzle || (this.isPuzzleStreak && !streakCheats)) return;
+      this.showPuzzleSolutionGhost = !this.showPuzzleSolutionGhost;
+      const box = document.getElementById("ingame-puz-hint-box");
+      if (!box) return;
+      if (!this.showPuzzleSolutionGhost) {
+        box.style.display = "none";
+        return;
+      }
+      const p = this.activePuzzle;
+      const order = p.solutionOrder?.length ? p.solutionOrder.join(" → ") : (p.hint || p.description);
+      box.style.display = "block";
+      box.textContent = `Solution Ghost ON · Order: ${order}`;
     });
     document.getElementById("btn-puz-share-code")!.addEventListener("click", async () => {
       const p = this.lastGeneratedPuzzle ?? generateProceduralPuzzle(readGenOptions());
@@ -2123,6 +2286,165 @@ class AltFTetraApp {
     }
   }
 
+  /** Reads any screenshot/board image and maps colored/gray cells onto the Free Play grid. */
+  private async importBoardFromImage(file: File): Promise<void> {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error("Failed to decode image"));
+        img.src = url;
+      });
+      const cv = document.createElement("canvas");
+      cv.width = img.naturalWidth;
+      cv.height = img.naturalHeight;
+      const ctx = cv.getContext("2d")!;
+      ctx.drawImage(img, 0, 0);
+      const data = ctx.getImageData(0, 0, cv.width, cv.height).data;
+
+      let minX = cv.width, maxX = 0, minY = cv.height, maxY = 0;
+      for (let py = 0; py < cv.height; py += 2) {
+        for (let px = 0; px < cv.width; px += 2) {
+          const i = (py * cv.width + px) * 4;
+          const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          if (lum > 38) {
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
+          }
+        }
+      }
+      if (maxX <= minX + 10 || maxY <= minY + 10) {
+        minX = 0; minY = 0; maxX = cv.width - 1; maxY = cv.height - 1;
+      }
+
+      const bw = this.ruleset.board.width;
+      const bh = this.ruleset.board.height;
+      const cropW = maxX - minX + 1;
+      const cropH = maxY - minY + 1;
+      const targetAspect = bw / bh;
+      let gx0 = minX, gy0 = minY, gw = cropW, gh = cropH;
+      if (cropW / cropH > targetAspect * 1.35) {
+        gw = Math.round(cropH * targetAspect);
+        gx0 = Math.round(minX + (cropW - gw) / 2);
+      }
+
+      const refRgb: [number, number, number][] = [
+        [0, 240, 240],
+        [240, 240, 0],
+        [160, 0, 240],
+        [0, 240, 0],
+        [240, 0, 0],
+        [0, 80, 240],
+        [240, 160, 0],
+      ];
+
+      this.game.clear_board();
+      let imported = 0;
+      for (let y = 0; y < bh; y++) {
+        for (let x = 0; x < bw; x++) {
+          const sx = Math.min(cv.width - 1, Math.floor(gx0 + ((x + 0.5) / bw) * gw));
+          const sy = Math.min(cv.height - 1, Math.floor(gy0 + ((bh - 1 - y + 0.5) / bh) * gh));
+          const idx = (sy * cv.width + sx) * 4;
+          const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+          const maxC = Math.max(r, g, b);
+          const minC = Math.min(r, g, b);
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (lum < 48) continue;
+
+          const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+          let cellVal = 65535;
+          if (sat >= 0.25) {
+            let bestIdx = 0;
+            let bestDist = Infinity;
+            for (let p = 0; p < refRgb.length; p++) {
+              const dr = r - refRgb[p][0];
+              const dg = g - refRgb[p][1];
+              const db = b - refRgb[p][2];
+              const d = dr * dr + dg * dg + db * db;
+              if (d < bestDist) {
+                bestDist = d;
+                bestIdx = p;
+              }
+            }
+            cellVal = bestIdx + 1;
+          }
+          this.game.set_board_cell(x, y, cellVal);
+          imported++;
+        }
+      }
+      this.showCallout(`IMPORTED ${imported} CELLS`);
+    } catch {
+      this.showCallout("IMAGE IMPORT FAILED");
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  /** Updates Free Play ruleset garbage type & messiness live while preserving the current board stack! */
+  private syncFreePlayGarbageRuleset(gType: string, messPct: number, perAttack: boolean): void {
+    const key = `${gType}:${messPct}:${perAttack ? 1 : 0}`;
+    if (this.fpLastGarbageKey === key) return;
+    this.fpLastGarbageKey = key;
+
+    const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+    const rs = structuredClone(this.ruleset);
+    rs.combat.garbage_messiness = messPct;
+    rs.combat.messiness_per_attack = perAttack;
+    rs.combat.garbage_delay_ticks = 0;
+    const m = (rs.mechanics ??= {});
+    m.armored_garbage_chance_pct = gType === "armored" ? 100 : 0;
+    m.bomb_garbage_chance_pct = gType === "bomb" ? 100 : 0;
+    m.ice_garbage_chance_pct = gType === "ice" ? 100 : 0;
+    m.heavy_garbage_chance_pct = gType === "heavy" ? 100 : 0;
+    m.spark_garbage_chance_pct = gType === "spark" ? 100 : 0;
+    m.stealth_garbage_chance_pct = gType === "stealth" ? 100 : 0;
+    m.shift_garbage_chance_pct = gType === "shift" ? 100 : 0;
+    if (gType.startsWith("special:")) {
+      m.special_garbage_chance_pct = 100;
+      m.special_garbage_kind = Number(gType.split(":")[1]) || 1;
+    } else {
+      m.special_garbage_chance_pct = 0;
+      m.special_garbage_kind = 0;
+    }
+
+    this.ruleset = rs;
+    this.rulesetJson = JSON.stringify(rs, null, 2);
+    this.rulesetHash = hash_ruleset(this.rulesetJson);
+    this.game = new WasmGame(this.rulesetJson, this.seedHex);
+    for (let y = 0; y < snap.height; y++) {
+      for (let x = 0; x < snap.width; x++) {
+        const v = snap.cells[y * snap.width + x];
+        if (v !== 0) this.game.set_board_cell(x, y, v > 65000 ? 65535 : v);
+      }
+    }
+    const qNames = snap.next_queue
+      .map((idx) => this.ruleset.pieces[idx]?.name)
+      .filter((n): n is string => Boolean(n));
+    if (qNames.length > 0) this.game.set_queue_json(JSON.stringify(qNames));
+  }
+
+  private captureCurrentStreakLevelReplay(): void {
+    const u16 = new Uint16Array(this.recordedInputs);
+    const pubkey = localStorage.getItem("alt-f-tetra.pubkey") ?? "local-player";
+    const scenarioStr = this.currentScenario ? JSON.stringify(this.currentScenario) : "";
+    const replayJson = encode_single_player_replay(
+      this.rulesetJson,
+      this.seedHex,
+      pubkey,
+      u16,
+      this.game.state_hash(),
+      scenarioStr
+    );
+    this.streakReplayLevels.push({
+      level: this.streakReplayLevels.length + 1,
+      title: this.activePuzzle?.title ?? this.ruleset.name,
+      replay_json: replayJson,
+    });
+  }
+
   private downloadCurrentReplay(): void {
     const u16 = new Uint16Array(this.recordedInputs);
     const pubkey = localStorage.getItem("alt-f-tetra.pubkey") ?? "local-player";
@@ -2135,11 +2457,29 @@ class AltFTetraApp {
       this.game.state_hash(),
       scenarioStr
     );
-    const blob = new Blob([replayJson], { type: "application/json" });
+    let finalJson = replayJson;
+    let filename = `alt-f-tetra-${this.rulesetHash.slice(0, 8)}-${Date.now()}.replay.json`;
+    if (this.streakReplayLevels.length > 0) {
+      const parsed = JSON.parse(replayJson) as Record<string, unknown>;
+      const allLevels = [
+        ...this.streakReplayLevels,
+        ...(this.recordedInputs.length > 0
+          ? [{ level: this.streakReplayLevels.length + 1, title: this.activePuzzle?.title ?? this.ruleset.name, replay_json: replayJson }]
+          : []),
+      ];
+      parsed.streak_levels = allLevels.map((lv) => ({
+        level: lv.level,
+        title: lv.title,
+        replay: JSON.parse(lv.replay_json),
+      }));
+      finalJson = JSON.stringify(parsed, null, 2);
+      filename = `alt-f-tetra-streak-${allLevels.length}levels-${Date.now()}.replay.json`;
+    }
+    const blob = new Blob([finalJson], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `alt-f-tetra-${this.rulesetHash.slice(0, 8)}-${Date.now()}.replay.json`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -2444,7 +2784,9 @@ class AltFTetraApp {
       }
       this.playbackMode = true;
       this.playbackIndex = 0;
-      this.updateBadges();
+      this.fpPrevCells = null;
+    this.fpApmAccMs = 0;
+    this.updateBadges();
       this.switchTab("play");
     });
   }
@@ -2507,6 +2849,8 @@ class AltFTetraApp {
         if (atk > 0 && !this.playbackMode) this.onLocalAttackSent?.(atk);
       } else if (ev.type === "piece_locked") {
         this.finesseGuide = null;
+    this.puzzleDidQuad = false;
+    this.showPuzzleSolutionGhost = false;
       } else if (ev.type === "finesse_fault_repeat") {
         const pIdx = ev.piece_idx ?? 0;
         const tx = ev.target_x ?? 3;
@@ -2538,6 +2882,7 @@ class AltFTetraApp {
           );
         }
         const names = ["", "SINGLE", "DOUBLE", "TRIPLE", "QUAD", "QUINT"];
+        if ((ev.count ?? 0) >= 4) this.puzzleDidQuad = true;
         parts.push(names[ev.count ?? 0] ?? `${ev.count} LINES`);
         if ((ev.b2b ?? 0) > 1 && ev.spin !== "all_spin") parts.push(`B2B x${ev.b2b}`);
         if ((ev.combo ?? 0) > 0) parts.push(`COMBO ${ev.combo}`);
@@ -2706,6 +3051,45 @@ class AltFTetraApp {
           clockText = `CLK ${mins}:${remSec}`;
         }
 
+        // Free Play: Garbage APM Simulator & XGBoost AI Critic Coach
+        if (this.isFreePlay && !this.paused && !this.playbackMode) {
+          if (this.fpApmSimEnabled) {
+            const apm = Math.max(5, Math.min(240, Number((document.getElementById("fp-apm-val") as HTMLInputElement)?.value) || 60));
+            const mode = (document.getElementById("fp-apm-mode") as HTMLSelectElement)?.value ?? "per_attack";
+            const chunk = mode === "steady_1" ? 1 : mode === "heavy_4" ? 4 : mode === "per_line" ? 2 : 3;
+            const intervalMs = (60000 / apm) * chunk;
+            this.fpApmAccMs += dt;
+            if (this.fpApmAccMs >= intervalMs) {
+              this.fpApmAccMs -= intervalMs;
+              const gType = (document.getElementById("fp-garbage-type") as HTMLSelectElement)?.value ?? "standard";
+              const mess = Math.max(0, Math.min(100, Number((document.getElementById("fp-apm-mess") as HTMLInputElement)?.value) || 30));
+              this.syncFreePlayGarbageRuleset(gType, mess, mode === "per_attack" || mode === "heavy_4");
+              this.queueIncomingGarbage(chunk);
+            }
+          }
+          if (this.fpAiCriticEnabled) {
+            const lockedEv = stepEvents.some((e) => e.type === "piece_locked");
+            if (lockedEv && this.fpPrevCells) {
+              const clearEv = stepEvents.find((e) => e.type === "lines_cleared");
+              const res = critiqueFreePlayMoveXGBoost(
+                this.fpPrevCells,
+                snap.cells,
+                snap.width,
+                snap.height,
+                clearEv?.count ?? 0,
+                Boolean(clearEv?.spin && clearEv.spin !== "none")
+              );
+              const box = document.getElementById("fp-ai-critic-box");
+              if (box) {
+                box.innerHTML = `<strong style="color:${res.color}">${res.grade}</strong> <span class="mono-sm">(${res.delta >= 0 ? "+" : ""}${res.delta} EV)</span><br/>${res.message}`;
+              }
+            }
+            if (!this.fpPrevCells || lockedEv) {
+              this.fpPrevCells = snap.cells.slice();
+            }
+          }
+        }
+
         // Check Campaign Failure Modes
         if (this.activeMission && !this.missionFailedReason && !this.playbackMode) {
           const fail = checkMissionFailure(this.activeMission, snap, stepEvents, this.hadB2b);
@@ -2722,10 +3106,37 @@ class AltFTetraApp {
           clockText,
           waitingForOpponent: this.chessTurnLimit > 0 && !this.isMyChessTurn,
           finesseGuide: this.finesseGuide ?? undefined,
+          solutionGhost:
+            this.showPuzzleSolutionGhost && this.activePuzzle?.solutionSteps?.length
+              ? {
+                  steps: this.activePuzzle.solutionSteps,
+                  currentStepIdx: snap.stats.pieces_locked,
+                }
+              : undefined,
         });
         this.updateBossStrip(snap);
+        if (this.activePuzzle) this.updatePuzzleObjectivePanel(snap);
 
-        // Enforce Limited Queue in Reverse-Constructed Puzzles
+        // Downstack Combo strict failure: EVERY piece placed must clear a line to sustain the combo!
+        if (
+          this.activePuzzle &&
+          this.activePuzzle.category === "downstack_combo" &&
+          !this.matchOutcomeHandled &&
+          snap.status === "playing" &&
+          stepEvents.some((e) => e.type === "piece_locked") &&
+          !stepEvents.some((e) => e.type === "lines_cleared")
+        ) {
+          this.matchOutcomeHandled = true;
+          this.showCallout("COMBO BROKEN!");
+          if (this.isPuzzleStreak) {
+            this.isPuzzleStreak = false;
+            this.openPostGameModal("STREAK ENDED", `Combo broken on piece ${snap.stats.pieces_locked} · Final Streak: ${this.puzzleStreakCount}`, snap);
+          } else {
+            this.openPostGameModal("COMBO BROKEN", "Every piece must clear a line in Downstack Combo!", snap);
+          }
+        }
+
+        // Enforce Limited Queue & evaluate full multi-objective puzzles (No Holes, Quad, All-Spins) when queue finishes!
         if (
           this.activePuzzle &&
           this.activePuzzle.limitedQueue &&
@@ -2735,12 +3146,43 @@ class AltFTetraApp {
           snap.stats.pieces_locked >= this.activePuzzle.fixedQueue.length
         ) {
           this.matchOutcomeHandled = true;
-          this.showCallout("OUT OF QUEUE PIECES!");
-          if (this.isPuzzleStreak) {
-            this.isPuzzleStreak = false;
-            this.openPostGameModal("STREAK ENDED", `Out of limited queue pieces · Final Streak: ${this.puzzleStreakCount}`, snap);
+          const res = evaluatePuzzleSuccess(this.activePuzzle, snap, this.puzzleDidQuad);
+          if (res.solved) {
+            this.showCallout(res.note);
+            this.puzzleStats.totalSolved += 1;
+            this.puzzleStats.solvedByCategory[this.activePuzzle.category] =
+              (this.puzzleStats.solvedByCategory[this.activePuzzle.category] ?? 0) + 1;
+            if (this.isPuzzleStreak) {
+              this.captureCurrentStreakLevelReplay();
+              this.puzzleStreakCount += 1;
+              if (this.puzzleStreakCount > this.puzzleStats.bestStreak) {
+                this.puzzleStats.bestStreak = this.puzzleStreakCount;
+              }
+              savePuzzleStats(this.puzzleStats);
+              const statsEl = document.getElementById("puz-stats-line");
+              if (statsEl) {
+                statsEl.textContent = `Solved: ${this.puzzleStats.totalSolved} · Best Streak: ${this.puzzleStats.bestStreak}`;
+              }
+              const nextPuz = generateStreakPuzzle(this.puzzleStreakCount, this.puzzleStreakSeed);
+              const cfg = buildPuzzlePlayConfig(nextPuz);
+              window.setTimeout(() => {
+                if (this.activeTab === "play" && this.isPuzzleStreak) {
+                  this.resetMatch(nextPuz.seed, JSON.stringify(cfg.ruleset, null, 2), cfg.scenario, null, nextPuz, null);
+                  this.showCallout(`STREAK #${this.puzzleStreakCount + 1}: ${nextPuz.title}`);
+                }
+              }, 700);
+            } else {
+              savePuzzleStats(this.puzzleStats);
+              this.openPostGameModal("PUZZLE SOLVED", res.note, snap);
+            }
           } else {
-            this.openPostGameModal("OUT OF PIECES", `Used all ${this.activePuzzle.fixedQueue.length} limited queue pieces without completing the objective.`, snap);
+            this.showCallout(res.note || "OUT OF QUEUE PIECES!");
+            if (this.isPuzzleStreak) {
+              this.isPuzzleStreak = false;
+              this.openPostGameModal("STREAK ENDED", `${res.note} · Final Streak: ${this.puzzleStreakCount}`, snap);
+            } else {
+              this.openPostGameModal("TRY AGAIN", res.note || `Used all ${this.activePuzzle.fixedQueue.length} limited queue pieces.`, snap);
+            }
           }
         }
 
@@ -2807,13 +3249,14 @@ class AltFTetraApp {
             this.renderCampaignTree();
             this.openPostGameModal("VICTORY", `${this.activeMission.code} ${this.activeMission.title} · ${starBadge}`, snap);
           } else if (this.activePuzzle) {
-            const res = evaluatePuzzleSuccess(this.activePuzzle, snap);
+            const res = evaluatePuzzleSuccess(this.activePuzzle, snap, this.puzzleDidQuad);
             this.showCallout(res.note);
             if (res.solved) {
               this.puzzleStats.totalSolved += 1;
               this.puzzleStats.solvedByCategory[this.activePuzzle.category] =
                 (this.puzzleStats.solvedByCategory[this.activePuzzle.category] ?? 0) + 1;
               if (this.isPuzzleStreak) {
+                this.captureCurrentStreakLevelReplay();
                 this.puzzleStreakCount += 1;
                 if (this.puzzleStreakCount > this.puzzleStats.bestStreak) {
                   this.puzzleStats.bestStreak = this.puzzleStreakCount;

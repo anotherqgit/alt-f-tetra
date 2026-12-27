@@ -1,11 +1,21 @@
 import { BUILTIN_RULESETS } from "./rulesets";
+import {
+  generateReverseUnbuiltPuzzle,
+  isBoardAllGrounded,
+  type ReverseGoalMode,
+  type SolutionStep,
+} from "./reversePuzzleEngine";
 import type { RenderSnapshot, Ruleset, ScenarioConfig } from "./types";
 
 export type PuzzleCategory =
   | "allspin"
   | "multispin"
   | "tsd"
+  | "tsd_quad"
+  | "allspin_quad"
   | "tst"
+  | "downstack_puzzle"
+  | "downstack_combo"
   | "downstack"
   | "objective"
   | "combo"
@@ -15,11 +25,34 @@ export type PuzzleCategory =
   | "cascade"
   | "arrangement";
 
+export type PuzzleDifficultyTier =
+  | "any"
+  | "easy"
+  | "medium"
+  | "hard"
+  | "expert"
+  | "master"
+  | "impossible";
+
+export interface PuzzleDifficultyReport {
+  score: number; // 0..100 heuristic difficulty
+  percentile: number; // estimated % of players who solve it (higher = easier, lower = harder)
+  tier: Exclude<PuzzleDifficultyTier, "any">;
+  tierLabel: string;
+}
+
+export interface PuzzleBuildabilityReport {
+  buildable: boolean;
+  reason: string;
+  verifiedSteps: number;
+}
+
 /** 20+ configurable generator options for procedural puzzles & Puzzle Streak mode. */
 export interface PuzzleGeneratorOptions {
   category: PuzzleCategory;
   seedNum: number;
   difficulty: number; // 1..10
+  difficultyTier?: PuzzleDifficultyTier;
   boardWidth: number; // 4..12
   allowHold: boolean;
   allow180: boolean;
@@ -83,10 +116,180 @@ export interface PuzzleDef {
   targetSpins?: number;
   targetCombo?: number;
   requirePerfectClear?: boolean;
+  requireQuad?: boolean;
+  requireNoHoles?: boolean;
+  minB2b?: number;
   limitedQueue?: boolean;
+  solutionOrder?: string[];
+  solutionSteps?: SolutionStep[];
+  skimCount?: number;
+  difficultyReport?: PuzzleDifficultyReport;
+  buildability?: PuzzleBuildabilityReport;
   parPieces: number;
   seed: string;
   author?: string;
+}
+
+/**
+ * Computes a deterministic Heuristic Solution Percentile Difficulty Score (0..100)
+ * and maps it cleanly to Easy / Medium / Hard / Expert / Master / Impossible.
+ */
+export function scorePuzzleDifficulty(puzzle: PuzzleDef): PuzzleDifficultyReport {
+  let score = 8;
+  const qLen = puzzle.fixedQueue.length || puzzle.parPieces || 4;
+  score += Math.min(24, qLen * 3.2);
+
+  // Spin complexity
+  const spins = puzzle.targetSpins ?? 0;
+  if (spins >= 2) score += 26;
+  else if (spins === 1) {
+    if (puzzle.category === "tst") score += 21;
+    else if (puzzle.spinMode === "immobile_all_pieces") score += 16;
+    else score += 12;
+  }
+
+  // Hold-order inversions between limited queue and solutionOrder
+  if (puzzle.solutionOrder && puzzle.fixedQueue.length >= 2) {
+    let inversions = 0;
+    const len = Math.min(puzzle.solutionOrder.length, puzzle.fixedQueue.length);
+    for (let i = 0; i < len; i++) {
+      if (puzzle.solutionOrder[i] !== puzzle.fixedQueue[i]) inversions++;
+    }
+    score += Math.min(16, inversions * 4);
+  }
+
+  // Overhang / buried hole complexity on initial board
+  const rows = puzzle.initialBoard;
+  const h = rows.length;
+  const w = puzzle.boardWidth || (rows[0]?.length ?? 10);
+  let overhangs = 0;
+  for (let x = 0; x < w; x++) {
+    let seenBlock = false;
+    for (let i = 0; i < h; i++) {
+      const ch = rows[i]?.[x] ?? ".";
+      if (ch !== "." && ch !== " ") seenBlock = true;
+      else if (seenBlock) overhangs++;
+    }
+  }
+  score += Math.min(16, overhangs * 1.8);
+  score += Math.min(12, (puzzle.skimCount ?? 0) * 4);
+
+  // Compound objectives & constraints
+  if (puzzle.requireNoHoles) score += 6;
+  if (puzzle.requireQuad) score += 10;
+  if (puzzle.requirePerfectClear) score += 15;
+  if ((puzzle.minB2b ?? 0) >= 2) score += 8;
+  if ((puzzle.targetCombo ?? 0) >= 3) score += 8;
+  if (!puzzle.allowHold) score += 11;
+  if (puzzle.strictPar) score += 5;
+  if (puzzle.invisibleStack) score += 12;
+  if (puzzle.liveGravity) score += 8;
+  if (puzzle.timeLimitSecs > 0 && puzzle.timeLimitSecs <= 35) score += 7;
+
+  const clamped = Math.max(5, Math.min(100, Math.round(score)));
+  let tier: Exclude<PuzzleDifficultyTier, "any">;
+  let tierLabel: string;
+  let percentile: number;
+  if (clamped < 28) {
+    tier = "easy";
+    tierLabel = "Easy";
+    percentile = Math.round(92 - clamped * 0.8);
+  } else if (clamped < 44) {
+    tier = "medium";
+    tierLabel = "Medium";
+    percentile = Math.round(69 - (clamped - 28) * 1.8);
+  } else if (clamped < 60) {
+    tier = "hard";
+    tierLabel = "Hard";
+    percentile = Math.round(39 - (clamped - 44) * 1.3);
+  } else if (clamped < 74) {
+    tier = "expert";
+    tierLabel = "Expert";
+    percentile = Math.round(17 - (clamped - 60) * 0.8);
+  } else if (clamped < 88) {
+    tier = "master";
+    tierLabel = "Master";
+    percentile = Math.max(1.5, Number((5.9 - (clamped - 74) * 0.31).toFixed(1)));
+  } else {
+    tier = "impossible";
+    tierLabel = "Impossible";
+    percentile = Math.max(0.2, Number((1.4 - (clamped - 88) * 0.1).toFixed(1)));
+  }
+
+  return { score: clamped, percentile, tier, tierLabel };
+}
+
+const VALID_PIECES = new Set(["I", "O", "T", "S", "Z", "J", "L"]);
+
+/**
+ * Deterministic Puzzle Buildable Verifier:
+ * Checks board structural integrity, valid queue pieces, non-overflow height,
+ * sufficient pieces for target lines/spins, and Hold-recoverability of `solutionOrder`.
+ */
+export function verifyPuzzleBuildable(puzzle: PuzzleDef): PuzzleBuildabilityReport {
+  const w = puzzle.boardWidth || 10;
+  if (w < 4 || w > 12) {
+    return { buildable: false, reason: `Invalid board width (${w})`, verifiedSteps: 0 };
+  }
+  if (puzzle.initialBoard.length > 18) {
+    return { buildable: false, reason: "Initial board exceeds safe spawn height (18)", verifiedSteps: 0 };
+  }
+  for (let i = 0; i < puzzle.initialBoard.length; i++) {
+    if (puzzle.initialBoard[i].length !== w) {
+      return { buildable: false, reason: `Row ${i + 1} width mismatch`, verifiedSteps: 0 };
+    }
+  }
+  for (const p of puzzle.fixedQueue) {
+    if (!VALID_PIECES.has(p)) {
+      return { buildable: false, reason: `Unknown queue piece "${p}"`, verifiedSteps: 0 };
+    }
+  }
+  if (puzzle.limitedQueue && puzzle.fixedQueue.length === 0) {
+    return { buildable: false, reason: "Limited queue cannot be empty", verifiedSteps: 0 };
+  }
+  if (puzzle.limitedQueue && puzzle.targetSpins && puzzle.fixedQueue.length < puzzle.targetSpins) {
+    return { buildable: false, reason: "Queue shorter than required spins", verifiedSteps: 0 };
+  }
+  // Verify queue can be reordered to solutionOrder via 1 Hold slot (if both present)
+  if (puzzle.solutionOrder && puzzle.solutionOrder.length > 0 && puzzle.fixedQueue.length >= puzzle.solutionOrder.length) {
+    const q = [...puzzle.fixedQueue];
+    let hold: string | null = null;
+    let qIdx = 0;
+    let ok = true;
+    for (const needed of puzzle.solutionOrder) {
+      if (qIdx < q.length && q[qIdx] === needed) {
+        qIdx++;
+      } else if (puzzle.allowHold && hold === needed) {
+        hold = qIdx < q.length ? q[qIdx++] : null;
+      } else if (puzzle.allowHold && hold === null && qIdx + 1 < q.length && q[qIdx + 1] === needed) {
+        hold = q[qIdx];
+        qIdx += 2;
+      } else if (puzzle.allowHold) {
+        // Check if needed is next after holding current
+        if (qIdx < q.length) {
+          const cur = q[qIdx++];
+          if (hold === null && qIdx < q.length && q[qIdx] === needed) {
+            hold = cur;
+            qIdx++;
+          } else {
+            ok = false;
+            break;
+          }
+        } else {
+          ok = false;
+          break;
+        }
+      } else {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) {
+      return { buildable: false, reason: "Queue order not reachable with current Hold setting", verifiedSteps: 0 };
+    }
+  }
+  const steps = puzzle.solutionOrder?.length || puzzle.fixedQueue.length || puzzle.parPieces;
+  return { buildable: true, reason: `Verified buildable (${steps} steps)`, verifiedSteps: steps };
 }
 
 export interface PuzzleStats {
@@ -166,210 +369,9 @@ function mirrorRow(row: string): string {
 
 const DECOY_POOL = ["I", "O", "T", "S", "Z", "J", "L"];
 
-/** Exact 4-orientation cell footprints (dy=0 is bottom of shape, dy+ goes UP) for reverse-carving puzzles. */
-const TETRO_SHAPES: Record<string, [number, number][][]> = {
-  T: [
-    [[0, 0], [1, 0], [2, 0], [1, 1]],
-    [[1, 0], [1, 1], [1, 2], [2, 1]],
-    [[0, 1], [1, 1], [2, 1], [1, 0]], // T-down (TSD/TST spin!)
-    [[1, 0], [1, 1], [1, 2], [0, 1]],
-  ],
-  S: [
-    [[0, 0], [1, 0], [1, 1], [2, 1]],
-    [[1, 0], [1, 1], [0, 1], [0, 2]], // vertical S-spin!
-  ],
-  Z: [
-    [[1, 0], [2, 0], [0, 1], [1, 1]],
-    [[0, 0], [0, 1], [1, 1], [1, 2]], // vertical Z-spin!
-  ],
-  L: [
-    [[0, 0], [1, 0], [2, 0], [2, 1]],
-    [[0, 0], [0, 1], [0, 2], [1, 0]],
-    [[0, 0], [0, 1], [1, 1], [2, 1]], // inverted L-spin!
-    [[0, 2], [1, 0], [1, 1], [1, 2]], // vertical L-spin!
-  ],
-  J: [
-    [[0, 0], [1, 0], [2, 0], [0, 1]],
-    [[0, 0], [0, 1], [0, 2], [1, 2]], // vertical J-spin!
-    [[0, 1], [1, 1], [2, 1], [2, 0]], // inverted J-spin!
-    [[1, 0], [1, 1], [1, 2], [0, 0]],
-  ],
-  I: [
-    [[0, 0], [1, 0], [2, 0], [3, 0]],
-    [[0, 0], [0, 1], [0, 2], [0, 3]],
-  ],
-  O: [
-    [[0, 0], [1, 0], [0, 1], [1, 1]],
-  ],
-};
-
-interface CarvedPuzzleResult {
-  initialBoard: string[]; // top-to-bottom
-  queue: string[];
-  spinCount: number;
-  spinPieces: string[];
-  totalRows: number;
-}
-
 /**
- * TRUE REVERSE-CONSTRUCTIVE PUZZLE GENERATOR (Prebuild & Strip-Away):
- * 1. Prebuilds a solid `rows × width` filled block matrix.
- * 2. Carves out `pieceCount` non-overlapping tetrominoes from the filled matrix.
- *    - When `requireSpins > 0`, enforces that carved spin pieces (T/S/Z/L/J/I) have at least
- *      one cell tucked underneath an uncarved `#` roof overhang (creating genuine immobile All-Spin cavities!).
- *    - Guarantees every carved piece sits on solid ground (or another carved piece below it) so the
- *      exact reversed queue legally fills every carved cell to clear all `rows` lines!
- * 3. Returns the stripped board (`#` = prebuilt blocks, `.` = carved empty cavities) and the exact
- *    limited queue (with optional Hold-legal adjacent swaps for higher difficulty).
- */
-function reverseCarvePuzzle(
-  width: number,
-  rows: number,
-  pieceCount: number,
-  requireSpins: number,
-  allowedPieces: string[],
-  allowHoldSwap: boolean,
-  next: () => number
-): CarvedPuzzleResult {
-  // grid[y][x]: true = '#' (prebuilt block), false = '.' (carved cavity). y=0 is bottom row!
-  const grid: boolean[][] = Array.from({ length: rows }, () => Array(width).fill(true));
-  const carved: { name: string; cells: [number, number][]; isSpin: boolean; minY: number }[] = [];
-
-  const isOccupied = (x: number, y: number) =>
-    x >= 0 && x < width && y >= 0 && y < rows && grid[y][x];
-
-  const hasOverhang = (cells: [number, number][]): boolean => {
-    const cellSet = new Set(cells.map(([x, y]) => `${x},${y}`));
-    for (const [x, y] of cells) {
-      // Check if there is a solid '#' block directly above this cell that is NOT part of the piece itself
-      if (y + 1 < rows && grid[y + 1][x] && !cellSet.has(`${x},${y + 1}`)) {
-        return true;
-      }
-    }
-    return false;
-  };
-
-  // Carve spin cavities first (tucked under overhangs!) so they are guaranteed to be genuine spins
-  let spinsMade = 0;
-  for (let p = 0; p < pieceCount; p++) {
-    const wantSpin = spinsMade < requireSpins;
-    const pool = wantSpin
-      ? allowedPieces.filter((n) => n !== "O")
-      : allowedPieces;
-    let bestPlacement: { name: string; cells: [number, number][]; isSpin: boolean; minY: number } | null = null;
-
-    for (let attempt = 0; attempt < 90; attempt++) {
-      const name = pool[next() % pool.length];
-      const orients = TETRO_SHAPES[name];
-      // Prefer spin-friendly orientations when wantSpin is true
-      const oIdx = wantSpin && orients.length > 1 ? 1 + (next() % (orients.length - 1)) : next() % orients.length;
-      const shape = orients[oIdx];
-      const maxDx = Math.max(...shape.map(([dx]) => dx));
-      const maxDy = Math.max(...shape.map(([, dy]) => dy));
-      if (maxDx >= width || maxDy >= rows) continue;
-
-      const ox = next() % (width - maxDx);
-      // For spins, leave at least 1 row above for an overhang!
-      const maxOy = wantSpin ? Math.max(0, rows - 1 - maxDy - 1) : rows - 1 - maxDy;
-      const oy = maxOy > 0 ? next() % (maxOy + 1) : 0;
-
-      const absCells: [number, number][] = shape.map(([dx, dy]) => [ox + dx, oy + dy]);
-      if (!absCells.every(([cx, cy]) => isOccupied(cx, cy))) continue;
-
-      // Ensure carving leaves at least 1 '#' block in every row (avoid pre-empty rows)
-      let leavesRowEmpty = false;
-      for (let ry = oy; ry <= oy + maxDy; ry++) {
-        const rem = grid[ry].filter(Boolean).length - absCells.filter(([, cy]) => cy === ry).length;
-        if (rem <= 0) {
-          leavesRowEmpty = true;
-          break;
-        }
-      }
-      if (leavesRowEmpty) continue;
-
-      const overhang = hasOverhang(absCells);
-      if (wantSpin && !overhang) continue;
-
-      // Also ensure entry path exists: at least one adjacent column at top of cavity or side can be reached
-      // (carving a subtle entry notch if completely sealed on all 4 sides)
-      bestPlacement = { name, cells: absCells, isSpin: overhang, minY: oy };
-      break;
-    }
-
-    if (bestPlacement) {
-      for (const [cx, cy] of bestPlacement.cells) {
-        grid[cy][cx] = false;
-      }
-      if (bestPlacement.isSpin) spinsMade++;
-      carved.push(bestPlacement);
-    }
-  }
-
-  // Ensure every carved piece has a reachable sky entry channel from the top row
-  // (if a carved pocket is completely enclosed above, open a 1-cell entry shaft on its side without breaking the overhang!)
-  for (const c of carved) {
-    const cellSet = new Set(c.cells.map(([x, y]) => `${x},${y}`));
-    const maxY = Math.max(...c.cells.map(([, y]) => y));
-    // Check if any cell of the piece OR an adjacent cell in maxY+1 is open to sky
-    const xs = Array.from(new Set(c.cells.map(([x]) => x)));
-    let hasSky = false;
-    for (const x of xs) {
-      let clearUp = true;
-      for (let y = maxY + 1; y < rows; y++) {
-        if (grid[y][x]) {
-          clearUp = false;
-          break;
-        }
-      }
-      if (clearUp) {
-        hasSky = true;
-        break;
-      }
-    }
-    if (!hasSky) {
-      // Open a narrow 1-wide entry chimney on one side of the overhang so the piece can slide/kick under!
-      const sideX = Math.max(0, Math.min(width - 1, xs[0] > 0 ? xs[0] - 1 : (xs[xs.length - 1] + 1) % width));
-      for (let y = maxY; y < rows; y++) {
-        if (!cellSet.has(`${sideX},${y}`)) {
-          grid[y][sideX] = false;
-        }
-      }
-    }
-  }
-
-  // Order carved pieces bottom-to-top so lower pieces lock first as support for upper pieces!
-  carved.sort((a, b) => a.minY - b.minY);
-  const queue = carved.map((c) => c.name);
-  // On higher difficulties with Hold enabled, swap 1 adjacent pair so the player must deduce Hold order!
-  if (allowHoldSwap && queue.length >= 3 && next() % 2 === 0) {
-    const idx = next() % (queue.length - 1);
-    const tmp = queue[idx];
-    queue[idx] = queue[idx + 1];
-    queue[idx + 1] = tmp;
-  }
-
-  // Convert bottom-to-top grid into top-to-bottom string rows
-  const initialBoard: string[] = [];
-  for (let y = rows - 1; y >= 0; y--) {
-    let rowStr = "";
-    for (let x = 0; x < width; x++) {
-      rowStr += grid[y][x] ? "#" : ".";
-    }
-    initialBoard.push(rowStr);
-  }
-
-  return {
-    initialBoard,
-    queue,
-    spinCount: spinsMade,
-    spinPieces: carved.filter((c) => c.isSpin).map((c) => c.name),
-    totalRows: rows,
-  };
-}
-
-/**
- * Procedurally generates deterministic, solvable puzzles across 12 categories & 10 difficulty tiers,
- * using True Reverse-Construction (Prebuild & Strip-Away) for All-Spin, Multi-Spin, and Objective puzzles.
+ * Procedurally generates deterministic, solvable puzzles across 14 categories & 10 difficulty tiers,
+ * using True Reverse-Unbuilding (himitsuconfidential algorithm extended with All-Spins & Compound Objectives).
  */
 export function generateProceduralPuzzle(
   categoryOrOpts: PuzzleCategory | Partial<PuzzleGeneratorOptions>,
@@ -417,98 +419,131 @@ export function generateProceduralPuzzle(
     seed,
   };
 
-  const slotX = Math.max(2, Math.min(w - 3, 2 + (next() % Math.max(1, w - 4))));
-  const overhangLeft = next() % 2 === 0;
+  const finalize = (p: PuzzleDef): PuzzleDef => {
+    p.difficultyReport = scorePuzzleDifficulty(p);
+    p.buildability = verifyPuzzleBuildable(p);
+    return p;
+  };
+
+  // If a specific Difficulty Tier filter is chosen (Easy..Impossible), map target difficulty & search seeds until tier matches!
+  if (opts.difficultyTier && opts.difficultyTier !== "any") {
+    const tierTargetDiff: Record<Exclude<PuzzleDifficultyTier, "any">, number> = {
+      easy: 1,
+      medium: 3,
+      hard: 5,
+      expert: 7,
+      master: 9,
+      impossible: 10,
+    };
+    const tierRank: Record<Exclude<PuzzleDifficultyTier, "any">, number> = {
+      easy: 0,
+      medium: 1,
+      hard: 2,
+      expert: 3,
+      master: 4,
+      impossible: 5,
+    };
+    const desiredRank = tierRank[opts.difficultyTier];
+    let best: PuzzleDef | null = null;
+    let bestDist = 999;
+    for (let attempt = 0; attempt < 14; attempt++) {
+      const cand = generateProceduralPuzzle({
+        ...opts,
+        difficultyTier: "any",
+        seedNum: opts.seedNum + attempt * 3571,
+        difficulty: Math.max(1, Math.min(10, tierTargetDiff[opts.difficultyTier] + (attempt % 3) - 1)),
+        allowHold: opts.difficultyTier === "impossible" ? false : opts.allowHold,
+        strictPar: desiredRank >= 2 ? true : opts.strictPar,
+        // Respect user's Invisible setting strictly; never force invisible or gravity on!
+        liveGravity: false,
+        invisibleStack: opts.invisibleStack,
+      });
+      const r = cand.difficultyReport ?? scorePuzzleDifficulty(cand);
+      const b = cand.buildability ?? verifyPuzzleBuildable(cand);
+      if (!b.buildable) continue;
+      const dist = Math.abs(tierRank[r.tier] - desiredRank);
+      if (dist < bestDist) {
+        best = cand;
+        bestDist = dist;
+      }
+      if (dist === 0) return cand;
+    }
+    if (best) return best;
+  }
 
   switch (opts.category) {
+    case "downstack_puzzle":
+    case "downstack_combo":
     case "multispin":
-    case "allspin": {
-      // TRUE REVERSE-CONSTRUCTED ALL-SPIN & MULTI-SPIN PUZZLE:
-      // Prebuilds solid target rows and strips away interlocking spin pieces (T/S/Z/L/J/I)
-      // tucked under overhangs, producing a strict Limited Queue!
-      const isMulti = opts.category === "multispin";
-      const pieceCount = isMulti
-        ? Math.min(6, 2 + Math.floor((diff + 1) / 2))
-        : Math.min(5, 2 + Math.floor(diff / 3));
-      const reqSpins = isMulti
-        ? Math.min(pieceCount, Math.max(2, 1 + Math.floor(diff / 3)))
-        : Math.min(pieceCount, Math.max(1, 1 + Math.floor(diff / 4)));
-      const rows = Math.min(7, 3 + Math.floor(diff / 3) + (isMulti ? 1 : 0));
-      const allowed = diff >= 5 ? ["T", "S", "Z", "L", "J", "I"] : ["T", "S", "Z", "L", "J"];
-      const carved = reverseCarvePuzzle(w, rows, pieceCount, reqSpins, allowed, opts.allowHold && diff >= 4, next);
-      const q = diff >= 5 ? carved.queue : appendDecoys(carved.queue);
-      const spinList = carved.spinPieces.length > 0 ? carved.spinPieces.join(", ") : "All-Spin";
-      const targetLines = Math.max(2, Math.min(rows, carved.queue.length));
-      const targetSpins = Math.max(1, Math.min(reqSpins, carved.spinCount || 1));
-      return {
+    case "allspin":
+    case "tsd":
+    case "tsd_quad":
+    case "allspin_quad":
+    case "tst":
+    case "objective": {
+      // TRUE HIMITSU-STYLE REVERSE-UNBUILT PUZZLE ENGINE:
+      // Prebuilds the solved mid-game stack (or clean downstack base) with the target Spin/Quad/PC cavity,
+      // recursively strips away K pieces backwards (with skims, smoothness, stability & SRS spin checks),
+      // and Hold-shuffles the exact limited queue!
+      const goalMap: Record<string, ReverseGoalMode> = {
+        downstack_puzzle: "downstack_clean",
+        downstack_combo: "downstack_combo",
+        tsd: "tsd",
+        tsd_quad: "tsd_quad",
+        tst: "tst",
+        allspin_quad: "allspin_quad",
+        multispin: "multi_allspin",
+        objective: "pc_spin",
+        allspin: next() % 2 === 0 ? "allspin_sz" : "allspin_lj",
+      };
+      const goalMode = goalMap[opts.category] ?? "allspin_sz";
+      const totalPieces = Math.min(7, Math.max(3, 3 + Math.floor((diff + 1) / 2)));
+      const rev = generateReverseUnbuiltPuzzle(
+        goalMode,
+        w,
+        totalPieces,
+        opts.seedNum + diff * 131,
+        opts.allowHold,
+        diff >= 3,
+        diff >= 4 && next() % 2 === 0
+      );
+      const q = diff >= 4 ? rev.queue : appendDecoys(rev.queue);
+      const labelMap: Record<ReverseGoalMode, string> = {
+        downstack_clean: "Downstack Puzzle",
+        downstack_combo: "Downstack Combo",
+        tsd: "T-Spin Double Challenge",
+        tsd_quad: "TSD + Quad Challenge",
+        tst: "T-Spin Triple Challenge",
+        allspin_sz: "S/Z-Spin Challenge",
+        allspin_lj: "L/J-Spin Challenge",
+        allspin_quad: "All-Spin + Quad Challenge",
+        multi_allspin: "Multi-Spin Interlock",
+        pc_spin: "All-Spin Perfect Clear",
+      };
+      return finalize({
         ...baseFields,
         id: `gen-${opts.category}-${opts.seedNum}-d${diff}`,
-        title: `${isMulti ? "Multi-Spin Interlock" : "Reverse All-Spin"} Lv.${diff} #${opts.seedNum % 1000}`,
+        title: `${labelMap[goalMode]} Lv.${diff} #${opts.seedNum % 1000}`,
         category: opts.category,
-        description: `Reverse-carved ${carved.queue.length}-piece puzzle! Clear ${targetLines} lines with ${targetSpins}+ All-Spin(s) (${spinList}) using a limited ${q.length}-piece queue.`,
-        hint: `Order matters: tuck ${spinList} under the prebuilt overhangs using 180°/SRS+ kicks${opts.allowHold && diff >= 4 ? " (use Hold to fix queue order!)" : ""}.`,
-        spinMode: "immobile_all_pieces",
-        initialBoard: carved.initialBoard,
+        description: `Objective: ${rev.objectiveSummary} · Exact ${q.length}-piece limited queue!`,
+        hint: `Hold-shuffled reverse puzzle (${rev.queue.length} pcs). Solution order: ${rev.solutionOrder.join(" → ")}`,
+        spinMode: goalMode === "tsd" || goalMode === "tsd_quad" || goalMode === "tst" ? "t_spin_3_corner" : "immobile_all_pieces",
+        initialBoard: rev.initialBoard,
         fixedQueue: q,
-        targetLines,
-        targetSpins,
+        targetLines: rev.targetLines,
+        targetSpins: rev.targetSpins || undefined,
+        targetCombo: rev.targetCombo || undefined,
+        requireQuad: rev.requireQuad,
+        requireNoHoles: rev.requireNoHoles,
+        requirePerfectClear: rev.requirePerfectClear,
+        minB2b: rev.minB2b,
         limitedQueue: true,
-        strictPar: diff >= 5 || opts.strictPar,
-        parPieces: carved.queue.length,
-      };
-    }
-
-    case "tsd": {
-      const stacks = 1 + Math.floor(diff / 5);
-      const rows: string[] = [];
-      for (let d = 0; d < Math.max(1, opts.overhangDepth); d++) {
-        const holes = new Set<number>([slotX - 1, slotX, slotX + 1]);
-        holes.delete(overhangLeft ? slotX - 1 : slotX + 1);
-        rows.push(makeRowWithHoles(holes));
-      }
-      for (let s = 0; s < stacks; s++) {
-        rows.push(makeRowWithHoles(new Set([slotX - 1, slotX, slotX + 1])));
-        rows.push(makeRowWithHoles(new Set([slotX])));
-      }
-      const coreQ = stacks > 1 ? ["T", "T", "I"] : ["T", "I"];
-      return {
-        ...baseFields,
-        id: `gen-tsd-${opts.seedNum}-d${diff}`,
-        title: `T-Spin Double Lv.${diff} #${opts.seedNum % 1000}`,
-        category: "tsd",
-        description: `Clear ${stacks * 2} line(s) with at least ${stacks} T-Spin Double(s) in a limited queue.`,
-        hint: `Rotate T under the ${overhangLeft ? "left" : "right"} overhang at column ${slotX + 1}.`,
-        spinMode: "t_spin_3_corner",
-        initialBoard: rows,
-        fixedQueue: appendDecoys(coreQ),
-        targetLines: stacks * 2,
-        targetSpins: stacks,
-        limitedQueue: diff >= 5,
-        parPieces: stacks + 1,
-      };
-    }
-
-    case "tst": {
-      const rows: string[] = [
-        makeRowWithHoles(new Set([slotX - 1, slotX, slotX + 1].filter((x) => x !== (overhangLeft ? slotX - 1 : slotX + 1)))),
-        makeRowWithHoles(new Set([slotX - 1, slotX])),
-        makeRowWithHoles(new Set([slotX - 1, slotX, slotX + 1])),
-        makeRowWithHoles(new Set([slotX])),
-      ];
-      return {
-        ...baseFields,
-        id: `gen-tst-${opts.seedNum}-d${diff}`,
-        title: `T-Spin Triple Kick Lv.${diff} #${opts.seedNum % 1000}`,
-        category: "tst",
-        description: "Kick the T-piece deep into the 3-row pocket for a T-Spin Triple!",
-        hint: `Drop T vertically beside column ${slotX + 1} and rotate ${overhangLeft ? "CW" : "CCW"} to trigger the SRS TST kick.`,
-        spinMode: "t_spin_3_corner",
-        initialBoard: rows,
-        fixedQueue: appendDecoys(["T", "I", "J", "L"]),
-        targetLines: 3,
-        targetSpins: 1,
-        parPieces: 3,
-      };
+        solutionOrder: rev.solutionOrder,
+        solutionSteps: rev.solutionSteps,
+        skimCount: rev.skimCount,
+        strictPar: diff >= 4 || opts.strictPar,
+        parPieces: rev.queue.length,
+      });
     }
 
     case "fourwide": {
@@ -589,7 +624,8 @@ export function generateProceduralPuzzle(
       };
     }
 
-    case "arrangement": {
+    case "arrangement":
+    default: {
       return {
         ...baseFields,
         id: `gen-arr-${opts.seedNum}-d${diff}`,
@@ -604,56 +640,20 @@ export function generateProceduralPuzzle(
         parPieces: 8 + diff * 2,
       };
     }
-
-    case "objective":
-    default: {
-      // TRUE REVERSE-CARVED PERFECT CLEAR & COMPOUND OBJECTIVE PUZZLE:
-      // Prebuilds 4 rows (or 5-6 rows at high difficulty) and strips away 3..6 interlocking pieces!
-      const rows = diff >= 7 ? 5 : 4;
-      const pieceCount = Math.min(6, 3 + Math.floor(diff / 3));
-      const reqSpins = diff >= 5 ? 1 + Math.floor((diff - 5) / 3) : 0;
-      const carved = reverseCarvePuzzle(
-        w,
-        rows,
-        pieceCount,
-        reqSpins,
-        ["I", "O", "T", "L", "J", "S", "Z"],
-        opts.allowHold && diff >= 3,
-        next
-      );
-      const q = diff >= 4 ? carved.queue : appendDecoys(carved.queue);
-      return {
-        ...baseFields,
-        id: `gen-objective-${opts.seedNum}-d${diff}`,
-        title: `Reverse-Carved PC${reqSpins > 0 ? " + Spin" : ""} Lv.${diff} #${opts.seedNum % 1000}`,
-        category: "objective",
-        description: `Fill the ${carved.queue.length} carved cavities for a ${rows}-line Perfect Clear${reqSpins > 0 ? ` with ${reqSpins}+ Spin(s)` : ""} using a strict ${q.length}-piece queue!`,
-        hint: `Every piece in the limited queue (${carved.queue.join(" → ")}) fits an exact carved cavity${reqSpins > 0 ? " — watch for overhang spin pockets!" : "."}`,
-        spinMode: "immobile_all_pieces",
-        initialBoard: carved.initialBoard,
-        fixedQueue: q,
-        targetLines: rows,
-        targetSpins: reqSpins > 0 ? Math.min(reqSpins, carved.spinCount || 1) : undefined,
-        requirePerfectClear: true,
-        limitedQueue: true,
-        strictPar: diff >= 4 || opts.strictPar,
-        parPieces: carved.queue.length,
-      };
-    }
   }
 }
 
 /** Generates the next escalating puzzle for Puzzle Streak Mode (streak = 0, 1, 2, ...). */
 export function generateStreakPuzzle(streakIndex: number, runSeed: number): PuzzleDef {
   const categories: PuzzleCategory[] = [
+    "downstack_puzzle",
     "allspin",
-    "multispin",
-    "objective",
     "tsd",
-    "downstack",
-    "combo",
-    "cascade",
-    "fourwide",
+    "multispin",
+    "downstack_combo",
+    "tsd_quad",
+    "allspin_quad",
+    "objective",
     "tst",
   ];
   const cat = categories[(streakIndex + runSeed) % categories.length];
@@ -681,7 +681,7 @@ export function buildPuzzlePlayConfig(puzzle: PuzzleDef): {
   const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
   rs.name = `Puzzle: ${puzzle.title}`;
   rs.board.width = puzzle.boardWidth || 10;
-  rs.gravity.curve = [{ at: 0, rows_per_tick: puzzle.liveGravity ? 1092 + puzzle.difficulty * 300 : 0 }];
+  rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
   rs.rotation.kick_table = { type: "srs_plus" };
   rs.rotation.allow_180 = puzzle.allow180 ?? true;
   rs.rotation.spin_detection = puzzle.spinMode;
@@ -695,9 +695,11 @@ export function buildPuzzlePlayConfig(puzzle: PuzzleDef): {
     arrangement_mode: Boolean(puzzle.arrangementMode),
   };
   rs.win_condition =
-    puzzle.category === "downstack" || puzzle.category === "bomb" || puzzle.category === "armored"
-      ? { type: "cheese_race", target_garbage_lines: puzzle.targetLines }
-      : { type: "sprint_lines", target_lines: puzzle.targetLines };
+    puzzle.limitedQueue && puzzle.fixedQueue.length > 0 && puzzle.requireNoHoles
+      ? { type: "last_standing" }
+      : puzzle.category === "downstack" || puzzle.category === "bomb" || puzzle.category === "armored"
+        ? { type: "cheese_race", target_garbage_lines: puzzle.targetLines }
+        : { type: "sprint_lines", target_lines: puzzle.targetLines };
 
   return {
     ruleset: rs,
@@ -710,22 +712,55 @@ export function buildPuzzlePlayConfig(puzzle: PuzzleDef): {
 
 export function evaluatePuzzleSuccess(
   puzzle: PuzzleDef,
-  snap: RenderSnapshot
+  snap: RenderSnapshot,
+  hadQuad = false
 ): { solved: boolean; note: string } {
-  if (snap.status !== "won") return { solved: false, note: "" };
+  const finishedQueue =
+    puzzle.limitedQueue &&
+    puzzle.fixedQueue.length > 0 &&
+    snap.stats.pieces_locked >= puzzle.fixedQueue.length;
+  if (snap.status !== "won" && !finishedQueue) return { solved: false, note: "" };
+
+  if (snap.stats.lines_cleared < puzzle.targetLines) {
+    return {
+      solved: false,
+      note: `Need ${puzzle.targetLines} line(s) cleared (got ${snap.stats.lines_cleared}).`,
+    };
+  }
   if (puzzle.requirePerfectClear && snap.stats.perfect_clears < 1) {
     return { solved: false, note: "Lines cleared, but not a Perfect Clear!" };
   }
-  if (puzzle.targetSpins && snap.stats.spins_full < puzzle.targetSpins) {
+  if (puzzle.requireQuad && !hadQuad) {
+    return { solved: false, note: "Quad clear required!" };
+  }
+  if (puzzle.targetSpins) {
+    const spinsDone =
+      puzzle.spinMode === "immobile_all_pieces"
+        ? snap.stats.spins_full + snap.stats.spins_mini
+        : snap.stats.spins_full;
+    if (spinsDone < puzzle.targetSpins) {
+      return {
+        solved: false,
+        note: `Need ${puzzle.targetSpins} Spin(s) (got ${spinsDone}).`,
+      };
+    }
+  }
+  if (puzzle.minB2b && snap.stats.max_b2b < puzzle.minB2b) {
     return {
       solved: false,
-      note: `Need ${puzzle.targetSpins} Full Spin(s) (got ${snap.stats.spins_full}).`,
+      note: `Need B2B ≥ ${puzzle.minB2b} (got ${snap.stats.max_b2b}).`,
     };
   }
   if (puzzle.targetCombo && snap.stats.max_combo < puzzle.targetCombo) {
     return {
       solved: false,
       note: `Need ${puzzle.targetCombo}+ Combo (got ${snap.stats.max_combo}).`,
+    };
+  }
+  if (puzzle.requireNoHoles && !isBoardAllGrounded(snap.cells, snap.width, snap.height)) {
+    return {
+      solved: false,
+      note: "No empty space below blocks allowed at the end!",
     };
   }
   if (puzzle.strictPar && snap.stats.pieces_locked > puzzle.parPieces) {

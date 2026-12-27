@@ -2,18 +2,22 @@ import { assetPacks } from "./packs";
 import type { SimEvent } from "./types";
 
 /**
- * Pure Web Audio API procedural synth driven exclusively by SimEvent outputs.
- * Zero coupling to the deterministic simulation core.
+ * High-Craft Copyright-Free (CC0) Procedural Foley & Acoustic-Synth Board SFX Engine.
+ * Zero external network dependencies (100% offline PWA-ready) and zero coupling to core simulation.
+ * Falls back cleanly whenever a custom .tpse sound pack is not loaded.
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null;
+  private noiseBuf: AudioBuffer | null = null;
   public enabled = localStorage.getItem("alt-f-tetra.sfx") !== "off";
   public volume = Number(localStorage.getItem("alt-f-tetra.vol") ?? "0.35");
 
   private ensureContext(): AudioContext | null {
     if (!this.enabled) return null;
     if (!this.ctx) {
-      const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const Ctor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (Ctor) this.ctx = new Ctor();
     }
     if (this.ctx && this.ctx.state === "suspended") {
@@ -22,30 +26,132 @@ export class SoundEngine {
     return this.ctx;
   }
 
-  private tone(
+  private getNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.noiseBuf && this.noiseBuf.sampleRate === ctx.sampleRate) return this.noiseBuf;
+    const len = Math.floor(ctx.sampleRate * 0.25);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    this.noiseBuf = buf;
+    return buf;
+  }
+
+  private playTone(
     freq: number,
     duration: number,
     type: OscillatorType = "triangle",
-    gainScale = 1,
-    endFreq?: number
+    gainScale = 0.5,
+    endFreq?: number,
+    delaySec = 0
   ): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
-    const now = ctx.currentTime;
+    const start = ctx.currentTime + delaySec;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = type;
-    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.setValueAtTime(freq, start);
     if (endFreq !== undefined) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(24, endFreq), start + duration);
     }
     const peak = Math.max(0.001, this.volume * gainScale);
-    gain.gain.setValueAtTime(peak, now);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(peak, start + Math.min(0.006, duration * 0.2));
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
     osc.connect(gain);
     gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + duration + 0.01);
+    osc.start(start);
+    osc.stop(start + duration + 0.015);
+  }
+
+  private playFilteredNoise(
+    filterFreq: number,
+    q: number,
+    duration: number,
+    gainScale = 0.35,
+    filterType: BiquadFilterType = "bandpass",
+    delaySec = 0
+  ): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const start = ctx.currentTime + delaySec;
+    const src = ctx.createBufferSource();
+    src.buffer = this.getNoiseBuffer(ctx);
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.frequency.setValueAtTime(filterFreq, start);
+    filter.Q.setValueAtTime(q, start);
+    const gain = ctx.createGain();
+    const peak = Math.max(0.001, this.volume * gainScale);
+    gain.gain.setValueAtTime(peak, start);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(start);
+    src.stop(start + duration + 0.015);
+  }
+
+  /** Crisp mechanical tactile key-tick for horizontal moves. */
+  private sfxMove(): void {
+    this.playFilteredNoise(2100, 3.2, 0.022, 0.22, "bandpass");
+    this.playTone(310, 0.024, "sine", 0.16, 220);
+  }
+
+  /** Clean woody snap + bright overtone for rotations. */
+  private sfxRotate(): void {
+    this.playFilteredNoise(2800, 2.5, 0.026, 0.24, "bandpass");
+    this.playTone(440, 0.038, "triangle", 0.28, 560);
+  }
+
+  /** Luminous crystalline dual-bell shimmer for T-Spins & All-Spins. */
+  private sfxSpin(): void {
+    this.playTone(587.33, 0.16, "sine", 0.45, 880);
+    this.playTone(880, 0.18, "triangle", 0.32, 1318.5, 0.02);
+    this.playFilteredNoise(4200, 4.0, 0.09, 0.18, "bandpass");
+  }
+
+  /** Soft silk whoosh + fifth for Hold swap. */
+  private sfxHold(): void {
+    this.playFilteredNoise(1400, 1.4, 0.055, 0.22, "bandpass");
+    this.playTone(330, 0.055, "sine", 0.26, 495);
+  }
+
+  /** Punchy tactile sub-thump + crisp transient snap for Hard Drop / Lock. */
+  private sfxHardDrop(): void {
+    this.playTone(155, 0.075, "sine", 0.62, 46);
+    this.playTone(230, 0.032, "triangle", 0.28, 90);
+    this.playFilteredNoise(1250, 1.8, 0.032, 0.34, "lowpass");
+  }
+
+  /** Musical pentatonic chime scale ascending cleanly with combo + shimmering fifth on Quad/PC. */
+  private sfxClear(count: number, combo: number, perfectClear: boolean): void {
+    // C major pentatonic ladder across 2+ octaves for pleasant, fatigue-free combo chimes
+    const pentatonic = [
+      261.63, 293.66, 329.63, 392.0, 440.0,
+      523.25, 587.33, 659.25, 783.99, 880.0,
+      1046.5, 1174.66, 1318.5, 1567.98, 1760.0,
+    ];
+    const root = pentatonic[Math.min(pentatonic.length - 1, Math.max(0, combo))];
+    this.playTone(root, 0.16, "triangle", 0.52);
+    this.playTone(root * 1.5, 0.18, "sine", 0.32, undefined, 0.015);
+    this.playFilteredNoise(3200, 2.0, 0.07, 0.16, "highpass");
+
+    if (count >= 4) {
+      // Rich Quad chord burst
+      this.playTone(root * 2, 0.26, "triangle", 0.45, undefined, 0.04);
+      this.playTone(110, 0.14, "sine", 0.55, 55);
+    }
+    if (perfectClear) {
+      // Radiant cosmic 5-note Perfect Clear fanfare
+      const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+      notes.forEach((n, i) => {
+        this.playTone(n, 0.28, "sine", 0.42, undefined, i * 0.055);
+        this.playTone(n * 2, 0.2, "triangle", 0.16, undefined, i * 0.055 + 0.01);
+      });
+    }
   }
 
   public playEvents(events: SimEvent[]): void {
@@ -54,27 +160,27 @@ export class SoundEngine {
       switch (ev.type) {
         case "piece_moved":
           if (!assetPacks.playAtlasSfx(["move", "move_left", "move_right"], this.volume)) {
-            this.tone(240, 0.025, "sine", 0.25);
+            this.sfxMove();
           }
           break;
         case "piece_rotated":
           if (!assetPacks.playAtlasSfx(["rotate", "rotate_cw", "rotate_ccw"], this.volume)) {
-            this.tone(390, 0.04, "triangle", 0.35, 480);
+            this.sfxRotate();
           }
           break;
         case "piece_spun":
           if (!assetPacks.playAtlasSfx(["spin", "rotate_spin", "clearspin"], this.volume)) {
-            this.tone(660, 0.14, "sine", 0.6, 990);
+            this.sfxSpin();
           }
           break;
         case "piece_held":
           if (!assetPacks.playAtlasSfx(["hold"], this.volume)) {
-            this.tone(320, 0.05, "sine", 0.3, 440);
+            this.sfxHold();
           }
           break;
         case "piece_locked":
           if (!assetPacks.playAtlasSfx(["harddrop", "lock"], this.volume)) {
-            this.tone(130, 0.055, "square", 0.35, 70);
+            this.sfxHardDrop();
           }
           break;
         case "lines_cleared": {
@@ -86,38 +192,39 @@ export class SoundEngine {
             "clearline",
           ].filter(Boolean);
           if (!assetPacks.playAtlasSfx(atlasKeys, this.volume)) {
-            const base = 330 * Math.pow(1.06, Math.min(combo, 12));
-            this.tone(base, 0.14, "triangle", 0.7, base * 1.25);
-            if ((ev.count ?? 0) >= 4 || ev.perfect_clear) {
-              setTimeout(() => this.tone(base * 1.5, 0.22, "sawtooth", 0.5), 45);
-            }
+            this.sfxClear(ev.count ?? 1, combo, Boolean(ev.perfect_clear));
           }
           break;
         }
         case "garbage_canceled":
           if (!assetPacks.playAtlasSfx(["garbage_cancel", "counter"], this.volume)) {
-            this.tone(720, 0.09, "triangle", 0.55, 520);
+            this.playTone(880, 0.08, "triangle", 0.42, 620);
+            this.playTone(1320, 0.07, "sine", 0.24, 990, 0.015);
           }
           break;
         case "garbage_received":
           if (!assetPacks.playAtlasSfx(["damage_medium", "garbage_in_medium", "hit"], this.volume)) {
-            this.tone(95, 0.16, "sawtooth", 0.65, 55);
+            this.playTone(115, 0.19, "sawtooth", 0.5, 42);
+            this.playFilteredNoise(420, 1.2, 0.14, 0.35, "lowpass");
           }
           break;
         case "boss_damaged":
-          this.tone(520, 0.11, "square", 0.5, 260);
+          this.playTone(540, 0.12, "triangle", 0.48, 280);
+          this.playFilteredNoise(1800, 2.0, 0.06, 0.22, "bandpass");
           break;
         case "boss_attack":
-          this.tone(180, 0.2, "sawtooth", 0.55, 110);
+          this.playTone(190, 0.22, "sawtooth", 0.48, 95);
           break;
         case "boss_defeated":
         case "match_won":
-          this.tone(523.25, 0.14, "triangle", 0.7);
-          setTimeout(() => this.tone(659.25, 0.14, "triangle", 0.7), 110);
-          setTimeout(() => this.tone(783.99, 0.28, "triangle", 0.8), 220);
+          this.playTone(523.25, 0.16, "triangle", 0.55);
+          this.playTone(659.25, 0.16, "triangle", 0.55, undefined, 0.09);
+          this.playTone(783.99, 0.22, "triangle", 0.6, undefined, 0.18);
+          this.playTone(1046.5, 0.35, "sine", 0.55, undefined, 0.27);
           break;
         case "topped_out":
-          this.tone(220, 0.35, "sawtooth", 0.6, 75);
+          this.playTone(260, 0.24, "triangle", 0.48, 130);
+          this.playTone(165, 0.34, "sawtooth", 0.38, 70, 0.12);
           break;
       }
     }

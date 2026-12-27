@@ -42,6 +42,129 @@ function sigmoid(x: number): number {
   return 1 / (1 + Math.exp(-Math.max(-12, Math.min(12, x))));
 }
 
+export interface FreePlayCritique {
+  grade: "BRILLIANT" | "GOOD" | "INACCURACY" | "MISTAKE" | "BLUNDER";
+  color: string;
+  delta: number;
+  message: string;
+}
+
+function boardMetricsForCritic(cells: number[], width: number, height: number): {
+  holes: number;
+  covered: number;
+  aggHeight: number;
+  maxHeight: number;
+  bumpiness: number;
+  wellDepth: number;
+} {
+  const heights = new Array<number>(width).fill(0);
+  let holes = 0;
+  let covered = 0;
+  for (let x = 0; x < width; x++) {
+    let top = 0;
+    for (let y = height - 1; y >= 0; y--) {
+      if ((cells[y * width + x] ?? 0) !== 0) {
+        top = y + 1;
+        break;
+      }
+    }
+    heights[x] = top;
+    let colHoles = 0;
+    for (let y = 0; y < top; y++) {
+      if ((cells[y * width + x] ?? 0) === 0) colHoles++;
+    }
+    holes += colHoles;
+    if (colHoles > 0) covered += Math.max(0, top - colHoles);
+  }
+  let aggHeight = 0;
+  let maxHeight = 0;
+  let bumpiness = 0;
+  for (let x = 0; x < width; x++) {
+    aggHeight += heights[x];
+    if (heights[x] > maxHeight) maxHeight = heights[x];
+    if (x > 0) bumpiness += Math.abs(heights[x] - heights[x - 1]);
+  }
+  const minH = Math.min(...heights);
+  const sorted = [...heights].sort((a, b) => a - b);
+  const wellDepth = (sorted[1] ?? minH) - minH;
+  return { holes, covered, aggHeight, maxHeight, bumpiness, wellDepth };
+}
+
+/**
+ * 6. XGBoost Free Play AI Critic Coach:
+ * Evaluates board-state delta before & after each piece lock using the 14-feature GBDT ensemble
+ * and produces a real-time chess-style move critique (BRILLIANT / GOOD / INACCURACY / MISTAKE / BLUNDER).
+ */
+export function critiqueFreePlayMoveXGBoost(
+  prevCells: number[],
+  nextCells: number[],
+  width: number,
+  height: number,
+  linesCleared: number,
+  wasSpin: boolean
+): FreePlayCritique {
+  const before = boardMetricsForCritic(prevCells, width, height);
+  const after = boardMetricsForCritic(nextCells, width, height);
+
+  const scoreBefore = evalEnsemble(BOT_TREES, [
+    before.holes, before.covered, before.aggHeight, before.maxHeight, before.bumpiness,
+    before.wellDepth, 0, 0, 0, 0, 0, before.maxHeight >= 13 ? 1 : 0, 4, 0,
+  ]);
+  const scoreAfter = evalEnsemble(BOT_TREES, [
+    after.holes, after.covered, after.aggHeight, after.maxHeight, after.bumpiness,
+    after.wellDepth, linesCleared, linesCleared >= 4 ? 1 : 0, wasSpin ? 5 : 0,
+    0, 0, after.maxHeight >= 13 ? 1 : 0, 4, 0,
+  ]);
+  const delta = Math.round(scoreAfter - scoreBefore);
+  const dHoles = after.holes - before.holes;
+  const dBump = after.bumpiness - before.bumpiness;
+
+  if (linesCleared >= 4 || (wasSpin && linesCleared >= 2) || delta >= 45) {
+    return {
+      grade: "BRILLIANT",
+      color: "#38bdf8",
+      delta,
+      message: wasSpin
+        ? `Sharp spin clear (+${delta} EV) — kept board clean!`
+        : `Huge ${linesCleared}-line clear (+${delta} EV)!`,
+    };
+  }
+  if (dHoles >= 2 || delta <= -55) {
+    return {
+      grade: "BLUNDER",
+      color: "#f87171",
+      delta,
+      message: `Created +${dHoles} buried hole(s) (${delta} EV). Undo & flatten!`,
+    };
+  }
+  if (dHoles === 1 || delta <= -28) {
+    return {
+      grade: "MISTAKE",
+      color: "#fb923c",
+      delta,
+      message: dHoles > 0
+        ? `Covered 1 hole (${delta} EV) — consider another orientation or Hold.`
+        : `Surface bumpiness jumped +${dBump} (${delta} EV).`,
+    };
+  }
+  if (dBump >= 4 || delta <= -10) {
+    return {
+      grade: "INACCURACY",
+      color: "#facc15",
+      delta,
+      message: `Created a +${dBump} surface spire — keep columns smoother.`,
+    };
+  }
+  return {
+    grade: "GOOD",
+    color: "#4ade80",
+    delta,
+    message: dHoles < 0
+      ? `Uncovered ${-dHoles} hole(s)! Clean downstack (+${Math.max(1, delta)} EV).`
+      : `Clean, flat placement (${delta >= 0 ? "+" : ""}${delta} EV).`,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 1. XGBoost Bot Placement Scorer
 // Features:

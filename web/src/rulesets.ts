@@ -405,6 +405,7 @@ export async function buildSoloModeConfig(mode: SoloModeId): Promise<{
     case "free-play":
     default: {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
       return { ruleset: rs, label: "Free Play" };
     }
   }
