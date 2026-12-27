@@ -46,9 +46,9 @@
             </button>
 
             <button class="menu-card" data-goto="campaign">
-              <span class="menu-tag">2,000 LEVELS · NORMAL &amp; EXPERT</span>
+              <span class="menu-tag">3 GALAXIES · 300 PLANETS</span>
               <h2>CAMPAIGN</h2>
-              <p>Explore branching paths across Normal and Expert packs packed with puzzles and bosses.</p>
+              <p>Conquer planets across Easy (A), Normal (S+/SS), and Expert (X/X+) galaxies with unique physics &amp; bosses.</p>
             </button>
 
             <button class="menu-card" data-goto="quickplay">
@@ -403,47 +403,83 @@
                 <div class="mono-sm" style="margin-bottom:4px">PPS (white) &amp; APM (gray) over time</div>
                 <canvas id="postgame-graph" width="640" height="120"></canvas>
               </div>
-              <div class="btn-row" style="margin:0;justify-content:flex-end">
-                <button id="btn-pg-save-replay" class="btn">Save Replay</button>
-                <button id="btn-pg-again" class="btn primary">Play Again</button>
-                <button id="btn-pg-back" class="btn">Back</button>
-                <button id="btn-pg-menu" class="btn">Main Menu</button>
+              <div class="btn-row" style="margin:0;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                <label class="field checkbox" id="pg-auto-continue-wrap" style="margin:0;display:none">
+                  <input type="checkbox" id="pg-auto-continue" />
+                  <span>Auto-Continue</span>
+                </label>
+                <div class="btn-row" style="margin:0;justify-content:flex-end">
+                  <button id="btn-pg-save-replay" class="btn">Save Replay</button>
+                  <button id="btn-pg-again" class="btn">Play Again</button>
+                  <button id="btn-pg-continue" class="btn primary" style="display:none">Continue →</button>
+                  <button id="btn-pg-back" class="btn">Back</button>
+                  <button id="btn-pg-menu" class="btn">Main Menu</button>
+                </div>
               </div>
             </div>
+          </div>
+
+          <!-- CAMPAIGN HYPERSPACE WARP TRANSITION OVERLAY -->
+          <div class="warp-overlay" id="campaign-warp-overlay" aria-hidden="true">
+            <div class="warp-ring"></div>
+            <div class="warp-label" id="campaign-warp-label">WARPING TO NEXT REGION...</div>
           </div>
         </div>
       </section>
 
-      <!-- 4. CAMPAIGN SCREEN (2 x 1,000-Level Multi-Branching Packs: Normal & Expert) -->
+      <!-- 4. CONQUERING PLANETS CAMPAIGN (3 Galaxies: Easy A-Rank, Normal S+/SS, Expert X/X+ + Hyperion Star) -->
       <section class="screen" id="tab-campaign">
         <div class="screen-shell">
           <header class="screen-header">
             <button class="btn btn-sm" data-goto="menu">← Menu</button>
-            <h2 id="campaign-header-title">Campaign · Normal (1,000)</h2>
-            <div class="btn-row" style="margin:0;align-items:center">
-              <button class="btn btn-sm primary" id="btn-pack-normal">Normal (1,000)</button>
-              <button class="btn btn-sm" id="btn-pack-expert">Expert (1,000)</button>
-              <span class="pill" id="campaign-total-stars">0 / 1000 Cleared · ★ 0</span>
+            <h2 id="campaign-header-title">Galactic Conquest · Easy (A Rank)</h2>
+            <div class="btn-row" style="margin:0;align-items:center;flex-wrap:wrap">
+              <button class="btn btn-sm primary" id="btn-pack-easy" title="A Rank: Casual to Intermediate (~0.8–1.3 PPS)">Easy (A)</button>
+              <button class="btn btn-sm" id="btn-pack-normal" title="S+ to SS Rank: Strong Competitive (~1.6–2.6 PPS)">Normal (S+–SS)</button>
+              <button class="btn btn-sm" id="btn-pack-expert" title="X to X+ Rank: Grandmaster (~3.0–4.5+ PPS)">Expert (X–X+)</button>
+              <span class="pill" id="campaign-total-stars">0 / 101 Worlds · ★ 0</span>
             </div>
           </header>
 
+          <div class="rank-legend-bar" id="campaign-rank-legend">
+            <span><strong>Rank Guide:</strong></span>
+            <span><code>A</code> = Casual/Intermediate (~0.8–1.3 PPS)</span>
+            <span>·</span>
+            <span><code>S+–SS</code> = Strong Competitive (~1.6–2.6 PPS)</span>
+            <span>·</span>
+            <span><code>X–X+</code> = Grandmaster (~3.0–4.5+ PPS)</span>
+            <span>·</span>
+            <span style="color:#fde047"><code>★ Hyperion Star</code> = Beyond Hardest</span>
+          </div>
+
           <div class="sector-tabs" id="campaign-sector-tabs" style="align-items:center"></div>
 
-          <div class="tree-viewport card" id="campaign-tree-viewport">
-            <div class="tree-canvas-inner" id="campaign-tree-inner">
-              <svg id="campaign-tree-svg" class="tree-svg"></svg>
-              <div id="campaign-tree-nodes" class="tree-nodes"></div>
+          <div class="galaxy-layout">
+            <div class="galaxy-3d-wrap card" id="galaxy-3d-wrap">
+              <canvas id="galaxy-3d-canvas"></canvas>
+              <div class="galaxy-3d-hint">Drag to orbit 3D space · Scroll to zoom · Click any planet</div>
+            </div>
+
+            <div class="planet-regions-panel card" id="planet-regions-panel">
+              <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+                <div id="cd-planet-graphic" class="planet-preview-box"></div>
+                <div>
+                  <strong id="cd-planet-name" style="font-family:var(--font-display);font-size:15px">TERRA-I</strong>
+                  <div class="status-msg" id="cd-planet-sub" style="margin:2px 0 0 0"></div>
+                </div>
+              </div>
+              <div id="planet-regions-list" class="region-grid"></div>
             </div>
           </div>
 
           <div class="mission-detail-bar card" id="campaign-detail-bar">
             <div>
-              <strong id="cd-title">Select a mission</strong>
+              <strong id="cd-title">Select a planet region</strong>
               <span class="badge" id="cd-fail" style="margin-left:8px"></span>
               <p class="status-msg" id="cd-brief"></p>
               <div class="mono-sm" id="cd-stars" style="margin-top:4px"></div>
             </div>
-            <button class="btn primary" id="btn-cd-start">Start Mission</button>
+            <button class="btn primary" id="btn-cd-start">Deploy</button>
           </div>
         </div>
       </section>
@@ -549,6 +585,10 @@
                   <label class="field">
                     <span>Messiness (%): <strong id="val-mp-mess">30%</strong></span>
                     <input type="range" id="mp-vs-mess" min="0" max="100" step="10" value="30" />
+                  </label>
+                  <label class="field checkbox">
+                    <input type="checkbox" id="mp-vs-per-attack" checked />
+                    <span>Per-Attack Garbage Messiness (clean per clear)</span>
                   </label>
                   <label class="field">
                     <span>Server</span>
@@ -681,11 +721,12 @@
                 <label class="field">
                   <span>Category</span>
                   <select id="puz-gen-cat">
-                    <option value="allspin">All-Spin Chain</option>
+                    <option value="allspin">Reverse All-Spin (Limited Queue)</option>
+                    <option value="multispin">Multi-Spin Interlock (Reverse-Carved)</option>
                     <option value="tsd">T-Spin Double</option>
                     <option value="tst">T-Spin Triple</option>
                     <option value="downstack">Cheese Downstack</option>
-                    <option value="objective">Perfect Clear</option>
+                    <option value="objective">Reverse-Carved Perfect Clear</option>
                     <option value="combo">3-Wide Combo</option>
                     <option value="fourwide">4-Wide Well</option>
                     <option value="bomb">Bomb Blast Dig</option>
@@ -888,6 +929,7 @@
                 </label>
                 <label class="field checkbox"><input type="checkbox" id="rs-cancel" /><span>Cancel Incoming Garbage</span></label>
                 <label class="field checkbox"><input type="checkbox" id="rs-b2b-chain" /><span>B2B Chaining</span></label>
+                <label class="field checkbox"><input type="checkbox" id="rs-messiness-per-attack" /><span>Per-Attack Messiness (clean per clear)</span></label>
               </div>
 
               <h4>Win Condition</h4>

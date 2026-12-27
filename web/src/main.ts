@@ -11,17 +11,21 @@ import { SoundEngine } from "./audio";
 import {
   CAMPAIGN_PACKS,
   buildMissionRuleset,
+  buildMissionScenarioWithConquest,
   checkMissionFailure,
+  countConqueredRegionsOnPlanet,
   evaluateMissionStars,
   isMissionUnlocked,
+  isPlanetConquered,
   loadCampaignProgress,
   saveCampaignProgress,
-  totalClearedInPack,
-  totalClearedMissions,
+  totalConqueredPlanetsInPack,
   totalEarnedStars,
   totalStarsInPack,
   type CampaignProgressMap,
 } from "./campaignData";
+import { renderPlanetSvg } from "./planetGraphics";
+import { Galaxy3DView } from "./galaxy3d";
 import { MECHANIC_FIELDS } from "./mechanicsSchema";
 import { MultiplayerController } from "./multiplayer";
 import { musicPlayer } from "./music";
@@ -43,7 +47,7 @@ import {
   type PuzzleGeneratorOptions,
   type PuzzleStats,
 } from "./puzzles";
-import { renderGame } from "./renderer";
+import { renderGame, type FinesseGuide } from "./renderer";
 import { pickDraftChoices } from "./roguelike";
 import {
   BUILTIN_RULESETS,
@@ -169,12 +173,15 @@ class AltFTetraApp {
   private freePlayPaintMode = false;
   private freePlayQueueBuf: string[] = [];
   private activeMission: CampaignMission | null = null;
+  private finesseGuide: FinesseGuide | null = null;
+  private autoContinueCampaign = localStorage.getItem("alt-f-tetra.campaign.autocontinue") === "1";
+  private autoContinueTimer: number | null = null;
   private activePuzzle: PuzzleDef | null = null;
   private activeTraining: TrainingPreset | null = null;
-  private selectedPack: CampaignPackId = "normal";
+  private selectedPack: CampaignPackId = "easy";
   private selectedSectorIdx = 0;
-  private selectedMissionId = "N-1-1";
-  private campaignRenderedWindow = "";
+  private selectedMissionId = "A-1-1";
+  private galaxy3d: Galaxy3DView | null = null;
   private returnTab = "modes";
   private matchOutcomeHandled = false;
   private missionFailedReason: string | null = null;
@@ -416,6 +423,8 @@ class AltFTetraApp {
     if (fp) fp.style.display = "none";
     const wp = document.getElementById("mp-winprob-badge");
     if (wp) wp.style.display = "none";
+    const bs = document.getElementById("board-stage");
+    if (bs) bs.style.display = "flex";
     document.getElementById("roguelike-modal")?.classList.remove("open");
   }
 
@@ -530,7 +539,7 @@ class AltFTetraApp {
 
     if (target === "play") {
       this.paused = false;
-      if (!this.isTowerRun) {
+      if (!this.isTowerRun && !this.activeMission) {
         musicPlayer.playContext("gameplay");
       }
     } else {
@@ -555,6 +564,7 @@ class AltFTetraApp {
     if (target === "campaign" || target === "menu") {
       this.renderCampaignTree();
     }
+    this.galaxy3d?.setActive(target === "campaign");
   }
 
   public resetMatch(
@@ -577,6 +587,7 @@ class AltFTetraApp {
     this.activeMission = mission ?? null;
     this.activePuzzle = puzzle ?? null;
     this.activeTraining = training ?? null;
+    this.finesseGuide = null;
     this.matchOutcomeHandled = false;
     this.missionFailedReason = null;
     this.hadB2b = false;
@@ -606,6 +617,54 @@ class AltFTetraApp {
     this.justSpawned = true;
     this.updateBadges();
     this.updateTurnBanner();
+  }
+
+  /** Computes the exact optimal 2-step finesse key sequence for (pieceIdx, targetX, targetRot). */
+  private computeOptimalFinesseSequence(pieceIdx: number, targetX: number, targetRot: number): string[] {
+    const piece = this.ruleset.pieces[pieceIdx];
+    if (!piece) return ["HD"];
+    const rot = ((targetRot % 4) + 4) % 4;
+    const seq: string[] = [];
+
+    // Rotation steps
+    if (piece.name === "O") {
+      // 0 rotations
+    } else if (piece.name === "I" || piece.name === "S" || piece.name === "Z") {
+      if (rot % 2 === 1) seq.push(rot === 1 ? "CW" : "CCW");
+    } else {
+      if (rot === 1) seq.push("CW");
+      else if (rot === 3) seq.push("CCW");
+      else if (rot === 2) {
+        if (this.ruleset.rotation.allow_180) seq.push("180°");
+        else seq.push("CW", "CW");
+      }
+    }
+
+    // Horizontal steps (compare direct taps vs DAS-L + tap-back vs DAS-R + tap-back)
+    const spawnX = Math.floor(this.ruleset.board.width / 2) - 1 + piece.spawn_offset.x;
+    const offsets = piece.orientations[rot] ?? piece.orientations[0];
+    const minCx = Math.min(...offsets.map((c) => c.x));
+    const maxCx = Math.max(...offsets.map((c) => c.x));
+    const minX = -minCx;
+    const maxX = this.ruleset.board.width - 1 - maxCx;
+
+    const tapDist = Math.abs(targetX - spawnX);
+    const dasLeftDist = 1 + Math.abs(targetX - minX);
+    const dasRightDist = 1 + Math.abs(maxX - targetX);
+
+    if (tapDist <= dasLeftDist && tapDist <= dasRightDist) {
+      const dir = targetX < spawnX ? "←" : "→";
+      for (let i = 0; i < tapDist; i++) seq.push(dir);
+    } else if (dasLeftDist <= dasRightDist) {
+      seq.push("DAS ←");
+      for (let i = 0; i < Math.abs(targetX - minX); i++) seq.push("→");
+    } else {
+      seq.push("DAS →");
+      for (let i = 0; i < Math.abs(maxX - targetX); i++) seq.push("←");
+    }
+
+    seq.push("HD");
+    return seq;
   }
 
   private updateBadges(): void {
@@ -1175,287 +1234,257 @@ class AltFTetraApp {
     });
   }
 
-  /** Renders 2 x 1,000-Level Multi-Branching Campaign Packs (Normal & Expert) with Virtualized Graph Rendering */
-  private renderCampaignTree(forceFull = true): void {
+  /** Renders Interactive 3D Galaxy Space Map + Focused Planet Regions Panel */
+  private renderCampaignTree(): void {
     const sectors = CAMPAIGN_PACKS[this.selectedPack];
-    const packCleared = totalClearedInPack(this.selectedPack, this.campaignProgress);
     const packStars = totalStarsInPack(this.selectedPack, this.campaignProgress);
-    const allCleared = totalClearedMissions(this.campaignProgress);
+    const packPlanets = totalConqueredPlanetsInPack(this.selectedPack, this.campaignProgress);
+    const allPlanets =
+      totalConqueredPlanetsInPack("easy", this.campaignProgress) +
+      totalConqueredPlanetsInPack("normal", this.campaignProgress) +
+      totalConqueredPlanetsInPack("expert", this.campaignProgress);
     const allStars = totalEarnedStars(this.campaignProgress);
 
+    const packLabelMap: Record<CampaignPackId, string> = {
+      easy: "Easy Galaxy (A Rank)",
+      normal: "Normal Galaxy (S+–SS)",
+      expert: "Expert Galaxy (X–X+)",
+    };
     const headerTitle = document.getElementById("campaign-header-title");
     if (headerTitle) {
-      headerTitle.textContent = `Campaign · ${this.selectedPack === "expert" ? "Expert" : "Normal"} (1,000)`;
+      headerTitle.textContent = `Galactic Conquest · ${packLabelMap[this.selectedPack]}`;
     }
-    document.getElementById("campaign-total-stars")!.textContent = `${packCleared} / 1000 Cleared · ★ ${packStars}`;
+    document.getElementById("campaign-total-stars")!.textContent =
+      `${packPlanets} / 101 Worlds · ★ ${packStars}`;
     const menuPill = document.getElementById("menu-stars-pill");
-    if (menuPill) menuPill.textContent = `${allCleared} / 2000 Missions · ★ ${allStars}`;
+    if (menuPill) menuPill.textContent = `${allPlanets} / 303 Worlds · ★ ${allStars}`;
 
+    // Initialize 3D Galaxy Space renderer once
+    if (!this.galaxy3d) {
+      const cv = document.getElementById("galaxy-3d-canvas") as HTMLCanvasElement | null;
+      if (cv) {
+        this.galaxy3d = new Galaxy3DView(cv);
+        this.galaxy3d.onSelectPlanet = (planetIdx) => {
+          this.selectedSectorIdx = planetIdx;
+          const p = CAMPAIGN_PACKS[this.selectedPack][planetIdx];
+          if (p) this.selectedMissionId = p.missions[0].id;
+          this.renderCampaignTree();
+        };
+      }
+    }
+
+    const btnEasy = document.getElementById("btn-pack-easy")!;
     const btnNormal = document.getElementById("btn-pack-normal")!;
     const btnExpert = document.getElementById("btn-pack-expert")!;
+    btnEasy.classList.toggle("primary", this.selectedPack === "easy");
     btnNormal.classList.toggle("primary", this.selectedPack === "normal");
     btnExpert.classList.toggle("primary", this.selectedPack === "expert");
 
-    if (!btnNormal.dataset.wired) {
-      btnNormal.dataset.wired = "1";
-      btnNormal.addEventListener("click", () => {
-        if (this.selectedPack === "normal") return;
-        this.selectedPack = "normal";
+    if (!btnEasy.dataset.wired) {
+      btnEasy.dataset.wired = "1";
+      const switchPack = (pack: CampaignPackId) => {
+        if (this.selectedPack === pack) return;
+        this.selectedPack = pack;
         this.selectedSectorIdx = 0;
-        this.selectedMissionId = CAMPAIGN_PACKS.normal[0].missions[0].id;
-        document.getElementById("campaign-tree-viewport")!.scrollLeft = 0;
-        this.campaignRenderedWindow = "";
-        this.renderCampaignTree(true);
-      });
-      btnExpert.addEventListener("click", () => {
-        if (this.selectedPack === "expert") return;
-        this.selectedPack = "expert";
-        this.selectedSectorIdx = 0;
-        this.selectedMissionId = CAMPAIGN_PACKS.expert[0].missions[0].id;
-        document.getElementById("campaign-tree-viewport")!.scrollLeft = 0;
-        this.campaignRenderedWindow = "";
-        this.renderCampaignTree(true);
-      });
+        this.selectedMissionId = CAMPAIGN_PACKS[pack][0].missions[0].id;
+        this.renderCampaignTree();
+      };
+      btnEasy.addEventListener("click", () => switchPack("easy"));
+      btnNormal.addEventListener("click", () => switchPack("normal"));
+      btnExpert.addEventListener("click", () => switchPack("expert"));
     }
 
-    const viewport = document.getElementById("campaign-tree-viewport")!;
-    const inner = document.getElementById("campaign-tree-inner")!;
-    const svg = document.getElementById("campaign-tree-svg")!;
-    const nodesEl = document.getElementById("campaign-tree-nodes")!;
+    // Clean navigation bar (no cluttered P1-10..P91-100 buttons!): Prev/Next + Planet # jump + ★ Hyperion Star
     const tabsEl = document.getElementById("campaign-sector-tabs")!;
+    tabsEl.innerHTML = "";
+    const prevBtn = document.createElement("button");
+    prevBtn.className = "sector-tab";
+    prevBtn.textContent = "← Prev World";
+    prevBtn.addEventListener("click", () => {
+      const idx = (this.selectedSectorIdx + sectors.length - 1) % sectors.length;
+      this.selectedSectorIdx = idx;
+      this.selectedMissionId = sectors[idx].missions[0].id;
+      this.galaxy3d?.focusPlanet(idx);
+      this.renderCampaignTree();
+    });
+    const nextBtn = document.createElement("button");
+    nextBtn.className = "sector-tab";
+    nextBtn.textContent = "Next World →";
+    nextBtn.addEventListener("click", () => {
+      const idx = (this.selectedSectorIdx + 1) % sectors.length;
+      this.selectedSectorIdx = idx;
+      this.selectedMissionId = sectors[idx].missions[0].id;
+      this.galaxy3d?.focusPlanet(idx);
+      this.renderCampaignTree();
+    });
+    const starBtn = document.createElement("button");
+    starBtn.className = `sector-tab${this.selectedSectorIdx === sectors.length - 1 ? " active" : ""}`;
+    starBtn.style.borderColor = "#fde047";
+    starBtn.style.color = "#fde047";
+    starBtn.textContent = "★ HYPERION STAR (Beyond Hardest)";
+    starBtn.addEventListener("click", () => {
+      const idx = sectors.length - 1;
+      this.selectedSectorIdx = idx;
+      this.selectedMissionId = sectors[idx].missions[0].id;
+      this.galaxy3d?.focusPlanet(idx);
+      this.renderCampaignTree();
+    });
+    tabsEl.append(prevBtn, nextBtn, starBtn);
 
-    const CHAPTER_WIDTH = 620;
-    const TOTAL_WIDTH = CHAPTER_WIDTH * sectors.length + 80;
-    const TOTAL_HEIGHT = 430;
-    inner.style.width = `${TOTAL_WIDTH}px`;
-    inner.style.height = `${TOTAL_HEIGHT}px`;
+    const jumpWrap = document.createElement("div");
+    jumpWrap.style.display = "inline-flex";
+    jumpWrap.style.alignItems = "center";
+    jumpWrap.style.gap = "6px";
+    jumpWrap.style.marginLeft = "auto";
+    jumpWrap.innerHTML = `<span class="mono-sm">World (1–101):</span><input type="number" id="campaign-sector-jump" min="1" max="101" value="${this.selectedSectorIdx + 1}" style="width:62px;padding:3px 6px" />`;
+    tabsEl.appendChild(jumpWrap);
+    const jumpInput = jumpWrap.querySelector<HTMLInputElement>("#campaign-sector-jump")!;
+    jumpInput.addEventListener("change", () => {
+      const idx = Math.max(0, Math.min(sectors.length - 1, (Number(jumpInput.value) || 1) - 1));
+      this.selectedSectorIdx = idx;
+      this.selectedMissionId = sectors[idx].missions[0].id;
+      this.galaxy3d?.focusPlanet(idx);
+      this.renderCampaignTree();
+    });
 
-    // Quick-jump bar: Decade jumps (S1, S11..S91) + direct Sector 1..100 input
-    if (forceFull) {
-      tabsEl.innerHTML = "";
-      for (let d = 0; d < 100; d += 10) {
-        const btn = document.createElement("button");
-        const active = this.selectedSectorIdx >= d && this.selectedSectorIdx < d + 10;
-        btn.className = `sector-tab${active ? " active" : ""}`;
-        btn.textContent = `S${d + 1}–${d + 10}`;
-        btn.addEventListener("click", () => {
-          this.selectedSectorIdx = d;
-          this.selectedMissionId = sectors[d].missions[0].id;
-          viewport.scrollTo({ left: d * CHAPTER_WIDTH, behavior: "smooth" });
-          this.campaignRenderedWindow = "";
-          this.renderCampaignTree(true);
-        });
-        tabsEl.appendChild(btn);
-      }
-      const jumpWrap = document.createElement("div");
-      jumpWrap.style.display = "inline-flex";
-      jumpWrap.style.alignItems = "center";
-      jumpWrap.style.gap = "6px";
-      jumpWrap.style.marginLeft = "auto";
-      jumpWrap.innerHTML = `<span class="mono-sm">Sector:</span><input type="number" id="campaign-sector-jump" min="1" max="100" value="${this.selectedSectorIdx + 1}" style="width:62px;padding:3px 6px" />`;
-      tabsEl.appendChild(jumpWrap);
-      const jumpInput = jumpWrap.querySelector<HTMLInputElement>("#campaign-sector-jump")!;
-      jumpInput.addEventListener("change", () => {
-        const idx = Math.max(0, Math.min(99, (Number(jumpInput.value) || 1) - 1));
-        this.selectedSectorIdx = idx;
-        this.selectedMissionId = sectors[idx].missions[0].id;
-        viewport.scrollTo({ left: idx * CHAPTER_WIDTH, behavior: "smooth" });
-        this.campaignRenderedWindow = "";
-        this.renderCampaignTree(true);
-      });
+    // Update 3D Galaxy Space view
+    this.galaxy3d?.setData(this.selectedPack, sectors, this.campaignProgress, this.selectedSectorIdx);
+
+    // Resolve selected planet & mission
+    const selectedPlanet = sectors[this.selectedSectorIdx] ?? sectors[0];
+    let selectedMission =
+      selectedPlanet.missions.find((m) => m.id === this.selectedMissionId) ??
+      selectedPlanet.missions[0];
+    this.selectedMissionId = selectedMission.id;
+
+    // Render Focused Planet Header + 10 Invasion Region Nodes
+    const planetConquered = isPlanetConquered(this.selectedPack, selectedPlanet.number, this.campaignProgress);
+    const regionsCleared = countConqueredRegionsOnPlanet(this.selectedPack, selectedPlanet.number, this.campaignProgress);
+    const globeEl = document.getElementById("cd-planet-graphic");
+    if (globeEl) {
+      globeEl.innerHTML = renderPlanetSvg(selectedPlanet.biome, selectedPlanet.accentColor, planetConquered, 56);
+    }
+    const pNameEl = document.getElementById("cd-planet-name");
+    if (pNameEl) {
+      pNameEl.textContent = selectedPlanet.isStar
+        ? `★ ${selectedPlanet.planetName}${planetConquered ? " (CONQUERED)" : ""}`
+        : `Planet ${selectedPlanet.number}: ${selectedPlanet.planetName}${planetConquered ? " ★" : ""}`;
+    }
+    const pSubEl = document.getElementById("cd-planet-sub");
+    if (pSubEl) {
+      const clusterTag = selectedPlanet.clusterName ? `${selectedPlanet.clusterName} · ` : "";
+      pSubEl.textContent = `${clusterTag}${selectedPlanet.subtitle} · ${regionsCleared}/9 Regions`;
     }
 
-    // Virtualized sector window around viewport.scrollLeft (only render ~4 visible sectors at 60 FPS!)
-    const viewW = viewport.clientWidth || 1100;
-    const startSec = Math.max(0, Math.floor(viewport.scrollLeft / CHAPTER_WIDTH) - 1);
-    const endSec = Math.min(sectors.length - 1, Math.ceil((viewport.scrollLeft + viewW) / CHAPTER_WIDTH) + 1);
-    const winKey = `${this.selectedPack}:${startSec}-${endSec}:${this.selectedMissionId}:${packCleared}`;
-
-    if (forceFull || winKey !== this.campaignRenderedWindow) {
-      this.campaignRenderedWindow = winKey;
-      const winX0 = startSec * CHAPTER_WIDTH;
-      const winW = (endSec - startSec + 1) * CHAPTER_WIDTH + 80;
-      svg.style.left = `${winX0}px`;
-      svg.style.width = `${winW}px`;
-      svg.style.height = `${TOTAL_HEIGHT}px`;
-      svg.setAttribute("viewBox", `${winX0} 0 ${winW} ${TOTAL_HEIGHT}`);
-
-      const posMap = new Map<string, { x: number; y: number; m: CampaignMission }>();
-      const visibleMissions: CampaignMission[] = [];
-      // Include up to 2 prior sectors' exit/boss nodes for non-linear cross-sector & leapfrog edges
-      for (let prevIdx = Math.max(0, startSec - 2); prevIdx < startSec; prevIdx++) {
-        const prevSec = sectors[prevIdx];
-        const prevBaseX = 72 + prevIdx * CHAPTER_WIDTH;
-        for (const m of prevSec.missions) {
-          posMap.set(m.id, {
-            x: prevBaseX + m.gx * 142,
-            y: 66 + m.gy * 78,
-            m,
-          });
-        }
-      }
-      for (let chIdx = startSec; chIdx <= endSec; chIdx++) {
-        const sec = sectors[chIdx];
-        const baseX = 72 + chIdx * CHAPTER_WIDTH;
-        for (const m of sec.missions) {
-          const x = baseX + m.gx * 142;
-          const y = 66 + m.gy * 78;
-          posMap.set(m.id, { x, y, m });
-          visibleMissions.push(m);
-        }
-      }
-
-      svg.innerHTML = "";
-      nodesEl.innerHTML = "";
-
-      for (let chIdx = startSec; chIdx <= endSec; chIdx++) {
-        const sec = sectors[chIdx];
-        const baseX = 30 + chIdx * CHAPTER_WIDTH;
-        const lbl = document.createElement("div");
-        lbl.className = "tree-chapter-label";
-        lbl.style.left = `${baseX + 10}px`;
-        lbl.textContent = `${sec.title} — ${sec.subtitle}`;
-        nodesEl.appendChild(lbl);
-
-        if (chIdx > 0) {
-          const sep = document.createElementNS("http://www.w3.org/2000/svg", "line");
-          sep.setAttribute("x1", String(baseX - 18));
-          sep.setAttribute("y1", "10");
-          sep.setAttribute("x2", String(baseX - 18));
-          sep.setAttribute("y2", String(TOTAL_HEIGHT - 10));
-          sep.setAttribute("stroke", "rgba(255,255,255,0.08)");
-          sep.setAttribute("stroke-dasharray", "4 4");
-          svg.appendChild(sep);
-        }
-      }
-
-      for (const m of visibleMissions) {
-        const dst = posMap.get(m.id)!;
-        for (const reqId of m.requires) {
-          const src = posMap.get(reqId);
-          if (!src) continue;
-          const srcCleared = Boolean(this.campaignProgress[reqId]?.cleared);
-          const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-          line.setAttribute("x1", String(src.x));
-          line.setAttribute("y1", String(src.y));
-          line.setAttribute("x2", String(dst.x));
-          line.setAttribute("y2", String(dst.y));
-          line.setAttribute("stroke", srcCleared ? "rgba(255,255,255,0.8)" : "rgba(255,255,255,0.16)");
-          line.setAttribute("stroke-width", srcCleared ? "2.5" : "1.5");
-          svg.appendChild(line);
-        }
-      }
-
-      for (const m of visibleMissions) {
-        const pos = posMap.get(m.id)!;
-        const unlocked = isMissionUnlocked(m, this.campaignProgress);
-        const prog = this.campaignProgress[m.id];
-        const st = prog?.stars ?? 0;
-        const node = document.createElement("button");
-        node.className = [
-          "tree-node",
-          unlocked ? "" : "locked",
-          prog?.cleared ? "cleared" : "",
-          m.scenario?.boss ? "boss-node" : "",
-          m.id === this.selectedMissionId ? "selected" : "",
-        ]
-          .filter(Boolean)
-          .join(" ");
-        node.style.left = `${pos.x}px`;
-        node.style.top = `${pos.y}px`;
-        node.innerHTML = `
-          <div class="tree-node-code">#${m.index} · ${m.code}</div>
-          <div class="tree-node-title">${m.title}</div>
-          <div class="mission-stars" style="font-size:11px">${"★".repeat(st)}${"☆".repeat(3 - st)}</div>
-        `;
-        node.addEventListener("click", () => {
-          this.selectedMissionId = m.id;
-          this.selectedSectorIdx = m.sectorNum - 1;
-          this.campaignRenderedWindow = "";
-          this.renderCampaignTree(true);
-        });
-        nodesEl.appendChild(node);
-      }
+    const regionsList = document.getElementById("planet-regions-list")!;
+    regionsList.innerHTML = "";
+    for (const m of selectedPlanet.missions) {
+      const unlocked = isMissionUnlocked(m, this.campaignProgress);
+      const prog = this.campaignProgress[m.id];
+      const st = prog?.stars ?? 0;
+      const btn = document.createElement("button");
+      btn.className = [
+        "region-node-btn",
+        unlocked ? "" : "locked",
+        prog?.cleared ? "cleared" : "",
+        m.scenario?.boss ? "boss-node" : "",
+        m.id === selectedMission.id ? "selected" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      btn.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span class="tree-node-code">${m.code} · ${m.regionName}</span>
+          <span class="mission-stars" style="font-size:11px">${"★".repeat(st)}${"☆".repeat(3 - st)}</span>
+        </div>
+        <div class="tree-node-title">${m.title}</div>
+      `;
+      btn.addEventListener("click", () => {
+        this.selectedMissionId = m.id;
+        this.renderCampaignTree();
+      });
+      regionsList.appendChild(btn);
     }
 
-    // Enable drag-to-pan + scroll virtualization (attach once)
-    if (!viewport.dataset.panWired) {
-      viewport.dataset.panWired = "1";
-      let dragging = false;
-      let startX = 0;
-      let startScroll = 0;
-      viewport.addEventListener("mousedown", (e) => {
-        if ((e.target as HTMLElement).closest(".tree-node")) return;
-        dragging = true;
-        startX = e.clientX;
-        startScroll = viewport.scrollLeft;
-      });
-      window.addEventListener("mousemove", (e) => {
-        if (!dragging) return;
-        viewport.scrollLeft = startScroll - (e.clientX - startX);
-      });
-      window.addEventListener("mouseup", () => {
-        dragging = false;
-      });
-      viewport.addEventListener(
-        "wheel",
-        (e) => {
-          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-            viewport.scrollLeft += e.deltaY;
-            e.preventDefault();
-          }
-        },
-        { passive: false }
-      );
-      viewport.addEventListener("scroll", () => {
-        this.renderCampaignTree(false);
-      });
-    }
-
-    // Resolve selected mission from current pack
-    let selectedMission: CampaignMission | undefined;
-    for (const sec of sectors) {
-      const found = sec.missions.find((m) => m.id === this.selectedMissionId);
-      if (found) {
-        selectedMission = found;
-        break;
-      }
-    }
-    if (!selectedMission) {
-      selectedMission = sectors[0].missions[0];
-      this.selectedMissionId = selectedMission.id;
-    }
-
-    // Update detail bar for selected node
+    // Update detail bar for selected region
     const unlocked = isMissionUnlocked(selectedMission, this.campaignProgress);
-    document.getElementById("cd-title")!.textContent = `#${selectedMission.index} · ${selectedMission.code} ${selectedMission.title}`;
+    document.getElementById("cd-title")!.textContent = `${selectedMission.code} · ${selectedMission.title}`;
     const failBadge = document.getElementById("cd-fail")!;
-    failBadge.textContent = selectedMission.failureMode
-      ? `Fail: ${selectedMission.failureMode.label}`
-      : "Fail: Top-Out";
+    if (selectedMission.scenario?.boss && regionsCleared > 0) {
+      failBadge.textContent = `Core Weakened: -${Math.min(40, regionsCleared * 8)}% HP`;
+    } else {
+      failBadge.textContent = selectedMission.failureMode
+        ? `Fail: ${selectedMission.failureMode.label}`
+        : "Fail: Top-Out";
+    }
     document.getElementById("cd-brief")!.textContent = selectedMission.briefing;
     document.getElementById("cd-stars")!.textContent = `★★ ${selectedMission.twoStar.label}   ·   ★★★ ${selectedMission.threeStar.label}`;
 
     const startBtn = document.getElementById("btn-cd-start") as HTMLButtonElement;
     startBtn.disabled = !unlocked;
-    startBtn.textContent = unlocked ? "Start Mission" : "Locked (Clear previous node)";
+    startBtn.textContent = unlocked ? "Deploy" : "Locked (Conquer previous node)";
     startBtn.onclick = () => {
       if (!unlocked) return;
-      const rs = buildMissionRuleset(selectedMission!);
-      this.clearAllModeFlags();
-      this.returnTab = "campaign";
-      this.setChessTurnState(0, true);
-      this.resetMatch(
-        selectedMission!.seed,
-        JSON.stringify(rs, null, 2),
-        selectedMission!.scenario ?? null,
-        selectedMission!,
-        null,
-        null
-      );
-      this.switchTab("play");
-      this.showCallout(`${selectedMission!.code} ${selectedMission!.title}`.toUpperCase());
+      this.launchCampaignMission(selectedMission!);
     };
+  }
+
+  private launchCampaignMission(mission: CampaignMission): void {
+    const rs = buildMissionRuleset(mission);
+    const sc = buildMissionScenarioWithConquest(mission, this.campaignProgress);
+    this.clearAllModeFlags();
+    this.returnTab = "campaign";
+    this.selectedPack = mission.pack;
+    this.selectedSectorIdx = Math.max(0, mission.sectorNum - 1);
+    this.selectedMissionId = mission.id;
+    this.setChessTurnState(0, true);
+    this.resetMatch(mission.seed, JSON.stringify(rs, null, 2), sc, mission, null, null);
+    this.switchTab("play");
+    musicPlayer.playTrackById(mission.trackId);
+    this.showCallout(`${mission.planetName} · ${mission.regionName}`.toUpperCase());
+  }
+
+  private findNextCampaignMission(current: CampaignMission): CampaignMission | null {
+    const sectors = CAMPAIGN_PACKS[current.pack];
+    const secIdx = current.sectorNum - 1;
+    const sec = sectors[secIdx];
+    if (!sec) return null;
+    const mIdx = sec.missions.findIndex((m) => m.id === current.id);
+    // Prefer next uncleared & unlocked region on the same planet
+    for (let i = mIdx + 1; i < sec.missions.length; i++) {
+      const cand = sec.missions[i];
+      if (isMissionUnlocked(cand, this.campaignProgress)) return cand;
+    }
+    // Otherwise advance to the first unlocked region of the next planet (up to Hyperion Star!)
+    const nextSec = sectors[secIdx + 1];
+    if (nextSec && nextSec.missions[0] && isMissionUnlocked(nextSec.missions[0], this.campaignProgress)) {
+      return nextSec.missions[0];
+    }
+    return null;
+  }
+
+  private continueCampaignWithAnimation(next: CampaignMission): void {
+    if (this.autoContinueTimer !== null) {
+      window.clearTimeout(this.autoContinueTimer);
+      this.autoContinueTimer = null;
+    }
+    document.getElementById("postgame-modal")!.classList.remove("open");
+    const overlay = document.getElementById("campaign-warp-overlay");
+    const label = document.getElementById("campaign-warp-label");
+    if (overlay && label) {
+      label.textContent = `WARPING TO ${next.planetName} · ${next.regionName.toUpperCase()}`;
+      overlay.classList.remove("active");
+      void overlay.offsetWidth; // restart CSS keyframe animation cleanly
+      overlay.classList.add("active");
+      window.setTimeout(() => {
+        this.launchCampaignMission(next);
+      }, 310);
+      window.setTimeout(() => {
+        overlay.classList.remove("active");
+      }, 640);
+    } else {
+      this.launchCampaignMission(next);
+    }
   }
 
   private undoLastPiece(): void {
@@ -1535,14 +1564,16 @@ class AltFTetraApp {
     }
     if (this.activeMission) {
       const rs = buildMissionRuleset(this.activeMission);
+      const sc = buildMissionScenarioWithConquest(this.activeMission, this.campaignProgress);
       this.resetMatch(
         this.activeMission.seed,
         JSON.stringify(rs, null, 2),
-        this.activeMission.scenario ?? null,
+        sc,
         this.activeMission,
         null,
         null
       );
+      musicPlayer.playTrackById(this.activeMission.trackId);
     } else if (this.activePuzzle) {
       const cfg = buildPuzzlePlayConfig(this.activePuzzle);
       this.resetMatch(
@@ -1696,6 +1727,8 @@ class AltFTetraApp {
     (document.getElementById("rs-b2b-bonus") as HTMLInputElement).value = String(rs.combat.attack_table.b2b_bonus);
     (document.getElementById("rs-pc-bonus") as HTMLInputElement).value = String(rs.combat.attack_table.perfect_clear_bonus);
     (document.getElementById("rs-messiness") as HTMLInputElement).value = String(rs.combat.garbage_messiness);
+    const perAtkEl = document.getElementById("rs-messiness-per-attack") as HTMLInputElement | null;
+    if (perAtkEl) perAtkEl.checked = Boolean(rs.combat.messiness_per_attack);
     (document.getElementById("rs-gdelay") as HTMLInputElement).value = String(rs.combat.garbage_delay_ticks);
     (document.getElementById("rs-gcap") as HTMLInputElement).value = String(rs.combat.garbage_cap_per_frame);
     (document.getElementById("rs-passthrough") as HTMLSelectElement).value = rs.combat.passthrough;
@@ -1817,6 +1850,7 @@ class AltFTetraApp {
         rs.combat.attack_table.b2b_bonus = Number((document.getElementById("rs-b2b-bonus") as HTMLInputElement).value);
         rs.combat.attack_table.perfect_clear_bonus = Number((document.getElementById("rs-pc-bonus") as HTMLInputElement).value);
         rs.combat.garbage_messiness = Number((document.getElementById("rs-messiness") as HTMLInputElement).value);
+        rs.combat.messiness_per_attack = (document.getElementById("rs-messiness-per-attack") as HTMLInputElement | null)?.checked ?? false;
         rs.combat.garbage_delay_ticks = Number((document.getElementById("rs-gdelay") as HTMLInputElement).value);
         rs.combat.garbage_cap_per_frame = Number((document.getElementById("rs-gcap") as HTMLInputElement).value);
         rs.combat.passthrough = (document.getElementById("rs-passthrough") as HTMLSelectElement)
@@ -1903,6 +1937,7 @@ class AltFTetraApp {
       "rs-b2b-bonus",
       "rs-pc-bonus",
       "rs-messiness",
+      "rs-messiness-per-attack",
       "rs-gdelay",
       "rs-gcap",
       "rs-passthrough",
@@ -2142,30 +2177,81 @@ class AltFTetraApp {
   }
 
   private setupPostGameModal(): void {
+    const cancelAuto = () => {
+      if (this.autoContinueTimer !== null) {
+        window.clearTimeout(this.autoContinueTimer);
+        this.autoContinueTimer = null;
+      }
+    };
+    const autoCb = document.getElementById("pg-auto-continue") as HTMLInputElement | null;
+    if (autoCb) {
+      autoCb.checked = this.autoContinueCampaign;
+      autoCb.addEventListener("change", () => {
+        this.autoContinueCampaign = autoCb.checked;
+        localStorage.setItem("alt-f-tetra.campaign.autocontinue", autoCb.checked ? "1" : "0");
+        if (!autoCb.checked) cancelAuto();
+      });
+    }
+    document.getElementById("btn-pg-continue")?.addEventListener("click", () => {
+      if (!this.activeMission) return;
+      const next = this.findNextCampaignMission(this.activeMission);
+      if (next) this.continueCampaignWithAnimation(next);
+    });
     document.getElementById("btn-pg-save-replay")!.addEventListener("click", () => {
+      cancelAuto();
       this.downloadCurrentReplay();
     });
     document.getElementById("btn-pg-again")!.addEventListener("click", () => {
+      cancelAuto();
       document.getElementById("postgame-modal")!.classList.remove("open");
       this.triggerRestartWithCooldown();
     });
     document.getElementById("btn-pg-back")!.addEventListener("click", () => {
+      cancelAuto();
       document.getElementById("postgame-modal")!.classList.remove("open");
       this.switchTab(this.inMultiplayerMatch ? "multiplayer" : this.returnTab || "modes");
     });
     document.getElementById("btn-pg-menu")!.addEventListener("click", () => {
+      cancelAuto();
       document.getElementById("postgame-modal")!.classList.remove("open");
       this.switchTab("menu");
     });
   }
 
   private openPostGameModal(title: string, subtitle: string, snap: RenderSnapshot): void {
+    if (this.autoContinueTimer !== null) {
+      window.clearTimeout(this.autoContinueTimer);
+      this.autoContinueTimer = null;
+    }
     const modal = document.getElementById("postgame-modal")!;
     document.getElementById("pg-title")!.textContent = title;
     document.getElementById("pg-subtitle")!.textContent = subtitle;
-    (document.getElementById("btn-pg-again") as HTMLButtonElement).style.display = this.inMultiplayerMatch
-      ? "none"
-      : "inline-flex";
+    const againBtn = document.getElementById("btn-pg-again") as HTMLButtonElement;
+    againBtn.style.display = this.inMultiplayerMatch ? "none" : "inline-flex";
+
+    const contBtn = document.getElementById("btn-pg-continue") as HTMLButtonElement | null;
+    const autoWrap = document.getElementById("pg-auto-continue-wrap") as HTMLElement | null;
+    const nextMission =
+      this.activeMission && snap.status === "won"
+        ? this.findNextCampaignMission(this.activeMission)
+        : null;
+    if (contBtn && autoWrap) {
+      if (nextMission) {
+        contBtn.style.display = "inline-flex";
+        contBtn.textContent = `Continue → ${nextMission.code}`;
+        autoWrap.style.display = "inline-flex";
+        againBtn.classList.remove("primary");
+        if (this.autoContinueCampaign) {
+          this.autoContinueTimer = window.setTimeout(() => {
+            this.continueCampaignWithAnimation(nextMission);
+          }, 1250);
+        }
+      } else {
+        contBtn.style.display = "none";
+        autoWrap.style.display = "none";
+        againBtn.classList.add("primary");
+      }
+    }
 
     const secs = Math.max(0.1, snap.tick / Math.max(1, this.ruleset.tick_rate_hz));
     const pps = snap.stats.pieces_locked / secs;
@@ -2419,8 +2505,26 @@ class AltFTetraApp {
         const atk = ev.attack_sent ?? 0;
         this.showCallout(`ARRANGEMENT #${ev.complexity ?? 1} · +${atk} ATK!`);
         if (atk > 0 && !this.playbackMode) this.onLocalAttackSent?.(atk);
+      } else if (ev.type === "piece_locked") {
+        this.finesseGuide = null;
       } else if (ev.type === "finesse_fault_repeat") {
-        this.showCallout("BAD FINESSE! RETRY PIECE");
+        const pIdx = ev.piece_idx ?? 0;
+        const tx = ev.target_x ?? 3;
+        const ty = ev.target_y ?? 0;
+        const trot = ev.target_rot ?? 0;
+        const used = ev.moves_used ?? 0;
+        const opt = ev.max_moves ?? 0;
+        const seq = this.computeOptimalFinesseSequence(pIdx, tx, trot);
+        this.finesseGuide = {
+          pieceIdx: pIdx,
+          x: tx,
+          y: ty,
+          rot: trot,
+          movesUsed: used,
+          optimalMoves: opt,
+          sequence: seq,
+        };
+        this.showCallout(`FINESSE: ${seq.join(" → ")}`);
       } else if (ev.type === "lines_cleared") {
         const parts: string[] = [];
         if (ev.perfect_clear) parts.push("PERFECT CLEAR!");
@@ -2617,8 +2721,28 @@ class AltFTetraApp {
           ftText: this.ftScoreText,
           clockText,
           waitingForOpponent: this.chessTurnLimit > 0 && !this.isMyChessTurn,
+          finesseGuide: this.finesseGuide ?? undefined,
         });
         this.updateBossStrip(snap);
+
+        // Enforce Limited Queue in Reverse-Constructed Puzzles
+        if (
+          this.activePuzzle &&
+          this.activePuzzle.limitedQueue &&
+          this.activePuzzle.fixedQueue.length > 0 &&
+          !this.matchOutcomeHandled &&
+          snap.status === "playing" &&
+          snap.stats.pieces_locked >= this.activePuzzle.fixedQueue.length
+        ) {
+          this.matchOutcomeHandled = true;
+          this.showCallout("OUT OF QUEUE PIECES!");
+          if (this.isPuzzleStreak) {
+            this.isPuzzleStreak = false;
+            this.openPostGameModal("STREAK ENDED", `Out of limited queue pieces · Final Streak: ${this.puzzleStreakCount}`, snap);
+          } else {
+            this.openPostGameModal("OUT OF PIECES", `Used all ${this.activePuzzle.fixedQueue.length} limited queue pieces without completing the objective.`, snap);
+          }
+        }
 
         // Check Puzzle Timer Limit
         if (

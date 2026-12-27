@@ -1,6 +1,6 @@
 # Alt-F-Tetra
 
-Block stacker
+Block stacker with many stuff
 
 ## Quick Start
 

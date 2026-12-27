@@ -145,6 +145,7 @@
     "b2b_chaining": true,
     "combo_table": [0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 4],
     "garbage_messiness": 30,
+    "messiness_per_attack": true,
     "garbage_delay_ticks": 30,
     "garbage_cap_per_frame": 8,
     "passthrough": "limited",

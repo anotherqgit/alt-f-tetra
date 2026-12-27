@@ -29,21 +29,54 @@ function drawBevelCell(
 ): void {
   ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.fillStyle = fill;
-  ctx.fillRect(px + 1, py + 1, size - 2, size - 2);
-  ctx.fillStyle = "rgba(255,255,255,0.22)";
-  ctx.fillRect(px + 1, py + 1, size - 2, Math.max(2, Math.floor(size * 0.16)));
-  ctx.fillStyle = "rgba(0,0,0,0.28)";
-  ctx.fillRect(
-    px + 1,
-    py + size - Math.max(2, Math.floor(size * 0.18)) - 1,
-    size - 2,
-    Math.max(2, Math.floor(size * 0.18))
-  );
+
+  // 1. Strong outer galactic dark frame for crisp piece separation
+  ctx.fillStyle = "#05060a";
+  ctx.fillRect(px, py, size, size);
+
+  const inset = size >= 18 ? 1.5 : 1;
+  const inner = Math.max(2, size - inset * 2);
+
+  // 2. Deep cosmic gradient fill (luminous upper-left core fading into rich nebula depth)
+  const grad = ctx.createLinearGradient(px + inset, py + inset, px + size - inset, py + size - inset);
+  grad.addColorStop(0, "#ffffff");
+  grad.addColorStop(0.16, fill);
+  grad.addColorStop(0.78, fill);
+  grad.addColorStop(1, "#090b12");
+  ctx.fillStyle = grad;
+  ctx.fillRect(px + inset, py + inset, inner, inner);
+
+  // 3. Inner cosmic crystalline core + subtle starlight shimmer
+  if (size >= 14) {
+    const corePad = Math.max(3, Math.floor(size * 0.22));
+    const coreSize = Math.max(2, size - corePad * 2);
+    const coreGrad = ctx.createRadialGradient(
+      px + size * 0.36,
+      py + size * 0.34,
+      0.5,
+      px + size * 0.5,
+      py + size * 0.5,
+      coreSize * 0.85
+    );
+    coreGrad.addColorStop(0, "rgba(255, 255, 255, 0.42)");
+    coreGrad.addColorStop(0.55, "rgba(255, 255, 255, 0.08)");
+    coreGrad.addColorStop(1, "rgba(0, 0, 0, 0.28)");
+    ctx.fillStyle = coreGrad;
+    ctx.fillRect(px + corePad, py + corePad, coreSize, coreSize);
+
+    // Subtle pinpoint starlight glint
+    ctx.fillStyle = "rgba(255, 255, 255, 0.78)";
+    ctx.fillRect(px + corePad + 1, py + corePad + 1, Math.max(1.5, size * 0.09), Math.max(1.5, size * 0.09));
+  }
+
+  // 4. Strong luminous inner rim outline (stronger border, cosmic glass edge)
+  ctx.strokeStyle = alpha < 0.5 ? fill : "rgba(255, 255, 255, 0.58)";
+  ctx.lineWidth = size >= 20 ? 1.5 : 1;
+  ctx.strokeRect(px + inset + 0.5, py + inset + 0.5, inner - 1, inner - 1);
 
   // Subtle geometric overlay in colorblind palette for shape/color clarity
   if (patternIdx >= 0 && alpha > 0.5 && size >= 14) {
-    ctx.strokeStyle = "rgba(0,0,0,0.45)";
+    ctx.strokeStyle = "rgba(0,0,0,0.5)";
     ctx.lineWidth = 1.5;
     const midX = px + size / 2;
     const midY = py + size / 2;
@@ -119,11 +152,22 @@ function drawMiniPiece(
   }
 }
 
+export interface FinesseGuide {
+  pieceIdx: number;
+  x: number;
+  y: number;
+  rot: number;
+  movesUsed: number;
+  optimalMoves: number;
+  sequence: string[];
+}
+
 export interface BoardOverlayInfo {
   failRule?: string;
   ftText?: string;
   clockText?: string;
   waitingForOpponent?: boolean;
+  finesseGuide?: FinesseGuide;
 }
 
 const DEFAULT_HUD_STATS = ["time", "lines", "score", "pps", "b2b", "combo"];
@@ -506,6 +550,22 @@ export function renderGame(
       statY += 20;
     }
 
+    if ((snap.vanguard_shield_left ?? 0) > 0) {
+      ctx.fillStyle = "#38bdf8";
+      ctx.font = "700 11px 'JetBrains Mono', monospace";
+      ctx.textAlign = "right";
+      ctx.fillText(`SHIELD ${snap.vanguard_shield_left}`, rightEdge, statY);
+      statY += 20;
+    }
+
+    if (snap.celestial_ward_ready) {
+      ctx.fillStyle = "#fde047";
+      ctx.font = "700 10px 'JetBrains Mono', monospace";
+      ctx.textAlign = "right";
+      ctx.fillText("★ WARD READY", rightEdge, statY);
+      statY += 18;
+    }
+
     for (const key of statKeys) {
       const formatted = formatHudStat(key, snap, ruleset);
       if (!formatted) continue;
@@ -547,6 +607,96 @@ export function renderGame(
       if (piece) {
         drawMiniPiece(ctx, piece, pIdx, palette, nextX, boardY + 20 + i * slotH, nextW, slotH - 4);
       }
+    }
+  }
+
+  // Campaign Hazard Visual Overlays (Laser/Meteor column, Solar Flare, Eclipse, Flashlight, Fog, Aurora)
+  const cmods = snap.campaign_mods ?? [];
+  if (cmods.length > 0 && snap.status === "playing") {
+    if (snap.hazard_col !== undefined && snap.hazard_col >= 0 && snap.hazard_col < snap.width) {
+      const hx = boardX + snap.hazard_col * cellSize;
+      ctx.fillStyle = "rgba(249, 115, 22, 0.16)";
+      ctx.fillRect(hx, boardY, cellSize, boardH);
+      ctx.strokeStyle = "rgba(253, 224, 71, 0.65)";
+      ctx.strokeRect(hx + 0.5, boardY + 0.5, cellSize - 1, boardH - 1);
+    }
+    if ((snap.solar_flare_ticks ?? 0) > 0) {
+      const isEclipse = cmods.includes(139) && !cmods.includes(12);
+      ctx.fillStyle = isEclipse ? "rgba(4, 5, 10, 0.62)" : "rgba(253, 224, 71, 0.28)";
+      ctx.fillRect(boardX, boardY, boardW, boardH);
+    }
+    if (cmods.includes(64)) {
+      // Fog of War (bottom 4 rows veiled)
+      const fogH = Math.min(4, snap.height) * cellSize;
+      ctx.fillStyle = "rgba(6, 7, 11, 0.78)";
+      ctx.fillRect(boardX, boardY + boardH - fogH, boardW, fogH);
+    }
+    if (cmods.includes(62) && snap.active) {
+      // Flashlight Vision spotlight around active piece
+      const ax = boardX + (snap.active.x + 1.5) * cellSize;
+      const ay = boardY + (snap.height - 1 - snap.active.y) * cellSize;
+      const fg = ctx.createRadialGradient(ax, ay, cellSize * 2.2, ax, ay, cellSize * 6.5);
+      fg.addColorStop(0, "rgba(4, 5, 8, 0)");
+      fg.addColorStop(1, "rgba(4, 5, 8, 0.72)");
+      ctx.fillStyle = fg;
+      ctx.fillRect(boardX, boardY, boardW, boardH);
+    }
+    if (cmods.includes(138)) {
+      // Aurora Borealis top shimmer
+      const ag = ctx.createLinearGradient(boardX, boardY, boardX + boardW, boardY + cellSize * 4);
+      ag.addColorStop(0, "rgba(56, 189, 248, 0.12)");
+      ag.addColorStop(0.5, "rgba(232, 121, 249, 0.12)");
+      ag.addColorStop(1, "rgba(74, 222, 128, 0.1)");
+      ctx.fillStyle = ag;
+      ctx.fillRect(boardX, boardY, boardW, cellSize * 4);
+    }
+  }
+
+  // Strict Finesse Trainer: Target Ghost Piece + Optimal Input Sequence on Mistake!
+  if (overlayInfo?.finesseGuide && snap.status === "playing") {
+    const fg = overlayInfo.finesseGuide;
+    const fPiece = ruleset.pieces[fg.pieceIdx];
+    if (fPiece) {
+      const offsets = fPiece.orientations[fg.rot % 4] ?? fPiece.orientations[0];
+      ctx.save();
+      for (const c of offsets) {
+        const gx = fg.x + c.x;
+        const gy = fg.y + c.y;
+        if (gy >= 0 && gy < snap.height && gx >= 0 && gx < snap.width) {
+          const px = boardX + gx * cellSize;
+          const py = boardY + (snap.height - 1 - gy) * cellSize;
+          ctx.fillStyle = "rgba(56, 189, 248, 0.28)";
+          ctx.fillRect(px + 1, py + 1, cellSize - 2, cellSize - 2);
+          ctx.strokeStyle = "#fde047";
+          ctx.lineWidth = 2;
+          ctx.setLineDash([4, 2]);
+          ctx.strokeRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
+        }
+      }
+      ctx.setLineDash([]);
+      // Optimal Finesse Inputs Banner at top of board
+      const bannerH = 42;
+      ctx.fillStyle = "rgba(9, 12, 18, 0.9)";
+      ctx.fillRect(boardX + 4, boardY + 4, boardW - 8, bannerH);
+      ctx.strokeStyle = "#fde047";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(boardX + 4, boardY + 4, boardW - 8, bannerH);
+      ctx.fillStyle = "#fde047";
+      ctx.font = "700 10px 'JetBrains Mono', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(
+        `FINESSE FAULT (${fg.movesUsed} moves, optimal ${fg.optimalMoves})`,
+        boardX + boardW / 2,
+        boardY + 18
+      );
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "700 12px 'JetBrains Mono', monospace";
+      ctx.fillText(
+        fg.sequence.join(" → "),
+        boardX + boardW / 2,
+        boardY + 36
+      );
+      ctx.restore();
     }
   }
 

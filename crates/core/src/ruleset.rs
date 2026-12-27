@@ -301,6 +301,9 @@ pub struct MechanicsConfig {
     /// Versus 10: Sudden Death Uncaps Garbage — removes per-frame garbage cap during Sudden Death.
     #[serde(default)]
     pub sd_uncaps_garbage: bool,
+    /// Campaign & Planetary Mechanics by ID (1..=150). Empty by default so standard ruleset hashes are unaffected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub campaign_mods: Vec<u16>,
 }
 
 fn default_hundred_u16() -> u16 {
@@ -313,6 +316,10 @@ fn default_one_u8() -> u8 {
 
 fn default_one_usize() -> usize {
     1
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 impl Default for MechanicsConfig {
@@ -397,6 +404,7 @@ impl Default for MechanicsConfig {
             stall_pressure_ticks: 0,
             spin_heals_pending: false,
             sd_uncaps_garbage: false,
+            campaign_mods: Vec::new(),
         }
     }
 }
@@ -561,6 +569,10 @@ pub struct CombatConfig {
     pub combo_table: Vec<u32>,
     /// Integer percentage 0..=100 controlling how frequently garbage hole column changes between lines.
     pub garbage_messiness: u8,
+    /// When true, all lines in a single attack clear share one clean hole column, and the hole
+    /// column changes per separate attack clear instead of rolling a random % per line.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub messiness_per_attack: bool,
     pub garbage_delay_ticks: u32,
     pub garbage_cap_per_frame: u32,
     pub passthrough: PassthroughMode,

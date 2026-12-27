@@ -1181,6 +1181,134 @@ code {
   background: rgba(255, 255, 255, 0.14);
 }
 
+/* CONQUERING PLANETS STAR-MAP & GRAPHICS */
+.star-map-bg {
+  background-color: #050508;
+  background-image:
+    radial-gradient(1.5px 1.5px at 25px 35px, rgba(255, 255, 255, 0.55), transparent),
+    radial-gradient(1px 1px at 90px 140px, rgba(255, 255, 255, 0.4), transparent),
+    radial-gradient(1.5px 1.5px at 180px 80px, rgba(147, 197, 253, 0.45), transparent),
+    radial-gradient(1px 1px at 260px 210px, rgba(255, 255, 255, 0.35), transparent),
+    radial-gradient(2px 2px at 340px 55px, rgba(255, 255, 255, 0.5), transparent);
+  background-size: 380px 260px;
+}
+
+.planet-header-badge {
+  position: absolute;
+  top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.planet-preview-box {
+  width: 66px;
+  height: 66px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.planet-svg.conquered {
+  filter: drop-shadow(0 0 8px rgba(255, 255, 255, 0.45));
+}
+
+.planet-svg.hostile {
+  filter: drop-shadow(0 0 6px rgba(248, 113, 113, 0.25));
+}
+
+/* 3D GALAXY SPACE VIEW + PLANET REGIONS PANEL */
+.galaxy-layout {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 12px;
+  height: calc(100vh - 275px);
+  min-height: 330px;
+}
+
+.galaxy-3d-wrap {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+  height: 100%;
+}
+
+#galaxy-3d-canvas {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  display: block;
+  border-radius: 10px;
+  cursor: grab;
+}
+
+#galaxy-3d-canvas:active {
+  cursor: grabbing;
+}
+
+.galaxy-3d-hint {
+  position: absolute;
+  bottom: 8px;
+  left: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.6);
+  pointer-events: none;
+}
+
+.planet-regions-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow-y: auto;
+  padding: 12px;
+}
+
+.region-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+  margin-top: 6px;
+}
+
+.region-node-btn {
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.12s ease, transform 0.12s ease;
+}
+
+.region-node-btn:hover:not(.locked) {
+  border-color: var(--white);
+  transform: translateY(-1px);
+}
+
+.region-node-btn.selected {
+  border-color: var(--white);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+}
+
+.region-node-btn.cleared {
+  background: #232329;
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
+.region-node-btn.boss-node {
+  grid-column: 1 / -1;
+  border-width: 2px;
+}
+
+.region-node-btn.locked {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
 .hud-stat-checks {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -1322,4 +1450,75 @@ code {
 
 .board-stage.paint-active canvas {
   cursor: crosshair;
+}
+
+/* CAMPAIGN RANK LEGEND & HYPERSPACE CONTINUE ANIMATION */
+.rank-legend-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.rank-legend-bar code {
+  color: var(--white);
+  background: rgba(255, 255, 255, 0.08);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+}
+
+.warp-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  background: radial-gradient(circle at center, rgba(56, 189, 248, 0.25) 0%, rgba(4, 5, 10, 0.94) 68%);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+.warp-overlay.active {
+  display: flex;
+  animation: warpFlash 0.62s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.warp-ring {
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 36px rgba(56, 189, 248, 0.85), inset 0 0 24px rgba(253, 224, 71, 0.6);
+  animation: warpExpand 0.62s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.warp-label {
+  font-family: var(--font-display);
+  font-size: 16px;
+  letter-spacing: 0.18em;
+  color: #ffffff;
+  text-shadow: 0 0 18px rgba(56, 189, 248, 0.8);
+}
+
+@keyframes warpExpand {
+  0% { transform: scale(0.3); opacity: 0.2; }
+  50% { transform: scale(1.35); opacity: 1; }
+  100% { transform: scale(2.8); opacity: 0; }
+}
+
+@keyframes warpFlash {
+  0% { opacity: 0; }
+  20% { opacity: 1; }
+  80% { opacity: 1; }
+  100% { opacity: 0; }
 }

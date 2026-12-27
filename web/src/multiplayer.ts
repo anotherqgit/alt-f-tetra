@@ -84,6 +84,7 @@ export class MultiplayerController {
   private pendingNonceHex: string | null = null;
   private revealSent = false;
   private roundActive = false;
+  private amSpectatingRound = false;
   private nextRoundTimer: number | null = null;
   private victoryReturnTimer: number | null = null;
   private botManager = new BotSwarmManager();
@@ -258,7 +259,7 @@ export class MultiplayerController {
 
     this.host.onLocalInputFrame = (tick, bits, stateHash, garbageQueued, boardHeight) => {
       this.latestLocalHeight = boardHeight;
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      if (this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       const includeHash = tick % 60 === 0 ? stateHash : undefined;
       this.sendGamePacket({
         type: "input",
@@ -271,13 +272,13 @@ export class MultiplayerController {
     };
 
     this.host.onLocalAttackSent = (lines) => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      if (this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       const scaled = Math.min(24, Math.floor((lines * this.myConfig.handicap_attack_pct) / 100));
       if (scaled > 0) this.sendGamePacket({ type: "attack", lines: scaled });
     };
 
     this.host.onLocalTurnCompleted = () => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      if (this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       this.turnSeq++;
       this.sendWs({
         type: "turn_ended",
@@ -289,7 +290,7 @@ export class MultiplayerController {
     };
 
     this.host.onLocalToppedOut = () => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN || this.roundLostSent) return;
+      if (this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN || this.roundLostSent) return;
       this.roundLostSent = true;
       this.sendWs({
         type: "round_lost",
@@ -320,6 +321,8 @@ export class MultiplayerController {
     document.getElementById("val-mp-atk")!.textContent = `${this.myConfig.handicap_attack_pct}%`;
     const tgtEl = document.getElementById("mp-cfg-target") as HTMLSelectElement | null;
     if (tgtEl) tgtEl.value = this.myConfig.target_mode ?? "random";
+    const specEl = document.getElementById("mp-cfg-spectator") as HTMLInputElement | null;
+    if (specEl) specEl.checked = Boolean(this.myConfig.spectator);
   }
 
   private async refreshPublicRooms(): Promise<void> {
@@ -412,6 +415,7 @@ export class MultiplayerController {
       "mp-vs-turn",
       "mp-vs-time",
       "mp-vs-mess",
+      "mp-vs-per-attack",
       "mp-vs-public",
       "btn-mp-apply-rules",
       "mp-bot-style",
@@ -448,6 +452,7 @@ export class MultiplayerController {
       rs = structuredClone(BUILTIN_RULESETS[presetKey] ?? BUILTIN_RULESETS["standard-modern"]);
     }
     rs.combat.garbage_messiness = Number((document.getElementById("mp-vs-mess") as HTMLInputElement).value);
+    rs.combat.messiness_per_attack = (document.getElementById("mp-vs-per-attack") as HTMLInputElement | null)?.checked ?? false;
     const turnPieces = Number((document.getElementById("mp-vs-turn") as HTMLInputElement).value);
     const ft = Number((document.getElementById("mp-vs-ft") as HTMLInputElement).value);
     const timeSecs = Number((document.getElementById("mp-vs-time") as HTMLInputElement).value);
@@ -627,7 +632,7 @@ export class MultiplayerController {
           ${cfg.spectator ? `<span class="badge">SPEC</span>` : `<span class="badge">ATK ${cfg.handicap_attack_pct}%</span><span class="badge ${cfg.ready ? "badge-ok" : ""}">${cfg.ready ? "READY" : "WAITING"}</span>`}
         </div>
       `;
-      if (!isMe && this.players.size >= 3) {
+      if (!isMe && !cfg.spectator && this.players.size >= 3) {
         const tgtBtn = document.createElement("button");
         tgtBtn.className = `btn btn-sm${isManualTarget ? " primary" : ""}`;
         tgtBtn.textContent = isManualTarget ? "Targeted" : "Target";
@@ -736,6 +741,8 @@ export class MultiplayerController {
       this.setStatus("Left room.");
       this.setTransportBadge("offline", false);
       this.setInRoomUI(false);
+      this.amSpectatingRound = false;
+      document.getElementById("board-stage")!.style.display = "flex";
       document.getElementById("opp-ingame-wrap")!.style.display = "none";
       this.host.setMultiplayerMatchState(false, 0);
       this.host.setChessTurnState(0, true);
@@ -746,6 +753,8 @@ export class MultiplayerController {
     this.botManager.removeAll();
     this.resetCommitState();
     this.roundActive = false;
+    this.amSpectatingRound = false;
+    document.getElementById("board-stage")!.style.display = "flex";
     this.dc?.close();
     this.dc = null;
     this.pc?.close();
@@ -916,6 +925,8 @@ export class MultiplayerController {
       case "match_aborted": {
         this.resetCommitState();
         this.roundActive = false;
+        this.amSpectatingRound = false;
+        document.getElementById("board-stage")!.style.display = "flex";
         this.scores = {};
         this.opponentGames.clear();
         const gridEl = document.getElementById("opp-boards-grid");
@@ -949,7 +960,7 @@ export class MultiplayerController {
       }
 
       case "peer_joined": {
-        this.resetCommitState();
+        if (!this.roundActive) this.resetCommitState();
         const pk = String(msg.pubkey);
         const cfg = (msg.config as PlayerConfig) ?? loadMyPlayerConfig();
         this.players.set(pk, cfg);
@@ -1019,6 +1030,7 @@ export class MultiplayerController {
         const seedHex = String(msg.seed_hex);
         const activePeers = (msg.peers as string[]) ?? [];
         const amSpectating = Boolean(this.myConfig.spectator) || !activePeers.includes(this.identity.pubkeyHex);
+        this.amSpectatingRound = amSpectating;
         this.roundLostSent = amSpectating;
         this.turnSeq = 0;
 
@@ -1047,8 +1059,8 @@ export class MultiplayerController {
           : activePeers.filter((pk) => pk !== this.identity.pubkeyHex);
         const gridEl = document.getElementById("opp-boards-grid")!;
         gridEl.innerHTML = "";
-        const is1v1 = !amSpectating && oppPeers.length === 1;
-        gridEl.className = is1v1 ? "opp-boards-grid duel-1v1" : "opp-boards-grid multi-grid";
+        const isSideBySide = (!amSpectating && oppPeers.length === 1) || (amSpectating && oppPeers.length <= 2);
+        gridEl.className = isSideBySide ? "opp-boards-grid duel-1v1" : "opp-boards-grid multi-grid";
 
         for (const pk of oppPeers) {
           const card = document.createElement("div");
@@ -1057,8 +1069,8 @@ export class MultiplayerController {
           nameEl.className = "mono-sm";
           nameEl.textContent = this.players.get(pk)?.callsign ?? pk.slice(0, 8);
           const cv = document.createElement("canvas");
-          cv.width = is1v1 ? 560 : 180;
-          cv.height = is1v1 ? 680 : 270;
+          cv.width = isSideBySide ? 560 : 180;
+          cv.height = isSideBySide ? 680 : 270;
           const ctx = cv.getContext("2d")!;
           card.append(nameEl, cv);
           gridEl.appendChild(card);
@@ -1067,7 +1079,7 @@ export class MultiplayerController {
             canvas: cv,
             ctx,
             card,
-            compact: !is1v1,
+            compact: !isSideBySide,
           });
         }
 
@@ -1091,6 +1103,7 @@ export class MultiplayerController {
       case "round_ended": {
         this.resetCommitState();
         this.roundActive = false;
+        this.amSpectatingRound = false;
         this.scores = (msg.scores as Record<string, number>) ?? {};
         this.firstTo = Number(msg.first_to ?? this.firstTo);
         this.updateFtDisplay();

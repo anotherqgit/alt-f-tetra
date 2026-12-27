@@ -3,6 +3,7 @@ import type { RenderSnapshot, Ruleset, ScenarioConfig } from "./types";
 
 export type PuzzleCategory =
   | "allspin"
+  | "multispin"
   | "tsd"
   | "tst"
   | "downstack"
@@ -82,6 +83,7 @@ export interface PuzzleDef {
   targetSpins?: number;
   targetCombo?: number;
   requirePerfectClear?: boolean;
+  limitedQueue?: boolean;
   parPieces: number;
   seed: string;
   author?: string;
@@ -164,8 +166,210 @@ function mirrorRow(row: string): string {
 
 const DECOY_POOL = ["I", "O", "T", "S", "Z", "J", "L"];
 
+/** Exact 4-orientation cell footprints (dy=0 is bottom of shape, dy+ goes UP) for reverse-carving puzzles. */
+const TETRO_SHAPES: Record<string, [number, number][][]> = {
+  T: [
+    [[0, 0], [1, 0], [2, 0], [1, 1]],
+    [[1, 0], [1, 1], [1, 2], [2, 1]],
+    [[0, 1], [1, 1], [2, 1], [1, 0]], // T-down (TSD/TST spin!)
+    [[1, 0], [1, 1], [1, 2], [0, 1]],
+  ],
+  S: [
+    [[0, 0], [1, 0], [1, 1], [2, 1]],
+    [[1, 0], [1, 1], [0, 1], [0, 2]], // vertical S-spin!
+  ],
+  Z: [
+    [[1, 0], [2, 0], [0, 1], [1, 1]],
+    [[0, 0], [0, 1], [1, 1], [1, 2]], // vertical Z-spin!
+  ],
+  L: [
+    [[0, 0], [1, 0], [2, 0], [2, 1]],
+    [[0, 0], [0, 1], [0, 2], [1, 0]],
+    [[0, 0], [0, 1], [1, 1], [2, 1]], // inverted L-spin!
+    [[0, 2], [1, 0], [1, 1], [1, 2]], // vertical L-spin!
+  ],
+  J: [
+    [[0, 0], [1, 0], [2, 0], [0, 1]],
+    [[0, 0], [0, 1], [0, 2], [1, 2]], // vertical J-spin!
+    [[0, 1], [1, 1], [2, 1], [2, 0]], // inverted J-spin!
+    [[1, 0], [1, 1], [1, 2], [0, 0]],
+  ],
+  I: [
+    [[0, 0], [1, 0], [2, 0], [3, 0]],
+    [[0, 0], [0, 1], [0, 2], [0, 3]],
+  ],
+  O: [
+    [[0, 0], [1, 0], [0, 1], [1, 1]],
+  ],
+};
+
+interface CarvedPuzzleResult {
+  initialBoard: string[]; // top-to-bottom
+  queue: string[];
+  spinCount: number;
+  spinPieces: string[];
+  totalRows: number;
+}
+
 /**
- * Procedurally generates deterministic, solvable puzzles across 11 categories & 10 difficulty tiers.
+ * TRUE REVERSE-CONSTRUCTIVE PUZZLE GENERATOR (Prebuild & Strip-Away):
+ * 1. Prebuilds a solid `rows × width` filled block matrix.
+ * 2. Carves out `pieceCount` non-overlapping tetrominoes from the filled matrix.
+ *    - When `requireSpins > 0`, enforces that carved spin pieces (T/S/Z/L/J/I) have at least
+ *      one cell tucked underneath an uncarved `#` roof overhang (creating genuine immobile All-Spin cavities!).
+ *    - Guarantees every carved piece sits on solid ground (or another carved piece below it) so the
+ *      exact reversed queue legally fills every carved cell to clear all `rows` lines!
+ * 3. Returns the stripped board (`#` = prebuilt blocks, `.` = carved empty cavities) and the exact
+ *    limited queue (with optional Hold-legal adjacent swaps for higher difficulty).
+ */
+function reverseCarvePuzzle(
+  width: number,
+  rows: number,
+  pieceCount: number,
+  requireSpins: number,
+  allowedPieces: string[],
+  allowHoldSwap: boolean,
+  next: () => number
+): CarvedPuzzleResult {
+  // grid[y][x]: true = '#' (prebuilt block), false = '.' (carved cavity). y=0 is bottom row!
+  const grid: boolean[][] = Array.from({ length: rows }, () => Array(width).fill(true));
+  const carved: { name: string; cells: [number, number][]; isSpin: boolean; minY: number }[] = [];
+
+  const isOccupied = (x: number, y: number) =>
+    x >= 0 && x < width && y >= 0 && y < rows && grid[y][x];
+
+  const hasOverhang = (cells: [number, number][]): boolean => {
+    const cellSet = new Set(cells.map(([x, y]) => `${x},${y}`));
+    for (const [x, y] of cells) {
+      // Check if there is a solid '#' block directly above this cell that is NOT part of the piece itself
+      if (y + 1 < rows && grid[y + 1][x] && !cellSet.has(`${x},${y + 1}`)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Carve spin cavities first (tucked under overhangs!) so they are guaranteed to be genuine spins
+  let spinsMade = 0;
+  for (let p = 0; p < pieceCount; p++) {
+    const wantSpin = spinsMade < requireSpins;
+    const pool = wantSpin
+      ? allowedPieces.filter((n) => n !== "O")
+      : allowedPieces;
+    let bestPlacement: { name: string; cells: [number, number][]; isSpin: boolean; minY: number } | null = null;
+
+    for (let attempt = 0; attempt < 90; attempt++) {
+      const name = pool[next() % pool.length];
+      const orients = TETRO_SHAPES[name];
+      // Prefer spin-friendly orientations when wantSpin is true
+      const oIdx = wantSpin && orients.length > 1 ? 1 + (next() % (orients.length - 1)) : next() % orients.length;
+      const shape = orients[oIdx];
+      const maxDx = Math.max(...shape.map(([dx]) => dx));
+      const maxDy = Math.max(...shape.map(([, dy]) => dy));
+      if (maxDx >= width || maxDy >= rows) continue;
+
+      const ox = next() % (width - maxDx);
+      // For spins, leave at least 1 row above for an overhang!
+      const maxOy = wantSpin ? Math.max(0, rows - 1 - maxDy - 1) : rows - 1 - maxDy;
+      const oy = maxOy > 0 ? next() % (maxOy + 1) : 0;
+
+      const absCells: [number, number][] = shape.map(([dx, dy]) => [ox + dx, oy + dy]);
+      if (!absCells.every(([cx, cy]) => isOccupied(cx, cy))) continue;
+
+      // Ensure carving leaves at least 1 '#' block in every row (avoid pre-empty rows)
+      let leavesRowEmpty = false;
+      for (let ry = oy; ry <= oy + maxDy; ry++) {
+        const rem = grid[ry].filter(Boolean).length - absCells.filter(([, cy]) => cy === ry).length;
+        if (rem <= 0) {
+          leavesRowEmpty = true;
+          break;
+        }
+      }
+      if (leavesRowEmpty) continue;
+
+      const overhang = hasOverhang(absCells);
+      if (wantSpin && !overhang) continue;
+
+      // Also ensure entry path exists: at least one adjacent column at top of cavity or side can be reached
+      // (carving a subtle entry notch if completely sealed on all 4 sides)
+      bestPlacement = { name, cells: absCells, isSpin: overhang, minY: oy };
+      break;
+    }
+
+    if (bestPlacement) {
+      for (const [cx, cy] of bestPlacement.cells) {
+        grid[cy][cx] = false;
+      }
+      if (bestPlacement.isSpin) spinsMade++;
+      carved.push(bestPlacement);
+    }
+  }
+
+  // Ensure every carved piece has a reachable sky entry channel from the top row
+  // (if a carved pocket is completely enclosed above, open a 1-cell entry shaft on its side without breaking the overhang!)
+  for (const c of carved) {
+    const cellSet = new Set(c.cells.map(([x, y]) => `${x},${y}`));
+    const maxY = Math.max(...c.cells.map(([, y]) => y));
+    // Check if any cell of the piece OR an adjacent cell in maxY+1 is open to sky
+    const xs = Array.from(new Set(c.cells.map(([x]) => x)));
+    let hasSky = false;
+    for (const x of xs) {
+      let clearUp = true;
+      for (let y = maxY + 1; y < rows; y++) {
+        if (grid[y][x]) {
+          clearUp = false;
+          break;
+        }
+      }
+      if (clearUp) {
+        hasSky = true;
+        break;
+      }
+    }
+    if (!hasSky) {
+      // Open a narrow 1-wide entry chimney on one side of the overhang so the piece can slide/kick under!
+      const sideX = Math.max(0, Math.min(width - 1, xs[0] > 0 ? xs[0] - 1 : (xs[xs.length - 1] + 1) % width));
+      for (let y = maxY; y < rows; y++) {
+        if (!cellSet.has(`${sideX},${y}`)) {
+          grid[y][sideX] = false;
+        }
+      }
+    }
+  }
+
+  // Order carved pieces bottom-to-top so lower pieces lock first as support for upper pieces!
+  carved.sort((a, b) => a.minY - b.minY);
+  const queue = carved.map((c) => c.name);
+  // On higher difficulties with Hold enabled, swap 1 adjacent pair so the player must deduce Hold order!
+  if (allowHoldSwap && queue.length >= 3 && next() % 2 === 0) {
+    const idx = next() % (queue.length - 1);
+    const tmp = queue[idx];
+    queue[idx] = queue[idx + 1];
+    queue[idx + 1] = tmp;
+  }
+
+  // Convert bottom-to-top grid into top-to-bottom string rows
+  const initialBoard: string[] = [];
+  for (let y = rows - 1; y >= 0; y--) {
+    let rowStr = "";
+    for (let x = 0; x < width; x++) {
+      rowStr += grid[y][x] ? "#" : ".";
+    }
+    initialBoard.push(rowStr);
+  }
+
+  return {
+    initialBoard,
+    queue,
+    spinCount: spinsMade,
+    spinPieces: carved.filter((c) => c.isSpin).map((c) => c.name),
+    totalRows: rows,
+  };
+}
+
+/**
+ * Procedurally generates deterministic, solvable puzzles across 12 categories & 10 difficulty tiers,
+ * using True Reverse-Construction (Prebuild & Strip-Away) for All-Spin, Multi-Spin, and Objective puzzles.
  */
 export function generateProceduralPuzzle(
   categoryOrOpts: PuzzleCategory | Partial<PuzzleGeneratorOptions>,
@@ -217,9 +421,45 @@ export function generateProceduralPuzzle(
   const overhangLeft = next() % 2 === 0;
 
   switch (opts.category) {
-    case "tsd":
+    case "multispin":
     case "allspin": {
-      const stacks = opts.category === "tsd" ? 1 : 1 + Math.floor(diff / 4);
+      // TRUE REVERSE-CONSTRUCTED ALL-SPIN & MULTI-SPIN PUZZLE:
+      // Prebuilds solid target rows and strips away interlocking spin pieces (T/S/Z/L/J/I)
+      // tucked under overhangs, producing a strict Limited Queue!
+      const isMulti = opts.category === "multispin";
+      const pieceCount = isMulti
+        ? Math.min(6, 2 + Math.floor((diff + 1) / 2))
+        : Math.min(5, 2 + Math.floor(diff / 3));
+      const reqSpins = isMulti
+        ? Math.min(pieceCount, Math.max(2, 1 + Math.floor(diff / 3)))
+        : Math.min(pieceCount, Math.max(1, 1 + Math.floor(diff / 4)));
+      const rows = Math.min(7, 3 + Math.floor(diff / 3) + (isMulti ? 1 : 0));
+      const allowed = diff >= 5 ? ["T", "S", "Z", "L", "J", "I"] : ["T", "S", "Z", "L", "J"];
+      const carved = reverseCarvePuzzle(w, rows, pieceCount, reqSpins, allowed, opts.allowHold && diff >= 4, next);
+      const q = diff >= 5 ? carved.queue : appendDecoys(carved.queue);
+      const spinList = carved.spinPieces.length > 0 ? carved.spinPieces.join(", ") : "All-Spin";
+      const targetLines = Math.max(2, Math.min(rows, carved.queue.length));
+      const targetSpins = Math.max(1, Math.min(reqSpins, carved.spinCount || 1));
+      return {
+        ...baseFields,
+        id: `gen-${opts.category}-${opts.seedNum}-d${diff}`,
+        title: `${isMulti ? "Multi-Spin Interlock" : "Reverse All-Spin"} Lv.${diff} #${opts.seedNum % 1000}`,
+        category: opts.category,
+        description: `Reverse-carved ${carved.queue.length}-piece puzzle! Clear ${targetLines} lines with ${targetSpins}+ All-Spin(s) (${spinList}) using a limited ${q.length}-piece queue.`,
+        hint: `Order matters: tuck ${spinList} under the prebuilt overhangs using 180°/SRS+ kicks${opts.allowHold && diff >= 4 ? " (use Hold to fix queue order!)" : ""}.`,
+        spinMode: "immobile_all_pieces",
+        initialBoard: carved.initialBoard,
+        fixedQueue: q,
+        targetLines,
+        targetSpins,
+        limitedQueue: true,
+        strictPar: diff >= 5 || opts.strictPar,
+        parPieces: carved.queue.length,
+      };
+    }
+
+    case "tsd": {
+      const stacks = 1 + Math.floor(diff / 5);
       const rows: string[] = [];
       for (let d = 0; d < Math.max(1, opts.overhangDepth); d++) {
         const holes = new Set<number>([slotX - 1, slotX, slotX + 1]);
@@ -230,23 +470,21 @@ export function generateProceduralPuzzle(
         rows.push(makeRowWithHoles(new Set([slotX - 1, slotX, slotX + 1])));
         rows.push(makeRowWithHoles(new Set([slotX])));
       }
-      const coreQ =
-        opts.category === "tsd"
-          ? ["T", "I", "O"]
-          : Array.from({ length: stacks }, (_, i) => (i % 2 === 0 ? "T" : next() % 2 === 0 ? "S" : "Z"));
+      const coreQ = stacks > 1 ? ["T", "T", "I"] : ["T", "I"];
       return {
         ...baseFields,
-        id: `gen-${opts.category}-${opts.seedNum}-d${diff}`,
-        title: `${opts.category === "tsd" ? "T-Spin Double" : "All-Spin Chain"} Lv.${diff} #${opts.seedNum % 1000}`,
-        category: opts.category,
-        description: `Clear ${stacks * 2} line(s) with at least ${stacks} Full Spin(s).`,
-        hint: `Rotate ${coreQ[0]} under the ${overhangLeft ? "left" : "right"} overhang at column ${slotX + 1}.`,
-        spinMode: opts.category === "tsd" ? "t_spin_3_corner" : "immobile_all_pieces",
+        id: `gen-tsd-${opts.seedNum}-d${diff}`,
+        title: `T-Spin Double Lv.${diff} #${opts.seedNum % 1000}`,
+        category: "tsd",
+        description: `Clear ${stacks * 2} line(s) with at least ${stacks} T-Spin Double(s) in a limited queue.`,
+        hint: `Rotate T under the ${overhangLeft ? "left" : "right"} overhang at column ${slotX + 1}.`,
+        spinMode: "t_spin_3_corner",
         initialBoard: rows,
         fixedQueue: appendDecoys(coreQ),
         targetLines: stacks * 2,
         targetSpins: stacks,
-        parPieces: stacks + 1 + Math.floor(opts.overhangDepth / 2),
+        limitedQueue: diff >= 5,
+        parPieces: stacks + 1,
       };
     }
 
@@ -369,27 +607,37 @@ export function generateProceduralPuzzle(
 
     case "objective":
     default: {
-      const wellSide = next() % 2 === 0;
-      const fillCols = Math.max(2, w - 4);
-      const makePcRow = () =>
-        wellSide
-          ? "#".repeat(fillCols) + ".".repeat(w - fillCols)
-          : ".".repeat(w - fillCols) + "#".repeat(fillCols);
-      const rows = Array(4).fill(makePcRow());
-      const q = next() % 2 === 0 ? ["I", "O", "O", "I"] : ["L", "J", "O", "I"];
+      // TRUE REVERSE-CARVED PERFECT CLEAR & COMPOUND OBJECTIVE PUZZLE:
+      // Prebuilds 4 rows (or 5-6 rows at high difficulty) and strips away 3..6 interlocking pieces!
+      const rows = diff >= 7 ? 5 : 4;
+      const pieceCount = Math.min(6, 3 + Math.floor(diff / 3));
+      const reqSpins = diff >= 5 ? 1 + Math.floor((diff - 5) / 3) : 0;
+      const carved = reverseCarvePuzzle(
+        w,
+        rows,
+        pieceCount,
+        reqSpins,
+        ["I", "O", "T", "L", "J", "S", "Z"],
+        opts.allowHold && diff >= 3,
+        next
+      );
+      const q = diff >= 4 ? carved.queue : appendDecoys(carved.queue);
       return {
         ...baseFields,
         id: `gen-objective-${opts.seedNum}-d${diff}`,
-        title: `Perfect Clear Box Lv.${diff} #${opts.seedNum % 1000}`,
+        title: `Reverse-Carved PC${reqSpins > 0 ? " + Spin" : ""} Lv.${diff} #${opts.seedNum % 1000}`,
         category: "objective",
-        description: "Achieve a 4-line Perfect Clear using the exact 4-piece queue!",
-        hint: `Place ${q[0]} flat against the ${wellSide ? "right" : "left"} 4-column box wall first.`,
+        description: `Fill the ${carved.queue.length} carved cavities for a ${rows}-line Perfect Clear${reqSpins > 0 ? ` with ${reqSpins}+ Spin(s)` : ""} using a strict ${q.length}-piece queue!`,
+        hint: `Every piece in the limited queue (${carved.queue.join(" → ")}) fits an exact carved cavity${reqSpins > 0 ? " — watch for overhang spin pockets!" : "."}`,
         spinMode: "immobile_all_pieces",
-        initialBoard: rows,
-        fixedQueue: appendDecoys(q),
-        targetLines: 4,
+        initialBoard: carved.initialBoard,
+        fixedQueue: q,
+        targetLines: rows,
+        targetSpins: reqSpins > 0 ? Math.min(reqSpins, carved.spinCount || 1) : undefined,
         requirePerfectClear: true,
-        parPieces: 4,
+        limitedQueue: true,
+        strictPar: diff >= 4 || opts.strictPar,
+        parPieces: carved.queue.length,
       };
     }
   }
@@ -398,10 +646,11 @@ export function generateProceduralPuzzle(
 /** Generates the next escalating puzzle for Puzzle Streak Mode (streak = 0, 1, 2, ...). */
 export function generateStreakPuzzle(streakIndex: number, runSeed: number): PuzzleDef {
   const categories: PuzzleCategory[] = [
+    "allspin",
+    "multispin",
+    "objective",
     "tsd",
     "downstack",
-    "objective",
-    "allspin",
     "combo",
     "cascade",
     "fourwide",

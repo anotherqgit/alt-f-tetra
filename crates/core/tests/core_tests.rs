@@ -623,3 +623,79 @@ fn multihole_wrap_armored_and_cascade_mechanics() {
     assert!(cst.board.apply_cascade_gravity());
     assert_eq!(cst.board.get(0, 0), Some(Cell::Piece(0)));
 }
+
+#[test]
+fn orbita_wrap_x_sonic_never_freezes_and_campaign_mods_deterministic() {
+    // Regression test for ORBITA-I freeze: SONIC_LEFT / SONIC_RIGHT on wrap_x board must NEVER infinite-loop!
+    let mut wrap_rs = Ruleset::from_json(STANDARD_MODERN_JSON).unwrap();
+    wrap_rs.mechanics.wrap_x = true;
+    let mut st = GameState::new(wrap_rs, test_seed()).unwrap();
+    let start_x = st.active.as_ref().unwrap().x;
+    st.step(InputFrame::new(InputFrame::SONIC_LEFT));
+    assert_eq!(st.active.as_ref().unwrap().x, (start_x + 9) % 10);
+    st.step(InputFrame::new(InputFrame::SONIC_RIGHT));
+    assert_eq!(st.active.as_ref().unwrap().x, start_x);
+
+    // Campaign mechanics determinism check across 2 independent runs
+    let mut crs = Ruleset::from_json(STANDARD_MODERN_JSON).unwrap();
+    crs.mechanics.campaign_mods = vec![1, 11, 13, 21, 51, 73, 101, 118, 146, 150];
+    let mut a = GameState::new(crs.clone(), test_seed()).unwrap();
+    let mut b = GameState::new(crs, test_seed()).unwrap();
+    for t in 0..400u64 {
+        let bits = match t % 17 {
+            0 => InputFrame::MOVE_LEFT,
+            4 => InputFrame::ROTATE_CW,
+            9 => InputFrame::MOVE_RIGHT,
+            16 => InputFrame::HARD_DROP,
+            _ => 0,
+        };
+        a.step(InputFrame::new(bits));
+        b.step(InputFrame::new(bits));
+    }
+    assert_eq!(a.state_hash(), b.state_hash(), "campaign mods must be 100% deterministic");
+}
+
+#[test]
+fn per_attack_garbage_messiness_and_strict_finesse_fault() {
+    // 1. Per-attack messiness: 2 separate attacks (4L + 3L) -> first 4 share 1 hole col, next 3 share a DIFFERENT hole col!
+    let mut rs = Ruleset::from_json(STANDARD_MODERN_JSON).unwrap();
+    rs.combat.garbage_delay_ticks = 0;
+    rs.combat.garbage_cap_per_frame = 8;
+    rs.combat.messiness_per_attack = true;
+    let mut st = GameState::new(rs, test_seed()).unwrap();
+    st.queue_garbage(4);
+    st.queue_garbage(3);
+    let evs = st.step(InputFrame::new(InputFrame::HARD_DROP));
+    let holes = evs
+        .iter()
+        .find_map(|e| match e {
+            SimEvent::GarbageReceived { hole_columns, .. } => Some(hole_columns.clone()),
+            _ => None,
+        })
+        .expect("expected GarbageReceived");
+    assert_eq!(holes.len(), 7);
+    assert!(holes[0..4].iter().all(|&c| c == holes[0]), "first attack batch must be clean");
+    assert!(holes[4..7].iter().all(|&c| c == holes[4]), "second attack batch must be clean");
+    assert_ne!(holes[0], holes[4], "separate attacks must switch hole column");
+
+    // 2. Strict Finesse Fault Repeat: moving left-right-left then hard dropping at spawn (optimal 0 moves) emits FinesseFaultRepeat with target placement
+    let mut frs = Ruleset::from_json(STANDARD_MODERN_JSON).unwrap();
+    frs.mechanics.finesse_repeat_on_fault = true;
+    let mut fst = GameState::new(frs, test_seed()).unwrap();
+    let piece_idx = fst.active.as_ref().unwrap().piece_idx;
+    fst.step(InputFrame::new(InputFrame::MOVE_LEFT));
+    fst.step(InputFrame::new(InputFrame::MOVE_RIGHT));
+    let fevs = fst.step(InputFrame::new(InputFrame::HARD_DROP));
+    assert!(
+        fevs.iter().any(|e| matches!(
+            e,
+            SimEvent::FinesseFaultRepeat {
+                moves_used: 2,
+                max_moves: 0,
+                piece_idx: p,
+                ..
+            } if *p == piece_idx
+        )),
+        "expected FinesseFaultRepeat with exact optimal=0 and piece_idx, got {fevs:?}"
+    );
+}

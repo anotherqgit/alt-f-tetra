@@ -47,6 +47,8 @@ pub struct ActivePiece {
 pub struct PendingGarbage {
     pub lines: u32,
     pub delay_ticks: u32,
+    #[serde(default)]
+    pub hole_col: Option<usize>,
 }
 
 /// Structured simulation event emitted by `GameState::step()` for rendering, audio, and telemetry.
@@ -126,6 +128,10 @@ pub enum SimEvent {
     FinesseFaultRepeat {
         moves_used: u32,
         max_moves: u32,
+        piece_idx: usize,
+        target_x: i32,
+        target_y: i32,
+        target_rot: u8,
     },
 }
 
@@ -180,6 +186,7 @@ pub struct GameState {
     pub effective_ceiling: usize,
     pub hot_zone_y: Option<usize>,
     pub piece_actions_count: u32,
+    pub finesse_inputs: u32,
     pub piece_rotations_count: u32,
     pub combo_shield_left: u32,
     pub ticks_since_b2b: u32,
@@ -190,6 +197,16 @@ pub struct GameState {
     pub last_attack_tick: u64,
     pub arrangements_completed: u32,
     pub arrangement_cells: Vec<(usize, usize)>,
+    pub hazard_col: i32,
+    pub solar_flare_ticks: u32,
+    pub hazard_freeze_ticks: u32,
+    pub celestial_ward_used: bool,
+    pub vanguard_shield_left: u32,
+    pub hold_cooldown_pieces: u32,
+    pub boss_attack_counter: u32,
+    pub fast_locks_streak: u32,
+    pub last_lock_tick: u64,
+    pub locks_since_clear: u32,
     pub stats: GameStats,
     pub sentinel: Option<SentinelState>,
     piece_rng: DeterministicRng,
@@ -289,6 +306,7 @@ impl GameState {
             effective_ceiling: initial_ceiling,
             hot_zone_y: initial_hot_zone,
             piece_actions_count: 0,
+            finesse_inputs: 0,
             piece_rotations_count: 0,
             combo_shield_left: 0,
             ticks_since_b2b: 0,
@@ -299,6 +317,16 @@ impl GameState {
             last_attack_tick: 0,
             arrangements_completed: 0,
             arrangement_cells: Vec::new(),
+            hazard_col: -1,
+            solar_flare_ticks: 0,
+            hazard_freeze_ticks: 0,
+            celestial_ward_used: false,
+            vanguard_shield_left: 0,
+            hold_cooldown_pieces: 0,
+            boss_attack_counter: 0,
+            fast_locks_streak: 0,
+            last_lock_tick: 0,
+            locks_since_clear: 0,
             stats: GameStats::default(),
             sentinel,
             piece_rng,
@@ -306,6 +334,9 @@ impl GameState {
             randomizer,
         };
 
+        if !state.ruleset.mechanics.campaign_mods.is_empty() {
+            state.apply_campaign_mod_init();
+        }
         if state.ruleset.mechanics.arrangement_mode {
             state.generate_next_arrangement();
         }
@@ -417,6 +448,7 @@ impl GameState {
         self.pending_garbage.push_back(PendingGarbage {
             lines: effective_lines,
             delay_ticks: delay,
+            hole_col: None,
         });
         Some(SimEvent::GarbageQueued {
             lines: effective_lines,
@@ -481,6 +513,9 @@ impl GameState {
         if self.gravity_freeze_ticks > 0 {
             self.gravity_freeze_ticks -= 1;
         }
+        if !self.ruleset.mechanics.campaign_mods.is_empty() {
+            self.apply_campaign_mod_tick(&mut events);
+        }
 
         // Survival drip garbage & Sudden Death rising garbage
         let drip = self.ruleset.mechanics.garbage_rises_per_n_ticks;
@@ -488,6 +523,7 @@ impl GameState {
             self.pending_garbage.push_back(PendingGarbage {
                 lines: 1,
                 delay_ticks: 0,
+                hole_col: None,
             });
         }
         let sd = self.ruleset.mechanics.sudden_death_ticks;
@@ -495,6 +531,7 @@ impl GameState {
             self.pending_garbage.push_back(PendingGarbage {
                 lines: 1,
                 delay_ticks: 0,
+                hole_col: None,
             });
         }
 
@@ -527,6 +564,7 @@ impl GameState {
                         self.pending_garbage.push_back(PendingGarbage {
                             lines,
                             delay_ticks: delay,
+                            hole_col: None,
                         });
                         events.push(SimEvent::BossAttack { lines, phase_idx });
                         events.push(SimEvent::GarbageQueued {
@@ -555,6 +593,7 @@ impl GameState {
                 self.pending_garbage.push_back(PendingGarbage {
                     lines: 1,
                     delay_ticks: self.ruleset.combat.garbage_delay_ticks,
+                    hole_col: None,
                 });
             }
         }
@@ -578,24 +617,44 @@ impl GameState {
 
         if want_sonic_l && !want_sonic_r {
             let mut moved = 0i32;
-            while self.try_move(-1, 0) {
+            let max_steps = self.board.width as i32;
+            let start_x = self.active.as_ref().map(|a| a.x);
+            while moved.abs() < max_steps && self.try_move(-1, 0) {
                 moved -= 1;
+            }
+            // On wrap_x boards (e.g. ORBITA-I), an unobstructed row wraps back to start_x;
+            // step smoothly by 1 cell instead of looping infinitely or teleporting.
+            if self.ruleset.mechanics.wrap_x && moved.abs() >= max_steps {
+                if let (Some(sx), Some(active)) = (start_x, self.active.as_mut()) {
+                    active.x = sx;
+                }
+                moved = if self.try_move(-1, 0) { -1 } else { 0 };
             }
             if self.ruleset.mechanics.wall_bounce_on_sonic && moved < 0 && self.try_move(1, 0) {
                 moved += 1;
             }
             if moved != 0 {
+                self.finesse_inputs = self.finesse_inputs.saturating_add(1);
                 events.push(SimEvent::PieceMoved { dx: moved, dy: 0 });
             }
         } else if want_sonic_r && !want_sonic_l {
             let mut moved = 0i32;
-            while self.try_move(1, 0) {
+            let max_steps = self.board.width as i32;
+            let start_x = self.active.as_ref().map(|a| a.x);
+            while moved < max_steps && self.try_move(1, 0) {
                 moved += 1;
+            }
+            if self.ruleset.mechanics.wrap_x && moved >= max_steps {
+                if let (Some(sx), Some(active)) = (start_x, self.active.as_mut()) {
+                    active.x = sx;
+                }
+                moved = if self.try_move(1, 0) { 1 } else { 0 };
             }
             if self.ruleset.mechanics.wall_bounce_on_sonic && moved > 0 && self.try_move(-1, 0) {
                 moved -= 1;
             }
             if moved != 0 {
+                self.finesse_inputs = self.finesse_inputs.saturating_add(1);
                 events.push(SimEvent::PieceMoved { dx: moved, dy: 0 });
             }
         } else {
@@ -605,6 +664,7 @@ impl GameState {
                     if self.ruleset.mechanics.slippery_floor && self.try_move(-1, 0) {
                         dx -= 1;
                     }
+                    self.finesse_inputs = self.finesse_inputs.saturating_add(1);
                     events.push(SimEvent::PieceMoved { dx, dy: 0 });
                 }
             } else if want_r && !want_l {
@@ -613,6 +673,7 @@ impl GameState {
                     if self.ruleset.mechanics.slippery_floor && self.try_move(1, 0) {
                         dx += 1;
                     }
+                    self.finesse_inputs = self.finesse_inputs.saturating_add(1);
                     events.push(SimEvent::PieceMoved { dx, dy: 0 });
                 }
             }
@@ -624,13 +685,19 @@ impl GameState {
             && (rot_cap == 0 || self.piece_rotations_count < rot_cap);
         if can_rot {
             if input.has(InputFrame::ROTATE_CW) {
-                self.try_rotate(RotationDir::Cw, &mut events);
+                if self.try_rotate(RotationDir::Cw, &mut events) {
+                    self.finesse_inputs = self.finesse_inputs.saturating_add(1);
+                }
             }
             if input.has(InputFrame::ROTATE_CCW) {
-                self.try_rotate(RotationDir::Ccw, &mut events);
+                if self.try_rotate(RotationDir::Ccw, &mut events) {
+                    self.finesse_inputs = self.finesse_inputs.saturating_add(1);
+                }
             }
             if input.has(InputFrame::ROTATE_180) && self.ruleset.rotation.allow_180 {
-                self.try_rotate(RotationDir::Flip180, &mut events);
+                if self.try_rotate(RotationDir::Flip180, &mut events) {
+                    self.finesse_inputs = self.finesse_inputs.saturating_add(1);
+                }
             }
         }
 
@@ -721,8 +788,14 @@ impl GameState {
             if self.gravity_freeze_ticks > 0 {
                 base_g = Fixed16::ZERO;
             }
+            if !self.ruleset.mechanics.campaign_mods.is_empty() {
+                base_g = self.apply_campaign_mod_gravity(base_g);
+            }
             let effective_g = if input.has(InputFrame::SOFT_DROP) && !self.ruleset.mechanics.no_soft_drop {
-                let mult = self.ruleset.gravity.soft_drop_multiplier.max(1);
+                let mut mult = self.ruleset.gravity.soft_drop_multiplier.max(1);
+                if self.has_cmod(111) {
+                    mult = mult.saturating_mul(2);
+                }
                 let scaled = base_g.saturating_mul_int(mult);
                 if scaled > self.ruleset.gravity.soft_drop_min_g {
                     scaled
@@ -783,6 +856,9 @@ impl GameState {
             }
             if self.board.has_special_garbage(9) {
                 lock_limit = lock_limit.saturating_sub(10).max(4);
+            }
+            if !self.ruleset.mechanics.campaign_mods.is_empty() {
+                lock_limit = self.apply_campaign_mod_lock_limit(lock_limit);
             }
             let should_lock = if let Some(active) = self.active.as_mut() {
                 active.lock_ticks = active.lock_ticks.saturating_add(1);
@@ -890,6 +966,35 @@ impl GameState {
         }
 
         let Some((spawn_x, spawn_y)) = chosen else {
+            // Campaign Mod 146 (Celestial Ward) / 150 (Hyperion Radiance): prevent top-out once by clearing top 6 rows!
+            if self.has_cmod(146) && !self.celestial_ward_used {
+                self.celestial_ward_used = true;
+                let h = self.board.height as i32;
+                let clear_from = (h - 6).max(0);
+                for y in clear_from..self.board.total_height() as i32 {
+                    for x in 0..self.board.width as i32 {
+                        if !matches!(self.board.get(x, y), Some(Cell::Divider)) {
+                            self.board.set(x, y, Cell::Empty);
+                        }
+                    }
+                }
+                if self.board.can_place_ex(offsets, base_x, base_y, wrap, ceil) {
+                    self.active = Some(ActivePiece {
+                        piece_idx,
+                        x: base_x,
+                        y: base_y,
+                        rotation: rot,
+                        lowest_y: base_y,
+                        lock_ticks: 0,
+                        lock_resets: 0,
+                        last_action_was_rotation: false,
+                        last_kick_index: 0,
+                        last_spin: SpinKind::None,
+                    });
+                    events.push(SimEvent::PieceSpawned { piece_idx, x: base_x, y: base_y, rotation: rot });
+                    return;
+                }
+            }
             self.active = None;
             self.status = MatchStatus::ToppedOut;
             events.push(SimEvent::ToppedOut { tick: self.tick });
@@ -898,6 +1003,7 @@ impl GameState {
 
         self.gravity_acc = Fixed16::ZERO;
         self.piece_actions_count = 0;
+        self.finesse_inputs = 0;
         self.piece_rotations_count = 0;
         // 10 Special Piece behaviors (1=Drill, 2=Bomb, 3=Phase, 4=Anvil, 5=Magnet, 6=Bouncer, 7=Eraser, 8=Glue, 9=Echo, 10=Purify)
         let sp_pct = self.ruleset.mechanics.special_pieces_chance_pct as u32;
@@ -929,6 +1035,9 @@ impl GameState {
             y: spawn_y,
             rotation: rot,
         });
+        if !self.ruleset.mechanics.campaign_mods.is_empty() {
+            self.apply_campaign_mod_on_spawn(piece_idx);
+        }
     }
 
     fn try_hold(&mut self, events: &mut Vec<SimEvent>) {
@@ -938,15 +1047,29 @@ impl GameState {
         if self.hold_used_this_turn && !self.ruleset.hold.allow_infinite {
             return;
         }
+        // Campaign Mod 17 (EMP Storm) & 68 (Cooldown Hold), bypassed by 129 (Warp Stabilizer)
+        if !self.has_cmod(129) {
+            if self.has_cmod(17) && self.stats.pieces_locked % 6 == 5 {
+                return;
+            }
+            if self.has_cmod(68) && self.hold_cooldown_pieces > 0 {
+                return;
+            }
+        }
         let Some(current) = self.active.take() else {
             return;
         };
         self.hold_used_this_turn = true;
+        if self.has_cmod(68) && !self.has_cmod(129) {
+            self.hold_cooldown_pieces = 3;
+        }
         if self.ruleset.mechanics.hold_charges_attack {
             self.hold_charge_count = self.hold_charge_count.saturating_add(1);
         }
         let mut held_idx = current.piece_idx;
-        if self.ruleset.mechanics.morph_on_hold && !self.ruleset.pieces.is_empty() {
+        if self.has_cmod(32) && !self.ruleset.pieces.is_empty() {
+            held_idx = (held_idx + 2) % self.ruleset.pieces.len();
+        } else if self.ruleset.mechanics.morph_on_hold && !self.ruleset.pieces.is_empty() {
             held_idx = (held_idx + 1) % self.ruleset.pieces.len();
         }
         let slot = self.hold_slot_cursor % self.hold_slots.len().max(1);
@@ -963,6 +1086,9 @@ impl GameState {
             spawned_piece_idx: to_spawn,
         });
         self.spawn_piece(to_spawn, events);
+        if self.has_cmod(142) {
+            self.try_rotate(RotationDir::Cw, events);
+        }
     }
 
     fn try_move(&mut self, dx: i32, dy: i32) -> bool {
@@ -1257,19 +1383,22 @@ impl GameState {
             return;
         };
 
-        // Finesse Repeat Trainer: if finesse_repeat_on_fault is enabled and player exceeded max moves,
-        // DO NOT lock the piece — emit FinesseFaultRepeat and re-spawn the exact same piece!
-        let max_fin = self.ruleset.mechanics.finesse_penalty_max_moves;
-        if self.ruleset.mechanics.finesse_repeat_on_fault
-            && max_fin > 0
-            && self.piece_actions_count > max_fin
-        {
-            events.push(SimEvent::FinesseFaultRepeat {
-                moves_used: self.piece_actions_count,
-                max_moves: max_fin,
-            });
-            self.spawn_piece(active.piece_idx, events);
-            return;
+        // Strict Finesse Repeat Trainer: compute true 2-step optimal finesse moves for (piece_idx, x, rotation).
+        // If player exceeded optimal moves, DO NOT lock — emit FinesseFaultRepeat with target placement and respawn!
+        if self.ruleset.mechanics.finesse_repeat_on_fault {
+            let opt = self.optimal_finesse_moves(active.piece_idx, active.x, active.rotation);
+            if self.finesse_inputs > opt {
+                events.push(SimEvent::FinesseFaultRepeat {
+                    moves_used: self.finesse_inputs,
+                    max_moves: opt,
+                    piece_idx: active.piece_idx,
+                    target_x: active.x,
+                    target_y: active.y,
+                    target_rot: active.rotation,
+                });
+                self.spawn_piece(active.piece_idx, events);
+                return;
+            }
         }
 
         let offsets = &self.ruleset.pieces[active.piece_idx].orientations[active.rotation as usize];
@@ -1358,6 +1487,7 @@ impl GameState {
             self.pending_garbage.push_back(PendingGarbage {
                 lines: 1,
                 delay_ticks: 0,
+                hole_col: None,
             });
         }
 
@@ -1392,6 +1522,9 @@ impl GameState {
                 .stats
                 .score
                 .saturating_add(self.ruleset.mechanics.piece_lock_score_bonus as u64);
+        }
+        if !self.ruleset.mechanics.campaign_mods.is_empty() {
+            self.apply_campaign_mod_post_lock(&active);
         }
 
         events.push(SimEvent::PieceLocked {
@@ -1643,6 +1776,18 @@ impl GameState {
             if hit_hot_zone {
                 raw_attack = raw_attack.saturating_mul(2);
             }
+            if !self.ruleset.mechanics.campaign_mods.is_empty() {
+                raw_attack = self.apply_campaign_mod_clear(
+                    raw_attack,
+                    count,
+                    spin,
+                    perfect_clear,
+                    &cleared_rows,
+                    active.piece_idx,
+                    active.x,
+                    combo_u32,
+                );
+            }
 
             // Score calculation (integer only)
             let line_score = match count {
@@ -1702,20 +1847,58 @@ impl GameState {
 
             // Apply damage / reactive triggers to active Sentinel boss
             let mut b2b_punish_lines = 0u32;
+            let mut boss_reflect_lines = 0u32;
             let mut boss_defeated = false;
+            let cmod_41 = self.has_cmod(41);
+            let cmod_43 = self.has_cmod(43);
+            let cmod_44 = self.has_cmod(44);
+            let cmod_47 = self.has_cmod(47);
+            let cmod_48 = self.has_cmod(48);
+            let cmod_60 = self.has_cmod(60);
+            let cmod_99 = self.has_cmod(99);
+            let cmod_105 = self.has_cmod(105);
+            let cmod_145 = self.has_cmod(145) && self.board.highest_occupied_row() >= 10;
+            let boss_shield_absorb = if cmod_48 && !cmod_105 {
+                self.boss_attack_counter = self.boss_attack_counter.saturating_add(1);
+                self.boss_attack_counter % 3 == 0
+            } else {
+                false
+            };
             if let Some(boss) = self.sentinel.as_mut() {
                 if broke_b2b && boss.config.on_b2b_break_lines > 0 {
                     b2b_punish_lines = boss.config.on_b2b_break_lines;
                 }
-                let eligible = !boss.config.only_difficult_damages || is_difficult;
+                let eligible = (!boss.config.only_difficult_damages || is_difficult)
+                    && (!cmod_41 || cmod_105 || count >= 2 || spin != SpinKind::None);
                 if eligible {
-                    let base_dmg = if attack_sent > 0 { attack_sent } else { count };
-                    let mult = if spin != SpinKind::None {
+                    let mut base_dmg = if attack_sent > 0 { attack_sent } else { count };
+                    if cmod_44 && count >= 4 {
+                        base_dmg = base_dmg.saturating_add(3);
+                    }
+                    if cmod_60 && perfect_clear {
+                        base_dmg = base_dmg.saturating_add(6);
+                    }
+                    let mut mult = if spin != SpinKind::None {
                         boss.config.spin_damage_mult.max(1)
                     } else {
                         1
                     };
-                    let dmg = base_dmg.saturating_mul(mult);
+                    if cmod_47 && spin != SpinKind::None {
+                        mult = mult.saturating_mul(2);
+                    }
+                    if cmod_145 {
+                        mult = mult.saturating_mul(2);
+                    }
+                    let mut dmg = base_dmg.saturating_mul(mult);
+                    if cmod_99 {
+                        dmg = (dmg * 5) / 4;
+                    }
+                    if boss_shield_absorb && dmg < 3 {
+                        dmg = 0;
+                    }
+                    if cmod_43 && (boss.hp % 2 == 1) && count <= 2 && spin == SpinKind::None {
+                        boss_reflect_lines = 1;
+                    }
                     if dmg > 0 && boss.hp > 0 {
                         boss.hp = boss.hp.saturating_sub(dmg);
                         boss.update_phase();
@@ -1729,11 +1912,19 @@ impl GameState {
                     }
                 }
             }
+            if boss_reflect_lines > 0 {
+                self.pending_garbage.push_back(PendingGarbage {
+                    lines: boss_reflect_lines,
+                    delay_ticks: self.ruleset.combat.garbage_delay_ticks,
+                    hole_col: None,
+                });
+            }
             if b2b_punish_lines > 0 {
                 let delay = self.ruleset.combat.garbage_delay_ticks;
                 self.pending_garbage.push_back(PendingGarbage {
                     lines: b2b_punish_lines,
                     delay_ticks: delay,
+                    hole_col: None,
                 });
                 events.push(SimEvent::GarbageQueued {
                     lines: b2b_punish_lines,
@@ -1861,7 +2052,11 @@ impl GameState {
             self.ruleset.combat.garbage_cap_per_frame
         };
 
+        let per_attack = self.ruleset.combat.messiness_per_attack;
+        let width = self.board.width;
         let mut to_spawn = 0u32;
+        // Each item is (lines_from_this_batch, optional_fixed_hole_col_for_batch)
+        let mut batch_slices: Vec<(u32, Option<usize>)> = Vec::new();
         while to_spawn < cap {
             let Some(front) = self.pending_garbage.front_mut() else {
                 break;
@@ -1870,8 +2065,28 @@ impl GameState {
                 break;
             }
             let take = front.lines.min(cap - to_spawn);
+            let batch_hole = if per_attack {
+                if let Some(hc) = front.hole_col {
+                    Some(hc)
+                } else {
+                    let chosen = match self.last_garbage_hole {
+                        None => self.garbage_rng.gen_range(width as u32) as usize,
+                        Some(prev) if width > 1 => {
+                            (prev + 1 + self.garbage_rng.gen_range((width - 1) as u32) as usize)
+                                % width
+                        }
+                        Some(prev) => prev,
+                    };
+                    self.last_garbage_hole = Some(chosen);
+                    front.hole_col = Some(chosen);
+                    Some(chosen)
+                }
+            } else {
+                None
+            };
             front.lines -= take;
             to_spawn += take;
+            batch_slices.push((take, batch_hole));
             if front.lines == 0 {
                 self.pending_garbage.pop_front();
             }
@@ -1881,7 +2096,6 @@ impl GameState {
             return;
         }
 
-        let width = self.board.width;
         let messiness = self.ruleset.combat.garbage_messiness as u32;
         let holes_per_line = (self.ruleset.mechanics.garbage_holes_per_line as usize)
             .max(1)
@@ -1901,25 +2115,31 @@ impl GameState {
         let mut rows_spec: Vec<(Vec<usize>, Cell, Option<usize>)> =
             Vec::with_capacity(to_spawn as usize);
 
-        for _ in 0..to_spawn {
-            let primary_col = match self.last_garbage_hole {
-                None => self.garbage_rng.gen_range(width as u32) as usize,
-                Some(prev) => {
-                    if messiness == 0 {
-                        prev
-                    } else if messiness >= 100 || self.garbage_rng.gen_range(100) < messiness {
-                        if width > 1 {
-                            (prev + 1 + self.garbage_rng.gen_range((width - 1) as u32) as usize)
-                                % width
+        for (slice_lines, fixed_hole) in batch_slices {
+        for _ in 0..slice_lines {
+            let primary_col = if let Some(fh) = fixed_hole {
+                fh
+            } else {
+                let col = match self.last_garbage_hole {
+                    None => self.garbage_rng.gen_range(width as u32) as usize,
+                    Some(prev) => {
+                        if messiness == 0 {
+                            prev
+                        } else if messiness >= 100 || self.garbage_rng.gen_range(100) < messiness {
+                            if width > 1 {
+                                (prev + 1 + self.garbage_rng.gen_range((width - 1) as u32) as usize)
+                                    % width
+                            } else {
+                                0
+                            }
                         } else {
-                            0
+                            prev
                         }
-                    } else {
-                        prev
                     }
-                }
+                };
+                self.last_garbage_hole = Some(col);
+                col
             };
-            self.last_garbage_hole = Some(primary_col);
             hole_columns.push(primary_col);
 
             // Multihole garbage: pick additional distinct hole columns deterministically
@@ -1971,6 +2191,7 @@ impl GameState {
             };
 
             rows_spec.push((holes, fill_cell, bomb_col));
+        }
         }
 
         let overflow = self.board.push_typed_garbage_rows(&rows_spec);
@@ -2112,6 +2333,16 @@ impl GameState {
                 boss.hash_into(&mut h);
             }
         }
+        if !self.ruleset.mechanics.campaign_mods.is_empty() {
+            h.update(self.hazard_col.to_le_bytes());
+            h.update(self.solar_flare_ticks.to_le_bytes());
+            h.update(self.hazard_freeze_ticks.to_le_bytes());
+            h.update([self.celestial_ward_used as u8]);
+            h.update(self.vanguard_shield_left.to_le_bytes());
+            h.update(self.hold_cooldown_pieces.to_le_bytes());
+            h.update(self.boss_attack_counter.to_le_bytes());
+            h.update(self.locks_since_clear.to_le_bytes());
+        }
 
         self.piece_rng.hash_into(&mut h);
         self.garbage_rng.hash_into(&mut h);
@@ -2185,6 +2416,658 @@ impl GameState {
                 .map(|c| Coord::new(a.x + c.x, a.y + c.y))
                 .collect(),
         )
+    }
+
+    /// Returns true if Campaign / Planetary Mechanic `id` (1..=150) is active on this ruleset.
+    /// Mod 150 (`Hyperion Radiance`) bundles Solar Corona (118), Stellar Wind (141),
+    /// Boss Enrage (46), Supernova Charge (96), and Celestial Ward (146).
+    #[inline]
+    pub fn has_cmod(&self, id: u16) -> bool {
+        let mods = &self.ruleset.mechanics.campaign_mods;
+        if mods.is_empty() {
+            return false;
+        }
+        if mods.contains(&id) {
+            return true;
+        }
+        if matches!(id, 46 | 96 | 118 | 141 | 146) && mods.contains(&150) {
+            return true;
+        }
+        false
+    }
+
+    /// Applies one-time terrain & shield initialization for active Campaign Mechanics (1..=150).
+    fn apply_campaign_mod_init(&mut self) {
+        let w = self.board.width;
+        if self.has_cmod(94) {
+            self.vanguard_shield_left = 3;
+        }
+        if self.has_cmod(98) {
+            self.ruleset.mechanics.cascade_gravity = true;
+        }
+        if self.has_cmod(123) && self.ruleset.mechanics.garbage_holes_per_line < 2 {
+            self.ruleset.mechanics.garbage_holes_per_line = 2;
+        }
+        if self.has_cmod(40) {
+            self.ruleset.lock.max_lock_resets = self.ruleset.lock.max_lock_resets.min(5);
+        }
+        if self.has_cmod(67) {
+            self.ruleset.lock.max_lock_resets = 0;
+        }
+        if self.has_cmod(133) {
+            self.ruleset.lock.max_lock_resets = self.ruleset.lock.max_lock_resets.min(8);
+        }
+        if self.has_cmod(71) && w >= 8 {
+            // Twin Pillars
+            for y in 0..4 {
+                self.board.set(3, y, Cell::Divider);
+                self.board.set((w - 4) as i32, y, Cell::Divider);
+            }
+        }
+        if self.has_cmod(72) && w >= 6 {
+            // Center Spire
+            let c = (w / 2) as i32;
+            for y in 0..4 {
+                self.board.set(c - 1, y, Cell::Garbage);
+                self.board.set(c, y, Cell::Garbage);
+            }
+        }
+        if self.has_cmod(73) {
+            // Checkerboard Floor
+            for y in 0..2 {
+                for x in 0..w as i32 {
+                    if (x + y) % 2 == 0 {
+                        self.board.set(x, y, Cell::Garbage);
+                    }
+                }
+            }
+        }
+        if self.has_cmod(76) && w >= 4 {
+            // Narrow Well borders
+            for y in 0..2 {
+                self.board.set(0, y, Cell::Divider);
+                self.board.set((w - 1) as i32, y, Cell::Divider);
+            }
+        }
+        if self.has_cmod(77) && w >= 6 {
+            // Floating Shelf at row 6
+            let c = (w / 2) as i32;
+            for dx in -1..=1 {
+                self.board.set(c + dx, 6, Cell::Garbage);
+            }
+        }
+        if self.has_cmod(79) {
+            // Ice Crust bottom row
+            for x in 0..w as i32 {
+                if x != (w / 2) as i32 {
+                    self.board.set(x, 0, Cell::IceGarbage);
+                }
+            }
+        }
+        if self.has_cmod(80) {
+            // Armored Foundation
+            for y in 0..2 {
+                for x in 0..w as i32 {
+                    if x != ((w / 2) as i32 + y) % (w as i32) {
+                        self.board.set(x, y, Cell::ArmoredGarbage);
+                    }
+                }
+            }
+        }
+        if self.has_cmod(136) && w >= 6 {
+            // Asteroid Belt floating blocks
+            self.board.set(2, 8, Cell::Garbage);
+            self.board.set((w - 3) as i32, 9, Cell::Garbage);
+        }
+    }
+
+    /// Applies per-tick Campaign Mechanics (drift, hazards, flares, laser sweeps, boss enrage/repair).
+    fn apply_campaign_mod_tick(&mut self, events: &mut Vec<SimEvent>) {
+        if self.hazard_freeze_ticks > 0 {
+            self.hazard_freeze_ticks -= 1;
+            return;
+        }
+        let w = self.board.width as i32;
+        if w <= 0 {
+            return;
+        }
+        // Horizontal drift & gravity well pulls (1, 2, 3, 7, 8)
+        if self.has_cmod(1) && self.tick % 28 == 0 {
+            let dir = if (self.tick / 28) % 2 == 0 { 1 } else { -1 };
+            let _ = self.try_move(dir, 0);
+        }
+        if self.has_cmod(2) && self.tick % 36 == 0 {
+            if let Some(a) = self.active.as_ref() {
+                let mid = w / 2 - 1;
+                let dir = if a.x < mid { 1 } else if a.x > mid { -1 } else { 0 };
+                if dir != 0 { let _ = self.try_move(dir, 0); }
+            }
+        }
+        if self.has_cmod(3) && self.tick % 36 == 0 {
+            if let Some(a) = self.active.as_ref() {
+                let mid = w / 2 - 1;
+                let dir = if a.x <= mid { -1 } else { 1 };
+                let _ = self.try_move(dir, 0);
+            }
+        }
+        if self.has_cmod(7) && self.tick % 45 == 0 {
+            let _ = self.try_move(-1, 0);
+        }
+        if self.has_cmod(8) && self.tick % 45 == 0 {
+            let _ = self.try_move(1, 0);
+        }
+        // 12: Solar Flare & 139: Eclipse Darkness
+        if self.solar_flare_ticks > 0 {
+            self.solar_flare_ticks -= 1;
+        } else if self.has_cmod(12) && self.tick > 0 && self.tick % 360 == 0 {
+            self.solar_flare_ticks = 60;
+        } else if self.has_cmod(139) && self.tick > 0 && self.tick % 300 == 0 {
+            self.solar_flare_ticks = 90;
+        }
+        // 13: Laser Sweep & 131: Binary Star sweeping laser
+        if (self.has_cmod(13) || self.has_cmod(131)) && self.tick > 0 && self.tick % 120 == 0 {
+            let col = ((self.tick / 120) as i32) % w;
+            self.hazard_col = col;
+            for y in (0..self.board.height as i32).rev() {
+                if let Some(c) = self.board.get(col, y) {
+                    if !matches!(c, Cell::Empty | Cell::Divider) {
+                        self.board.set(col, y, Cell::Empty);
+                        break;
+                    }
+                }
+            }
+            if self.has_cmod(131) {
+                let col2 = w - 1 - col;
+                for y in (0..self.board.height as i32).rev() {
+                    if let Some(c) = self.board.get(col2, y) {
+                        if !matches!(c, Cell::Empty | Cell::Divider) {
+                            self.board.set(col2, y, Cell::Empty);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // 121: Pulsar Beat extra drop every 90 ticks
+        if self.has_cmod(121) && self.tick > 0 && self.tick % 90 == 0 {
+            if self.try_drop_one() {
+                events.push(SimEvent::PieceMoved { dx: 0, dy: -1 });
+            }
+        }
+        // 132: Red Giant slowly lowers effective ceiling (min 12)
+        if self.has_cmod(132) && self.tick > 0 && self.tick % 1200 == 0 && self.effective_ceiling > 12 {
+            self.effective_ceiling -= 1;
+        }
+        // 45: Boss Repair & 46: Boss Enrage
+        let cmod_45 = self.has_cmod(45);
+        let cmod_46 = self.has_cmod(46);
+        let cur_tick = self.tick;
+        if let Some(boss) = self.sentinel.as_mut() {
+            if cmod_45 && cur_tick > 0 && cur_tick % 600 == 0 && boss.hp > 0 && boss.hp < boss.config.max_hp {
+                boss.hp = (boss.hp + 1).min(boss.config.max_hp);
+            }
+            if cmod_46 && boss.hp > 0 && boss.hp * 100 <= boss.config.max_hp * 35 && cur_tick % 2 == 0 {
+                if boss.wave_timer > 1 {
+                    boss.wave_timer -= 1;
+                }
+            }
+        }
+        // 89: Phantom Drain when idle > 120 ticks
+        if self.has_cmod(89) && self.tick.saturating_sub(self.last_lock_tick) > 120 {
+            self.stats.score = self.stats.score.saturating_sub(5);
+        }
+    }
+
+    /// Modifies fixed-point gravity deterministically for Campaign Mechanics (4, 5, 6, 9, 35, 63, 85, 86, 120).
+    fn apply_campaign_mod_gravity(&self, mut g: Fixed16) -> Fixed16 {
+        if self.has_cmod(4) && self.tick.saturating_sub(self.last_lock_tick) < 90 {
+            return Fixed16::ZERO;
+        }
+        if self.has_cmod(5) {
+            if (self.tick / 180) % 2 == 0 {
+                g = g.saturating_mul_int(2);
+            } else {
+                g = Fixed16::from_raw((g.raw() / 2).max(1));
+            }
+        }
+        if self.has_cmod(6) {
+            if let Some(a) = self.active.as_ref() {
+                if a.y <= 8 {
+                    g = Fixed16::from_raw(((g.raw() as u64 * 5) / 2).min(u32::MAX as u64) as u32);
+                }
+            }
+        }
+        if self.has_cmod(9) {
+            let step = ((self.tick / 120) % 4) as u32 + 1;
+            g = g.saturating_mul_int(step);
+        }
+        if self.has_cmod(35) {
+            if let Some(a) = self.active.as_ref() {
+                if self.ruleset.pieces.get(a.piece_idx).map(|p| p.name.as_str()) == Some("I") {
+                    g = g.saturating_mul_int(3);
+                }
+            }
+        }
+        if self.has_cmod(63) && self.board.highest_occupied_row() >= 12 {
+            g = Fixed16::from_raw(((g.raw() as u64 * 5) / 4).min(u32::MAX as u64) as u32);
+        }
+        if self.has_cmod(85) {
+            let steps = (self.tick / 300).min(12) as u64;
+            g = Fixed16::from_raw(((g.raw() as u64 * (100 + steps * 15)) / 100).min(u32::MAX as u64) as u32);
+        }
+        if self.has_cmod(86) {
+            g = g.saturating_add(Fixed16::from_ratio(1, 4));
+        }
+        if self.has_cmod(120) {
+            if let Some(a) = self.active.as_ref() {
+                if a.y + 4 >= self.board.height as i32 {
+                    g = g.saturating_mul_int(3);
+                }
+            }
+        }
+        g
+    }
+
+    /// Modifies lock delay ticks deterministically for Campaign Mechanics (10, 15, 34, 87, 116).
+    fn apply_campaign_mod_lock_limit(&self, mut limit: u32) -> u32 {
+        if let Some(a) = self.active.as_ref() {
+            if self.has_cmod(34) && self.ruleset.pieces.get(a.piece_idx).map(|p| p.name.as_str()) == Some("O") {
+                return 1;
+            }
+            if self.has_cmod(15) && a.y <= 3 {
+                limit = (limit / 2).max(6);
+            }
+            if self.has_cmod(10) {
+                if a.y >= 10 {
+                    limit = (limit * 2 / 3).max(8);
+                } else {
+                    limit = limit.saturating_add(10);
+                }
+            }
+        }
+        if self.has_cmod(116) && self.board.highest_occupied_row() >= 12 {
+            limit = limit.saturating_add(12);
+        }
+        if self.has_cmod(87) {
+            limit = limit.min(18);
+        }
+        limit
+    }
+
+    /// Applies spawn-time piece mutations (31, 38, 39, 114, 141).
+    fn apply_campaign_mod_on_spawn(&mut self, piece_idx: usize) {
+        if self.hold_cooldown_pieces > 0 {
+            self.hold_cooldown_pieces -= 1;
+        }
+        let (is_l, is_j, is_ito) = match self.ruleset.pieces.get(piece_idx).map(|p| p.name.as_str()) {
+            Some("L") => (true, false, false),
+            Some("J") => (false, true, false),
+            Some("I") | Some("T") | Some("O") => (false, false, true),
+            _ => (false, false, false),
+        };
+        if self.has_cmod(31) && self.stats.pieces_locked % 5 == 4 {
+            self.stats.score = self.stats.score.saturating_add(100);
+            let _ = self.cancel_pending_garbage(1);
+        }
+        if self.has_cmod(38) && (is_l || is_j) {
+            let dir = if is_l { 1 } else { -1 };
+            let _ = self.try_move(dir, 0);
+        }
+        if self.has_cmod(39) && self.stats.pieces_locked > 0 && self.stats.pieces_locked % 6 == 0 {
+            self.next_queue.push_front(piece_idx);
+        }
+        if self.has_cmod(114) && is_ito {
+            let mid = (self.board.width as i32) / 2 - 1;
+            if let Some(a) = self.active.as_ref() {
+                let dir = if a.x < mid { 1 } else if a.x > mid { -1 } else { 0 };
+                if dir != 0 { let _ = self.try_move(dir, 0); }
+            }
+        }
+        if self.has_cmod(141) {
+            let dir = if self.stats.pieces_locked % 2 == 0 { 1 } else { -1 };
+            let _ = self.try_move(dir, 0);
+        }
+    }
+
+    /// Applies post-lock Campaign Mechanics (11, 14, 16, 19, 20, 24, 25, 55, 78, 81, 88, 90, 101-103, 112, 113, 118, 122, 126, 137, 140, 148).
+    fn apply_campaign_mod_post_lock(&mut self, active: &ActivePiece) {
+        let locks = self.stats.pieces_locked;
+        let w = self.board.width as i32;
+        let delta_ticks = self.tick.saturating_sub(self.last_lock_tick);
+        self.last_lock_tick = self.tick;
+        if delta_ticks <= 35 {
+            self.fast_locks_streak = self.fast_locks_streak.saturating_add(1);
+        } else {
+            self.fast_locks_streak = 0;
+        }
+        if self.has_cmod(24) && locks % 4 == 0 {
+            self.surge_bank = self.surge_bank.saturating_add(1);
+        }
+        if self.has_cmod(137) {
+            let bonus = (self.board.height as i32 - active.y).max(0) as u64 * 50;
+            self.stats.score = self.stats.score.saturating_add(bonus);
+        }
+        if self.hazard_freeze_ticks > 0 || w <= 0 {
+            return;
+        }
+        if self.has_cmod(11) && locks % 6 == 0 {
+            // Meteor Shower: drop 1 garbage cell onto telegraphed column
+            let col = self.garbage_rng.gen_range(w as u32) as i32;
+            self.hazard_col = col;
+            for y in 0..self.board.height as i32 {
+                if matches!(self.board.get(col, y), Some(Cell::Empty)) {
+                    self.board.set(col, y, Cell::Garbage);
+                    break;
+                }
+            }
+        }
+        if self.has_cmod(14) && locks % 5 == 0 {
+            // Acid Rain: corrodes 1 top cell in a random column
+            let col = self.garbage_rng.gen_range(w as u32) as i32;
+            for y in (0..self.board.height as i32).rev() {
+                if let Some(c) = self.board.get(col, y) {
+                    if !matches!(c, Cell::Empty | Cell::Divider) {
+                        self.board.set(col, y, Cell::Empty);
+                        break;
+                    }
+                }
+            }
+        }
+        if self.has_cmod(16) && locks % 7 == 0 {
+            // Magma Vents: erupts 1 garbage cell on col 0 or w-1
+            let col = if locks % 14 == 0 { 0 } else { w - 1 };
+            for y in 0..self.board.height as i32 {
+                if matches!(self.board.get(col, y), Some(Cell::Empty)) {
+                    self.board.set(col, y, Cell::Garbage);
+                    break;
+                }
+            }
+        }
+        if self.has_cmod(19) && locks % 8 == 0 {
+            self.board.quake_shift_right();
+        }
+        if self.has_cmod(20) && locks % 9 == 0 {
+            self.board.flip_horizontal();
+        }
+        if self.has_cmod(78) && locks % 10 == 0 {
+            let col = self.garbage_rng.gen_range(w as u32) as i32;
+            if !matches!(self.board.get(col, 0), Some(Cell::Divider)) {
+                self.board.set(col, 0, Cell::Bomb);
+            }
+        }
+        if self.has_cmod(81) && locks % 12 == 0 {
+            let col = self.garbage_rng.gen_range(w as u32) as i32;
+            let row = (self.board.height / 2) as i32 + (self.garbage_rng.gen_range(4) as i32);
+            if !matches!(self.board.get(col, row), Some(Cell::Divider)) {
+                self.board.set(col, row, Cell::Empty);
+            }
+        }
+        if self.has_cmod(88) && locks % 10 == 0 {
+            self.pending_garbage.push_back(PendingGarbage {
+                lines: 1,
+                delay_ticks: self.ruleset.combat.garbage_delay_ticks,
+                hole_col: None,
+            });
+        }
+        if self.has_cmod(101) && locks % 8 == 0 && w >= 2 {
+            // Wormhole Columns: swap col 0 and col w-1
+            for y in 0..self.board.height as i32 {
+                let c0 = self.board.get(0, y).unwrap_or(Cell::Empty);
+                let c1 = self.board.get(w - 1, y).unwrap_or(Cell::Empty);
+                if !matches!(c0, Cell::Divider) && !matches!(c1, Cell::Divider) {
+                    self.board.set(0, y, c1);
+                    self.board.set(w - 1, y, c0);
+                }
+            }
+        }
+        if self.has_cmod(102) && locks % 6 == 0 {
+            self.board.shift_shifting_garbage_rows();
+        }
+        if self.has_cmod(112) && locks % 12 == 0 {
+            self.board.heal_bottom_garbage_row();
+        }
+        if self.has_cmod(113) && locks % 8 == 0 {
+            let col = self.garbage_rng.gen_range(w as u32) as i32;
+            for y in 0..self.board.height as i32 {
+                if matches!(self.board.get(col, y), Some(Cell::Empty)) {
+                    self.board.set(col, y, Cell::Garbage);
+                    break;
+                }
+            }
+        }
+        if self.has_cmod(122) && locks % 12 == 0 {
+            // Quasar Beam: clears 1 cell from tallest column
+            let mut best_col = 0i32;
+            let mut best_y = -1i32;
+            for x in 0..w {
+                for y in (0..self.board.height as i32).rev() {
+                    if let Some(c) = self.board.get(x, y) {
+                        if !matches!(c, Cell::Empty | Cell::Divider) {
+                            if y > best_y {
+                                best_y = y;
+                                best_col = x;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            if best_y >= 0 {
+                self.board.set(best_col, best_y, Cell::Empty);
+            }
+        }
+        if self.has_cmod(126) && locks % 7 == 0 {
+            for x in 0..w {
+                if matches!(self.board.get(x, 0), Some(Cell::Garbage)) {
+                    self.board.set(x, 0, Cell::Bomb);
+                    break;
+                }
+            }
+        }
+        if self.has_cmod(140) && locks % 15 == 0 {
+            let peak_y = self.board.highest_occupied_row() as i32;
+            let cx = self.garbage_rng.gen_range(w as u32) as i32;
+            for dy in 0..=1 {
+                for dx in 0..=1 {
+                    let bx = (cx + dx).min(w - 1);
+                    let by = (peak_y - dy).max(0);
+                    if !matches!(self.board.get(bx, by), Some(Cell::Divider)) {
+                        self.board.set(bx, by, Cell::Empty);
+                    }
+                }
+            }
+        }
+        if self.has_cmod(148) && locks % 8 == 0 && self.b2b_count < 2 {
+            self.pending_garbage.push_back(PendingGarbage {
+                lines: 1,
+                delay_ticks: self.ruleset.combat.garbage_delay_ticks,
+                hole_col: None,
+            });
+        }
+    }
+
+    /// Computes true 2-step optimal finesse move count (horizontal taps/DAS + rotation)
+    /// for placing `piece_idx` at `(target_x, target_rot)` from standard spawn.
+    fn optimal_finesse_moves(&self, piece_idx: usize, target_x: i32, target_rot: u8) -> u32 {
+        let Some(piece) = self.ruleset.pieces.get(piece_idx) else {
+            return 2;
+        };
+        let rot = target_rot % 4;
+        let rot_cost: u32 = match piece.name.as_str() {
+            "O" => 0,
+            "I" | "S" | "Z" => if rot % 2 == 0 { 0 } else { 1 },
+            _ => match rot {
+                0 => 0,
+                1 | 3 => 1,
+                _ => if self.ruleset.rotation.allow_180 { 1 } else { 2 },
+            },
+        };
+        let spawn_x = (self.board.width as i32) / 2 - 1 + piece.spawn_offset.x;
+        let offsets = &piece.orientations[rot as usize];
+        let min_cx = offsets.iter().map(|c| c.x).min().unwrap_or(0);
+        let max_cx = offsets.iter().map(|c| c.x).max().unwrap_or(0);
+        let min_x = -min_cx;
+        let max_x = (self.board.width as i32) - 1 - max_cx;
+
+        let tap_dist = (target_x - spawn_x).unsigned_abs();
+        let das_left_dist = 1u32.saturating_add((target_x - min_x).unsigned_abs());
+        let das_right_dist = 1u32.saturating_add((max_x - target_x).unsigned_abs());
+        let horiz = tap_dist.min(das_left_dist).min(das_right_dist);
+        horiz.saturating_add(rot_cost)
+    }
+
+    /// Applies line-clear & attack modifiers for Campaign Mechanics (21..=30, 36, 37, 51..=61, 74, 75, 84, 91..=100, 104..=150).
+    #[allow(clippy::too_many_arguments)]
+    fn apply_campaign_mod_clear(
+        &mut self,
+        mut atk: u32,
+        count: u32,
+        spin: SpinKind,
+        perfect_clear: bool,
+        cleared_rows: &[usize],
+        piece_idx: usize,
+        piece_x: i32,
+        combo: u32,
+    ) -> u32 {
+        self.locks_since_clear = 0;
+        let (is_t, is_zs) = match self.ruleset.pieces.get(piece_idx).map(|p| p.name.as_str()) {
+            Some("T") => (true, false),
+            Some("Z") | Some("S") => (false, true),
+            _ => (false, false),
+        };
+
+        if self.has_cmod(21) && cleared_rows.iter().any(|&r| r <= 2) {
+            atk = atk.saturating_add(2);
+        }
+        if self.has_cmod(23) && count >= 2 {
+            let _ = self.cancel_pending_garbage(1);
+        }
+        if self.has_cmod(26) && matches!(spin, SpinKind::Full) {
+            self.gravity_freeze_ticks = self.gravity_freeze_ticks.max(180);
+            self.hazard_freeze_ticks = self.hazard_freeze_ticks.max(180);
+        }
+        if self.has_cmod(27) && cleared_rows.iter().any(|&r| (4..=7).contains(&r)) {
+            self.stats.score = self.stats.score.saturating_add(250 * count as u64);
+        }
+        if self.has_cmod(28) && count >= 3 {
+            self.board.heal_bottom_garbage_row();
+        }
+        if self.has_cmod(29) && !self.hold_used_this_turn {
+            atk = atk.saturating_add(1);
+        }
+        if self.has_cmod(36) && is_t && spin != SpinKind::None {
+            atk = atk.saturating_add(2);
+        }
+        if self.has_cmod(37) && is_zs {
+            atk = atk.saturating_add(1);
+        }
+        if self.has_cmod(51) && self.b2b_count >= 3 {
+            atk = atk.saturating_add(2);
+        }
+        if self.has_cmod(52) && combo >= 4 {
+            atk = atk.saturating_add(2);
+        }
+        if self.has_cmod(53) && spin == SpinKind::AllSpin {
+            atk = atk.saturating_add(1);
+            self.b2b_count = self.b2b_count.saturating_add(1);
+        }
+        if self.has_cmod(55) && self.fast_locks_streak >= 4 {
+            atk = atk.saturating_add(1);
+        }
+        if self.has_cmod(56) && cleared_rows.iter().any(|&r| r >= 10) {
+            atk = atk.saturating_add(2);
+        }
+        if self.has_cmod(57) && cleared_rows.iter().any(|&r| r <= 2) {
+            atk = atk.saturating_add(1);
+        }
+        if self.has_cmod(58) && self.hold_piece.is_none() && count >= 2 {
+            atk = atk.saturating_add(1);
+        }
+        if self.has_cmod(59) {
+            if count >= 4 { atk = atk.saturating_add(2); }
+            else if count == 1 && spin == SpinKind::None { atk = 0; }
+        }
+        if self.has_cmod(60) && perfect_clear {
+            for _ in 0..4 { self.board.heal_bottom_garbage_row(); }
+        }
+        if self.has_cmod(61) {
+            let phase = self.tick % 60;
+            if phase <= 10 || phase >= 50 {
+                atk = atk.saturating_add(2);
+            }
+        }
+        if self.has_cmod(74) && spin != SpinKind::None {
+            atk = atk.saturating_add(3);
+        }
+        if self.has_cmod(84) {
+            atk = (atk * 3) / 2;
+        }
+        if self.has_cmod(90) && self.fast_locks_streak >= 5 {
+            atk = atk.saturating_add(2);
+        }
+        if self.has_cmod(92) && self.b2b_count >= 5 && spin != SpinKind::None {
+            atk = atk.saturating_mul(2);
+        }
+        if self.has_cmod(95) && self.stats.lines_cleared % 10 < count as u64 {
+            self.board.heal_bottom_garbage_row();
+        }
+        if self.has_cmod(96) && self.stats.lines_cleared % 10 < count as u64 {
+            atk = atk.saturating_add(4);
+        }
+        if self.has_cmod(100) && self.stats.lines_cleared % 15 < count as u64 {
+            self.board.heal_bottom_garbage_row();
+            self.board.heal_bottom_garbage_row();
+            atk = atk.saturating_add(3);
+        }
+        if self.has_cmod(104) && self.b2b_count > 0 && self.b2b_count % 3 == 0 {
+            atk = atk.saturating_add(3);
+        }
+        if self.has_cmod(106) && spin != SpinKind::None {
+            self.hazard_freeze_ticks = self.hazard_freeze_ticks.max(90);
+        }
+        if self.has_cmod(107) && count >= 4 {
+            for _ in 0..2 {
+                let col = self.garbage_rng.gen_range(self.board.width.max(1) as u32) as i32;
+                if matches!(self.board.get(col, 0), Some(Cell::Garbage)) {
+                    self.board.set(col, 0, Cell::Empty);
+                }
+            }
+        }
+        if self.has_cmod(110) && count >= 4 {
+            self.vanguard_shield_left = self.vanguard_shield_left.saturating_add(2);
+        }
+        if self.has_cmod(117) && count >= 2 {
+            self.b2b_count = self.b2b_count.saturating_add(1);
+        }
+        if self.has_cmod(118) && self.stats.pieces_locked % 5 == 0 {
+            atk = atk.saturating_add(2);
+        }
+        if self.has_cmod(119) && count >= 4 {
+            self.board.heal_bottom_garbage_row();
+            self.board.heal_bottom_garbage_row();
+        }
+        if self.has_cmod(124) && count == 1 {
+            let _ = self.cancel_pending_garbage(2);
+        }
+        if self.has_cmod(125) && count == 3 {
+            atk = atk.saturating_add(2);
+        }
+        if self.has_cmod(133) && spin != SpinKind::None {
+            atk = atk.saturating_add(2);
+        }
+        if self.has_cmod(138) && count == 2 {
+            atk = atk.saturating_add(1);
+        }
+        if self.has_cmod(143) && self.stats.pieces_locked <= 20 {
+            atk = atk.saturating_add(1);
+        }
+        if self.has_cmod(147) && count >= 4 {
+            self.hazard_freeze_ticks = self.hazard_freeze_ticks.max(120);
+        }
+        if self.has_cmod(149) && count == 1 && (piece_x == 3 || piece_x == 4 || piece_x == 5) {
+            atk = atk.saturating_add(1);
+        }
+        atk
     }
 }
 

@@ -424,6 +424,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     if room.round_active {
                         continue;
                     }
+                    let expected = room.active_player_pubkeys();
+                    if expected.is_empty() {
+                        let _ = tx.send(ServerMessage::SystemNotice {
+                            room_id,
+                            text: String::from("Need at least 1 active (non-spectator) player to start."),
+                        });
+                        continue;
+                    }
                     // Only the room host may initiate a fresh match start
                     if room.commit_reveal.commits.is_empty() && auth_pk != room.host_pubkey {
                         let _ = tx.send(ServerMessage::SystemNotice {
@@ -432,9 +440,12 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         });
                         continue;
                     }
-                    room.commit_reveal
-                        .record_commit(auth_pk.clone(), commit_hex.clone());
-                    let expected = room.active_player_pubkeys();
+                    // If the host is spectating, do not record their nonce in commits,
+                    // but still broadcast SeedCommitted so all active players auto-commit!
+                    if expected.contains(&auth_pk) {
+                        room.commit_reveal
+                            .record_commit(auth_pk.clone(), commit_hex.clone());
+                    }
                     let all_committed = room.commit_reveal.all_committed(&expected);
                     room.broadcast(
                         &ServerMessage::SeedCommitted {
@@ -468,6 +479,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 }
                 let mut rooms = state.rooms.write().await;
                 if let Some(room) = rooms.get_mut(&room_id) {
+                    let expected = room.active_player_pubkeys();
+                    if !expected.contains(&auth_pk) {
+                        continue;
+                    }
                     if let Err(e) = room.commit_reveal.record_reveal(&auth_pk, nonce_hex) {
                         let _ = tx.send(ServerMessage::Error {
                             message: format!("seed reveal error: {e}"),
@@ -950,44 +965,55 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 async fn leave_room(state: &Arc<AppState>, room_id: &str, pubkey: &str) {
     let mut rooms = state.rooms.write().await;
     if let Some(room) = rooms.get_mut(room_id) {
-        let departed_name = room
+        let (departed_name, was_alive_player) = room
             .peers
             .get(pubkey)
-            .map(|p| p.config.callsign.clone())
-            .unwrap_or_else(|| pubkey.chars().take(8).collect());
+            .map(|p| (p.config.callsign.clone(), p.alive && !p.config.spectator))
+            .unwrap_or_else(|| (pubkey.chars().take(8).collect(), false));
         let was_active = room.round_active;
 
         room.peers.remove(pubkey);
         room.scores.remove(pubkey);
-        room.round_active = false;
-        room.turn_owner = None;
-        room.commit_reveal.clear();
+        if !was_active {
+            room.commit_reveal.clear();
+        }
 
-        // Forfeit handling: if a player leaves/disconnects mid-match, remaining opponent wins the set!
-        if was_active {
-            if let Some(winner_pk) = room.peer_pubkeys().into_iter().next() {
-                room.scores.insert(winner_pk.clone(), room.first_to);
-                let scores = room.scores.clone();
-                let ft = room.first_to;
-                room.broadcast(
-                    &ServerMessage::SystemNotice {
-                        room_id: room_id.to_string(),
-                        text: format!("{departed_name} disconnected — forfeit victory!"),
-                    },
-                    None,
-                );
-                room.broadcast(
-                    &ServerMessage::RoundEnded {
-                        room_id: room_id.to_string(),
-                        loser_pubkey: pubkey.to_string(),
-                        winner_pubkey: Some(winner_pk.clone()),
-                        scores,
-                        first_to: ft,
-                        match_winner: Some(winner_pk),
-                    },
-                    None,
-                );
-                room.scores.clear();
+        // Only trigger forfeit if an ALIVE non-spectator player left mid-round and <=1 alive remains!
+        if was_active && was_alive_player {
+            let alive_remaining: Vec<String> = room
+                .peers
+                .iter()
+                .filter(|(_, p)| p.alive && !p.config.spectator)
+                .map(|(pk, _)| pk.clone())
+                .collect();
+            if alive_remaining.len() <= 1 {
+                room.round_active = false;
+                room.turn_owner = None;
+                room.commit_reveal.clear();
+                if let Some(winner_pk) = alive_remaining.into_iter().next() {
+                    room.scores.insert(winner_pk.clone(), room.first_to);
+                    let scores = room.scores.clone();
+                    let ft = room.first_to;
+                    room.broadcast(
+                        &ServerMessage::SystemNotice {
+                            room_id: room_id.to_string(),
+                            text: format!("{departed_name} disconnected — forfeit victory!"),
+                        },
+                        None,
+                    );
+                    room.broadcast(
+                        &ServerMessage::RoundEnded {
+                            room_id: room_id.to_string(),
+                            loser_pubkey: pubkey.to_string(),
+                            winner_pubkey: Some(winner_pk.clone()),
+                            scores,
+                            first_to: ft,
+                            match_winner: Some(winner_pk),
+                        },
+                        None,
+                    );
+                    room.scores.clear();
+                }
             }
         }
 

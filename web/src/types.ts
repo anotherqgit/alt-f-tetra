@@ -56,6 +56,7 @@ export interface Ruleset {
     b2b_chaining: boolean;
     combo_table: number[];
     garbage_messiness: number;
+    messiness_per_attack?: boolean;
     garbage_delay_ticks: number;
     garbage_cap_per_frame: number;
     passthrough: "none" | "limited" | "full";
@@ -147,6 +148,11 @@ export interface RenderSnapshot {
   hot_zone_y?: number | null;
   arrangements_completed?: number;
   arrangement_cells?: [number, number][];
+  campaign_mods?: number[];
+  hazard_col?: number;
+  solar_flare_ticks?: number;
+  vanguard_shield_left?: number;
+  celestial_ward_ready?: boolean;
   stats: GameStats;
   sentinel: SentinelSnapshot | null;
   state_hash: string;
@@ -238,6 +244,12 @@ export interface SimEvent {
   damage?: number;
   remaining_hp?: number;
   complexity?: number;
+  moves_used?: number;
+  max_moves?: number;
+  piece_idx?: number;
+  target_x?: number;
+  target_y?: number;
+  target_rot?: number;
 }
 
 export interface StarCriteria {
@@ -260,13 +272,37 @@ export interface FailureMode {
   maxHeight?: number;
 }
 
-export type CampaignPackId = "normal" | "expert";
+export type CampaignPackId = "easy" | "normal" | "expert";
+
+export type PlanetBiomeId =
+  | "terra"
+  | "orbita"
+  | "pyroclast"
+  | "glacies"
+  | "umbra"
+  | "bifurca"
+  | "architecta"
+  | "altria"
+  | "tecton"
+  | "penta"
+  | "nebula"
+  | "chronos"
+  | "verdan"
+  | "magnetar"
+  | "obsidian"
+  | "aether"
+  | "prism"
+  | "solaris";
 
 export interface CampaignMission {
   id: string;
   pack: CampaignPackId;
   index: number; // 1..1000
-  sectorNum: number; // 1..100
+  sectorNum: number; // 1..100 (Planet #)
+  planetName: string;
+  biome: PlanetBiomeId;
+  trackId: string;
+  regionName: string;
   code: string;
   title: string;
   briefing: string;
@@ -276,7 +312,7 @@ export interface CampaignMission {
   scenario?: ScenarioConfig;
   failureMode?: FailureMode;
   requires: string[];
-  /** Graph coordinates inside the sector (col 0..5, row 0..2). */
+  /** Graph coordinates inside the planet (col 0..3, row 0..4). */
   gx: number;
   gy: number;
   twoStar: StarCriteria;
@@ -286,7 +322,15 @@ export interface CampaignMission {
 export interface CampaignSector {
   id: string;
   pack: CampaignPackId;
-  number: number; // 1..100
+  number: number; // 1..101 (1..100 Planets + 101 Ultimate Star)
+  planetName: string;
+  biome: PlanetBiomeId;
+  clusterName?: string;
+  isStar?: boolean;
+  accentColor: string;
+  transmission: string;
+  trackId: string;
+  bossTrackId: string;
   title: string;
   subtitle: string;
   requiredStars: number;
