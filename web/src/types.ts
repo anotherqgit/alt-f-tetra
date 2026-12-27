@@ -27,7 +27,7 @@ export interface Ruleset {
   rotation: {
     kick_table: { type: string; tables?: Record<string, Record<string, Coord[]>> };
     allow_180: boolean;
-    spin_detection: "none" | "t_spin_3_corner" | "immobile_all_pieces" | "t_spin_plus_all_spin";
+    spin_detection: "none" | "t_spin_3_corner" | "immobile_all_pieces" | "t_spin_plus_all_spin" | "all_mini";
   };
   gravity: {
     mode: "lines" | "ticks";

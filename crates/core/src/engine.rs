@@ -1361,6 +1361,42 @@ impl GameState {
                     }
                 }
             }
+            SpinDetectionMode::AllMini => {
+                if piece.is_t_piece {
+                    let tl = self.board.is_blocked(x - 1, y + 1);
+                    let tr = self.board.is_blocked(x + 1, y + 1);
+                    let bl = self.board.is_blocked(x - 1, y - 1);
+                    let br = self.board.is_blocked(x + 1, y - 1);
+                    let count = (tl as u8) + (tr as u8) + (bl as u8) + (br as u8);
+                    if count < 3 {
+                        return SpinKind::None;
+                    }
+                    let (front_a, front_b) = match rotation & 3 {
+                        0 => (tl, tr),
+                        1 => (tr, br),
+                        2 => (br, bl),
+                        3 => (bl, tl),
+                        _ => (false, false),
+                    };
+                    if (front_a && front_b) || kick_index >= 4 {
+                        SpinKind::Full
+                    } else {
+                        SpinKind::Mini
+                    }
+                } else {
+                    // Season 2 All-Mini: every non-T immobile spin is classified as Mini (keeps & increments B2B + Surge!)
+                    let offsets = &piece.orientations[rotation as usize];
+                    let can_up = self.board.can_place(offsets, x, y + 1);
+                    let can_down = self.board.can_place(offsets, x, y - 1);
+                    let can_left = self.board.can_place(offsets, x - 1, y);
+                    let can_right = self.board.can_place(offsets, x + 1, y);
+                    if !can_up && !can_down && !can_left && !can_right {
+                        SpinKind::Mini
+                    } else {
+                        SpinKind::None
+                    }
+                }
+            }
         }
     }
 
@@ -1682,11 +1718,19 @@ impl GameState {
                 } else {
                     0
                 };
-                let mut total = base_attack
-                    .saturating_add(b2b_bonus)
-                    .saturating_add(combo_bonus)
-                    .saturating_add(pc_bonus)
-                    .saturating_add(hold_atk);
+                let mut total = if self.ruleset.combat.combo_multiplier && base_attack > 0 && combo_u32 > 0 {
+                    // Season 2 Combo Multiplier: exact integer (base + b2b) * (1 + 0.25 * combo)
+                    let scaled = ((base_attack.saturating_add(b2b_bonus)) as u64 * (4 + combo_u32 as u64)) / 4;
+                    (scaled as u32)
+                        .saturating_add(pc_bonus)
+                        .saturating_add(hold_atk)
+                } else {
+                    base_attack
+                        .saturating_add(b2b_bonus)
+                        .saturating_add(combo_bonus)
+                        .saturating_add(pc_bonus)
+                        .saturating_add(hold_atk)
+                };
                 // B2B Overcharge: +2 flat attack when B2B >= threshold
                 if self.ruleset.mechanics.b2b_overcharge_at > 0
                     && self.b2b_count >= self.ruleset.mechanics.b2b_overcharge_at
@@ -1745,15 +1789,15 @@ impl GameState {
                 self.pending_garbage.clear();
             }
 
-            // Delayed B2B Surge Bank
+            // TETR.IO Season 2 B2B Surge System:
+            // Reaching B2B >= 4 activates Surge (surge_bank = b2b_count).
+            // Breaking B2B with a non-B2B clear unleashes the full Surge attack (= b2b_count lines)!
             if self.ruleset.mechanics.surge_b2b_bank {
-                if is_b2b_increment && self.b2b_count > 1 {
-                    self.surge_bank = self.surge_bank.saturating_add(1);
-                    if matches!(spin, SpinKind::Full) {
-                        raw_attack = raw_attack.saturating_add(self.surge_bank);
-                        self.surge_bank = 0;
+                if is_b2b_increment {
+                    if self.b2b_count >= 4 {
+                        self.surge_bank = self.b2b_count;
                     }
-                } else if broke_b2b && self.surge_bank > 0 {
+                } else if broke_b2b && self.surge_bank >= 4 {
                     raw_attack = raw_attack.saturating_add(self.surge_bank);
                     self.surge_bank = 0;
                 }

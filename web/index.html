@@ -472,6 +472,48 @@
             <div class="status-msg" id="ingame-puz-hint-box" style="display:none;margin-top:8px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2)"></div>
           </aside>
 
+          <!-- SIDE-OF-BOARD CAMPAIGN OBJECTIVE PANEL (Fixed beside board so board stays 100% centered!) -->
+          <aside class="puzzle-obj-panel card" id="campaign-objective-panel" style="display:none">
+            <div class="puzzle-obj-head">
+              <strong id="camp-obj-title">TERRA-I · Landing Zone</strong>
+              <span class="badge" id="camp-obj-rank">EASY · A RANK</span>
+            </div>
+            <div class="mono-sm" id="camp-obj-fail" style="color:#f87171;margin:4px 0 8px 0"></div>
+            <ul class="puzzle-obj-list" id="camp-obj-list"></ul>
+            <div class="status-msg" id="camp-obj-mods" style="margin-top:8px;font-size:11px"></div>
+          </aside>
+
+          <!-- SIDE-OF-BOARD ALT-TOWER QUICKPLAY TELEMETRY PANEL (Fixed beside board, board stays centered!) -->
+          <aside class="puzzle-obj-panel card" id="tower-side-panel" style="display:none">
+            <div class="puzzle-obj-head">
+              <strong id="tower-side-floor">F1 · Foundation Hall</strong>
+              <span class="badge" id="tower-side-medal">CLIMBER</span>
+            </div>
+            <div class="mono-sm" id="tower-side-alt" style="margin:6px 0 4px 0;font-size:14px;color:var(--white)">0.0m</div>
+            <div class="tower-meter-track"><div class="tower-meter-fill" id="tower-floor-progress" style="width:0%"></div></div>
+            <div class="mono-sm" id="tower-side-next" style="margin-top:3px;color:var(--muted)">Next: F2 (100m)</div>
+
+            <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center">
+              <span class="mono-sm" id="tower-hype-label">HYPE 0%</span>
+              <span class="mono-sm" id="tower-side-mult" style="color:#38bdf8">×1.00</span>
+            </div>
+            <div class="tower-meter-track"><div class="tower-hype-fill" id="tower-hype-fill" style="width:0%"></div></div>
+            <div class="mono-sm" id="tower-side-guardian" style="margin-top:8px;color:#fb923c"></div>
+            <div class="status-msg" id="tower-side-mods" style="margin-top:6px;font-size:11px"></div>
+
+            <!-- Live Quickplay Climbers (5-10 quickplay_bot_x) + Quickplay Chat -->
+            <div id="tower-live-section" style="display:none;margin-top:8px;border-top:1px solid var(--border);padding-top:6px">
+              <div class="mono-sm" style="margin-bottom:4px;color:#38bdf8">LIVE CLIMBERS</div>
+              <div id="tower-live-standings" style="max-height:110px;overflow-y:auto;font-family:var(--font-mono);font-size:10px;line-height:1.45"></div>
+              <div class="mono-sm" style="margin:6px 0 3px 0;color:var(--muted)">QUICKPLAY CHAT</div>
+              <pre class="ingame-chat-log" id="tower-chat-log" style="height:78px;font-size:10px;margin:0 0 4px 0"></pre>
+              <div class="chat-input-row" style="margin:0;gap:4px">
+                <input type="text" id="tower-chat-input" placeholder="Quickplay chat..." style="font-size:11px;padding:4px 6px" />
+                <button id="btn-tower-chat-send" class="btn btn-sm" style="padding:4px 8px">Send</button>
+              </div>
+            </div>
+          </aside>
+
           <!-- GRID RUN ROGUELIKE DRAFT MODAL -->
           <div class="postgame-modal" id="roguelike-modal">
             <div class="postgame-card">
@@ -590,6 +632,13 @@
             <div class="card">
               <h3>Stackable Mod Badges <span class="badge" id="qp-mult-badge">×1.00 Altitude</span></h3>
               <p class="status-msg">Mix and match up to 22 balanced mods to boost your climb score across 15 floors.</p>
+              <div class="btn-row" id="qp-presets-row" style="margin-top:8px;flex-wrap:wrap">
+                <button class="btn btn-sm" data-qp-preset="clean">Clean</button>
+                <button class="btn btn-sm" data-qp-preset="spin">Spin Ascent</button>
+                <button class="btn btn-sm" data-qp-preset="speed">Speed Demon</button>
+                <button class="btn btn-sm" data-qp-preset="chaos">Chaos Summit</button>
+                <button class="btn btn-sm" id="btn-qp-daily" style="border-color:#fde047;color:#fde047">★ Daily Tower</button>
+              </div>
               <div id="qp-mods-grid" class="tower-mod-grid" style="margin-top:10px"></div>
               <div class="btn-row" style="margin-top:14px">
                 <button id="btn-qp-climb-solo" class="btn primary">Start Solo Climb</button>
@@ -692,7 +741,9 @@
                     <span>Public Room (list in lobby)</span>
                   </label>
                 </div>
-                <div class="btn-row">
+                <div class="btn-row" style="flex-wrap:wrap">
+                  <button id="btn-mp-edit-ruleset" class="btn btn-sm">Edit Ruleset</button>
+                  <button id="btn-mp-import-ruleset" class="btn btn-sm">Import Ruleset</button>
                   <button id="btn-mp-apply-rules" class="btn btn-sm" disabled>Apply Rules</button>
                   <button id="btn-mp-ready-toggle" class="btn btn-sm" disabled>Ready</button>
                   <button id="btn-mp-ready" class="btn primary btn-sm" disabled>Start Match</button>
@@ -937,7 +988,7 @@
       <section class="screen screen-scroll" id="tab-ruleset">
         <div class="screen-shell">
           <header class="screen-header">
-            <button class="btn btn-sm" data-goto="menu">← Menu</button>
+            <button class="btn btn-sm" id="btn-ruleset-back">← Menu</button>
             <h2>Ruleset Studio</h2>
             <span class="badge" id="ruleset-badge">Standard Modern</span>
           </header>
@@ -986,6 +1037,7 @@
                   <span>Spin Detection</span>
                   <select id="rs-spin">
                     <option value="t_spin_plus_all_spin">T-Spin + All-Spin Keep B2B</option>
+                    <option value="all_mini">All-Mini (Tetra League S2)</option>
                     <option value="t_spin_3_corner">T-Spin Only</option>
                     <option value="immobile_all_pieces">All-Spin Full Attack</option>
                     <option value="none">Off</option>

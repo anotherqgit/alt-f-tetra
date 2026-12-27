@@ -1566,6 +1566,32 @@ code {
   opacity: 0.85;
 }
 
+.tower-meter-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.tower-meter-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #a855f7);
+  transition: width 0.14s ease;
+}
+
+.tower-hype-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #4ade80, #facc15, #f97316);
+  transition: width 0.12s ease;
+}
+
+.tower-hype-fill.hypersurge {
+  background: linear-gradient(90deg, #fde047, #ffffff, #38bdf8);
+  box-shadow: 0 0 12px rgba(253, 224, 71, 0.9);
+}
+
 @media (max-width: 980px) {
   .puzzle-obj-panel {
     position: static;

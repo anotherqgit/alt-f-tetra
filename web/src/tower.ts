@@ -514,6 +514,48 @@ export interface TowerRecord {
   bestAltitude: number;
   highestFloor: number;
   totalClimbs: number;
+  dailyDate?: string;
+  dailyBestAltitude?: number;
+}
+
+export interface TowerPreset {
+  id: string;
+  name: string;
+  description: string;
+  modIds: string[];
+}
+
+export const TOWER_PRESETS: TowerPreset[] = [
+  { id: "clean", name: "Clean Climb", description: "Pure 15-floor ascent (0 mods)", modIds: [] },
+  { id: "spin", name: "Spin Ascent", description: "High-skill spin & vampire build", modIds: ["vampire-risk", "lock-shrink"] },
+  { id: "speed", name: "Speed Demon", description: "Fast anti-stall tempo climb", modIds: ["anti-stall", "lock-shrink", "queue-rev"] },
+  { id: "chaos", name: "Chaos Summit", description: "High-multiplier stacked mods", modIds: ["anti-stall", "queue-rev", "vampire-risk", "lock-shrink"] },
+];
+
+export function dailyTowerInfo(): { dateStr: string; seedHex: string; modIds: string[] } {
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const num = Number(dateStr.replace(/-/g, "")) || 20261228;
+  let seedHex = "";
+  for (let i = 0; i < 32; i++) {
+    seedHex += ((i * 37 + num * 19 + 11) & 0xff).toString(16).padStart(2, "0");
+  }
+  const m1 = TOWER_MODS[num % TOWER_MODS.length].id;
+  const m2 = TOWER_MODS[(num * 7 + 3) % TOWER_MODS.length].id;
+  return { dateStr, seedHex, modIds: m1 === m2 ? [m1] : [m1, m2] };
+}
+
+export function getTowerMedal(altitude: number): { label: string; color: string } {
+  if (altitude >= 5500) return { label: "★ APEX SUMMIT", color: "#fde047" };
+  if (altitude >= 4000) return { label: "◆ DIAMOND", color: "#38bdf8" };
+  if (altitude >= 2500) return { label: "◈ PLATINUM", color: "#e2e8f0" };
+  if (altitude >= 1200) return { label: "● GOLD", color: "#facc15" };
+  if (altitude >= 500) return { label: "● SILVER", color: "#cbd5e1" };
+  if (altitude >= 150) return { label: "● BRONZE", color: "#fb923c" };
+  return { label: "CLIMBER", color: "#94a3b8" };
+}
+
+export function nextFloorTarget(floorNum: number): TowerFloor | null {
+  return TOWER_FLOORS.find((f) => f.floor === floorNum + 1) ?? null;
 }
 
 export function loadTowerRecord(): TowerRecord {

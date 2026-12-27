@@ -12,6 +12,7 @@ import {
   CAMPAIGN_PACKS,
   buildMissionRuleset,
   buildMissionScenarioWithConquest,
+  checkCriteria,
   checkMissionFailure,
   countConqueredRegionsOnPlanet,
   evaluateMissionStars,
@@ -67,10 +68,14 @@ import { TRAINING_MODES, type TrainingPreset } from "./training";
 import {
   TOWER_FLOORS,
   TOWER_MODS,
+  TOWER_PRESETS,
   buildTowerRuleset,
   computeModsMultiplier,
+  dailyTowerInfo,
   floorForAltitude,
+  getTowerMedal,
   loadTowerRecord,
+  nextFloorTarget,
   saveTowerRecord,
   type TowerRecord,
 } from "./tower";
@@ -171,6 +176,14 @@ class AltFTetraApp {
   private isTowerRun = false;
   private towerAltitude = 0;
   private towerFloor = 1;
+  private towerHype = 0; // 0..100
+  private towerHypersurgeMs = 0;
+  private towerGuardianMs = 0;
+  private towerIsDailyRun = false;
+  private towerIsLiveRoom = false;
+  private quickplayBots: { name: string; altitude: number; floor: number; rateMps: number; alive: boolean; respawnMs: number }[] = [];
+  private quickplayBotTickMs = 0;
+  private rulesetReturnTab: "menu" | "play" | "multiplayer" = "menu";
   private towerActiveMods: Set<string> = new Set();
   private towerRecord: TowerRecord = loadTowerRecord();
   private customSoloModes: CustomSoloMode[] = loadCustomSoloModes();
@@ -414,12 +427,134 @@ class AltFTetraApp {
       floorsEl.appendChild(row);
     }
 
+    document.querySelectorAll<HTMLButtonElement>("#qp-presets-row [data-qp-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const preset = TOWER_PRESETS.find((p) => p.id === btn.dataset.qpPreset);
+        if (!preset) return;
+        this.towerActiveMods.clear();
+        for (const mid of preset.modIds) this.towerActiveMods.add(mid);
+        document.querySelectorAll<HTMLButtonElement>("#qp-mods-grid .tower-mod-btn").forEach((mb) => {
+          mb.classList.toggle("active", this.towerActiveMods.has(mb.dataset.modId ?? ""));
+        });
+        const multBadge = document.getElementById("qp-mult-badge");
+        if (multBadge) multBadge.textContent = `×${computeModsMultiplier(this.towerActiveMods).toFixed(2)} Altitude`;
+        const st = document.getElementById("qp-status");
+        if (st) st.textContent = `Preset loaded: ${preset.name} — ${preset.description}`;
+      });
+    });
+
+    document.getElementById("btn-qp-daily")?.addEventListener("click", () => {
+      const daily = dailyTowerInfo();
+      this.towerActiveMods.clear();
+      for (const mid of daily.modIds) this.towerActiveMods.add(mid);
+      this.startTowerClimb(daily.seedHex, true);
+    });
+
     document.getElementById("btn-qp-climb-solo")?.addEventListener("click", () => {
-      this.startTowerClimb();
+      this.startTowerClimb(undefined, false, false);
     });
     document.getElementById("btn-qp-climb-live")?.addEventListener("click", () => {
-      this.onJoinQuickplayLive?.();
+      // Dedicated Live Quickplay Room (NEVER redirects to regular multiplayer room lobby!)
+      this.startTowerClimb(undefined, false, true);
     });
+    const sendQpChat = () => {
+      const inp = document.getElementById("tower-chat-input") as HTMLInputElement | null;
+      const text = inp?.value.trim() ?? "";
+      if (!text) return;
+      this.appendQuickplayChat(`You: ${text}`);
+      inp!.value = "";
+    };
+    document.getElementById("btn-tower-chat-send")?.addEventListener("click", sendQpChat);
+    document.getElementById("tower-chat-input")?.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") sendQpChat();
+    });
+
+    // Contextual Ruleset Studio Back Button + Multiplayer Edit/Import Ruleset
+    document.getElementById("btn-ruleset-back")?.addEventListener("click", () => {
+      if (this.rulesetReturnTab === "play") {
+        const ta = document.getElementById("ruleset-json") as HTMLTextAreaElement | null;
+        if (ta?.value?.trim()) {
+          try {
+            const rs = JSON.parse(ta.value) as Ruleset;
+            this.ruleset = rs;
+            this.rulesetJson = JSON.stringify(rs, null, 2);
+            this.rulesetHash = hash_ruleset(this.rulesetJson);
+            this.resetMatch(randomSeedHex(), this.rulesetJson, null, null, null, null);
+          } catch {
+            // keep existing ruleset if invalid JSON
+          }
+        }
+        this.switchTab("play");
+      } else if (this.rulesetReturnTab === "multiplayer") {
+        const presetSel = document.getElementById("mp-vs-preset") as HTMLSelectElement | null;
+        if (presetSel) presetSel.value = "custom-studio";
+        this.switchTab("multiplayer");
+      } else {
+        this.switchTab("menu");
+      }
+    });
+
+    document.getElementById("btn-mp-edit-ruleset")?.addEventListener("click", () => {
+      this.openRulesetStudioFrom("multiplayer");
+    });
+
+    document.getElementById("btn-mp-import-ruleset")?.addEventListener("click", async () => {
+      const raw = window.prompt("Paste a Ruleset Share Link (#rsz=...) or raw Ruleset JSON:");
+      if (!raw?.trim()) return;
+      const jsonStr = await parseRulesetLinkOrJson(raw.trim());
+      if (!jsonStr) {
+        window.alert("Could not parse ruleset link or JSON.");
+        return;
+      }
+      const parsed = JSON.parse(jsonStr) as Ruleset;
+      const ta = document.getElementById("ruleset-json") as HTMLTextAreaElement | null;
+      if (ta) ta.value = JSON.stringify(parsed, null, 2);
+      const presetSel = document.getElementById("mp-vs-preset") as HTMLSelectElement | null;
+      if (presetSel) presetSel.value = "custom-studio";
+      this.showCallout(`IMPORTED: ${(parsed.name || "CUSTOM").toUpperCase()}`);
+    });
+  }
+
+  private openRulesetStudioFrom(origin: "menu" | "play" | "multiplayer"): void {
+    this.rulesetReturnTab = origin;
+    const btn = document.getElementById("btn-ruleset-back");
+    if (btn) {
+      btn.textContent =
+        origin === "play"
+          ? "← Back to Free Play"
+          : origin === "multiplayer"
+            ? "← Back to Lobby"
+            : "← Menu";
+    }
+    this.switchTab("ruleset");
+  }
+
+  private appendQuickplayChat(line: string): void {
+    const log = document.getElementById("tower-chat-log");
+    if (!log) return;
+    log.textContent = (log.textContent ? log.textContent + "\n" : "") + line;
+    log.scrollTop = log.scrollHeight;
+  }
+
+  private initQuickplayBots(): void {
+    // Always 5-10 active bots named quickplay_bot_x climbing alongside the player!
+    const count = 8;
+    this.quickplayBots = Array.from({ length: count }, (_, i) => ({
+      name: `quickplay_bot_${i + 1}`,
+      altitude: Math.round(Math.random() * 140),
+      floor: 1,
+      rateMps: 1.8 + (i % 5) * 0.85 + Math.random() * 0.6,
+      alive: true,
+      respawnMs: 0,
+    }));
+    for (const b of this.quickplayBots) {
+      b.floor = floorForAltitude(b.altitude).floor;
+    }
+    const log = document.getElementById("tower-chat-log");
+    if (log) log.textContent = "";
+    this.appendQuickplayChat(`[SYSTEM] Joined Live Quickplay Room (${count} climbers online)`);
+    this.appendQuickplayChat(`quickplay_bot_1: glhf climbing!`);
   }
 
   private clearAllModeFlags(): void {
@@ -433,6 +568,10 @@ class AltFTetraApp {
     this.updateTowerHud();
     const fp = document.getElementById("freeplay-tools");
     if (fp) fp.style.display = "none";
+    const campObj = document.getElementById("campaign-objective-panel");
+    if (campObj) campObj.style.display = "none";
+    const towerSide = document.getElementById("tower-side-panel");
+    if (towerSide) towerSide.style.display = "none";
     const wp = document.getElementById("mp-winprob-badge");
     if (wp) wp.style.display = "none";
     const bs = document.getElementById("board-stage");
@@ -440,36 +579,115 @@ class AltFTetraApp {
     document.getElementById("roguelike-modal")?.classList.remove("open");
   }
 
-  private startTowerClimb(): void {
+  private startTowerClimb(customSeedHex?: string, isDaily = false, isLiveRoom = false): void {
     this.clearAllModeFlags();
     this.isTowerRun = true;
+    this.towerIsDailyRun = isDaily;
+    this.towerIsLiveRoom = isLiveRoom;
     this.towerAltitude = 0;
     this.towerFloor = 1;
+    this.towerHype = 0;
+    this.towerHypersurgeMs = 0;
+    this.towerGuardianMs = 18000;
+    this.quickplayBotTickMs = 0;
+    if (isLiveRoom) {
+      this.initQuickplayBots();
+    } else {
+      this.quickplayBots = [];
+    }
     const f1 = TOWER_FLOORS[0];
     const rs = buildTowerRuleset(1, this.towerActiveMods);
     this.returnTab = "quickplay";
     this.setChessTurnState(0, true);
-    this.resetMatch(randomSeedHex(), JSON.stringify(rs, null, 2), null, null, null, null);
+    this.resetMatch(customSeedHex ?? randomSeedHex(), JSON.stringify(rs, null, 2), null, null, null, null);
     this.updateTowerHud();
     this.switchTab("play");
     musicPlayer.playTrackById(f1.trackId);
-    this.showCallout(`ALT-TOWER · F1 ${f1.name.toUpperCase()}`);
+    this.showCallout(
+      isLiveRoom
+        ? `LIVE QUICKPLAY · F1 ${f1.name.toUpperCase()}`
+        : isDaily
+          ? `DAILY TOWER · F1 ${f1.name.toUpperCase()}`
+          : `ALT-TOWER · F1 ${f1.name.toUpperCase()}`
+    );
   }
 
   private updateTowerHud(): void {
     const bar = document.getElementById("tower-hud-bar");
+    const side = document.getElementById("tower-side-panel");
     if (!bar) return;
     if (!this.isTowerRun) {
       bar.style.display = "none";
+      if (side) side.style.display = "none";
       return;
     }
     const f = TOWER_FLOORS.find((x) => x.floor === this.towerFloor) ?? TOWER_FLOORS[0];
-    const mult = computeModsMultiplier(this.towerActiveMods);
+    const nextF = nextFloorTarget(f.floor);
+    const modMult = computeModsMultiplier(this.towerActiveMods);
+    const hypeMult = this.towerHypersurgeMs > 0 ? 2.0 : 1 + (this.towerHype / 100) * 0.75;
+    const totalMult = modMult * hypeMult;
+    const medal = getTowerMedal(this.towerAltitude);
+
     bar.style.display = "flex";
     document.getElementById("tower-hud-floor")!.textContent = `F${f.floor} · ${f.name}`;
     document.getElementById("tower-hud-alt")!.textContent = `${this.towerAltitude.toFixed(1)}m`;
-    document.getElementById("tower-hud-mult")!.textContent = `×${mult.toFixed(2)}`;
+    document.getElementById("tower-hud-mult")!.textContent = `×${totalMult.toFixed(2)}`;
     document.getElementById("tower-hud-track")!.textContent = `♪ ${f.trackLabel}`;
+
+    if (side) {
+      side.style.display = "block";
+      document.getElementById("tower-side-floor")!.textContent = `${this.towerIsDailyRun ? "★ DAILY · " : ""}F${f.floor} · ${f.name}`;
+      const medalEl = document.getElementById("tower-side-medal")!;
+      medalEl.textContent = medal.label;
+      medalEl.style.color = medal.color;
+      document.getElementById("tower-side-alt")!.textContent = `${this.towerAltitude.toFixed(1)}m  (Best: ${this.towerRecord.bestAltitude.toFixed(1)}m)`;
+      const floorSpan = nextF ? Math.max(1, nextF.minAltitude - f.minAltitude) : 1;
+      const pct = nextF ? Math.max(0, Math.min(100, ((this.towerAltitude - f.minAltitude) / floorSpan) * 100)) : 100;
+      (document.getElementById("tower-floor-progress") as HTMLElement).style.width = `${pct.toFixed(1)}%`;
+      document.getElementById("tower-side-next")!.textContent = nextF
+        ? `Next: F${nextF.floor} ${nextF.name} (${nextF.minAltitude}m)`
+        : "SUMMIT FLOOR REACHED!";
+
+      const hypeLabel = document.getElementById("tower-hype-label")!;
+      hypeLabel.textContent = this.towerHypersurgeMs > 0
+        ? `★ HYPERSURGE ${(this.towerHypersurgeMs / 1000).toFixed(1)}s`
+        : `HYPE ${Math.round(this.towerHype)}%`;
+      hypeLabel.style.color = this.towerHypersurgeMs > 0 ? "#fde047" : "var(--text)";
+      document.getElementById("tower-side-mult")!.textContent = `×${totalMult.toFixed(2)}`;
+      const hypeFill = document.getElementById("tower-hype-fill") as HTMLElement;
+      hypeFill.style.width = `${this.towerHypersurgeMs > 0 ? 100 : Math.min(100, this.towerHype)}%`;
+      hypeFill.classList.toggle("hypersurge", this.towerHypersurgeMs > 0);
+
+      const gEl = document.getElementById("tower-side-guardian")!;
+      gEl.textContent = this.towerFloor >= 3
+        ? `Guardian Wave in ${(Math.max(0, this.towerGuardianMs) / 1000).toFixed(1)}s (cancel for +20m!)`
+        : "Guardian Waves activate at Floor 3";
+
+      const modNames = Array.from(this.towerActiveMods)
+        .map((id) => TOWER_MODS.find((m) => m.id === id)?.code)
+        .filter(Boolean);
+      document.getElementById("tower-side-mods")!.textContent = modNames.length > 0
+        ? `Active Mods: ${modNames.join(" · ")}`
+        : "No Mods · Clean Climb";
+
+      const liveSec = document.getElementById("tower-live-section");
+      if (liveSec) {
+        liveSec.style.display = this.towerIsLiveRoom ? "block" : "none";
+        if (this.towerIsLiveRoom) {
+          const rows = [
+            { name: "YOU", altitude: this.towerAltitude, floor: this.towerFloor, isMe: true, alive: true },
+            ...this.quickplayBots.map((b) => ({ name: b.name, altitude: b.altitude, floor: b.floor, isMe: false, alive: b.alive })),
+          ].sort((a, b) => b.altitude - a.altitude);
+          const listEl = document.getElementById("tower-live-standings")!;
+          listEl.innerHTML = rows
+            .map(
+              (r, idx) =>
+                `<div style="display:flex;justify-content:space-between;${r.isMe ? "color:#fde047;font-weight:700" : r.alive ? "color:var(--text)" : "color:var(--muted);opacity:0.55"}"><span>#${idx + 1} ${r.name}</span><span>F${r.floor} · ${r.altitude.toFixed(0)}m</span></div>`
+            )
+            .join("");
+        }
+      }
+    }
   }
 
   public getRuleset(): Ruleset {
@@ -639,6 +857,69 @@ class AltFTetraApp {
       hintBox.textContent = "";
     }
     this.updatePuzzleObjectivePanel();
+    this.updateCampaignObjectivePanel();
+  }
+
+  /** Renders live Campaign Mission Objective, 2★/3★ criteria, and Fail Rule beside the centered board. */
+  private updateCampaignObjectivePanel(snap?: RenderSnapshot): void {
+    const panel = document.getElementById("campaign-objective-panel");
+    if (!panel) return;
+    const m = this.activeMission;
+    if (!m) {
+      panel.style.display = "none";
+      return;
+    }
+    panel.style.display = "block";
+    document.getElementById("camp-obj-title")!.textContent = `${m.planetName} · ${m.regionName}`;
+    const rankLabel =
+      m.biome === "solaris"
+        ? "★ HYPERION STAR · BEYOND HARDEST"
+        : m.pack === "easy"
+          ? "EASY · A RANK"
+          : m.pack === "normal"
+            ? "NORMAL · S+–SS"
+            : "EXPERT · X–X+";
+    document.getElementById("camp-obj-rank")!.textContent = rankLabel;
+
+    const failEl = document.getElementById("camp-obj-fail")!;
+    failEl.textContent = m.failureMode ? `⚠ Fail Rule: ${m.failureMode.label}` : "Fail Rule: Top-Out";
+    failEl.style.color = m.failureMode ? "#f87171" : "var(--muted)";
+
+    const wc = this.ruleset.win_condition;
+    const lines = snap?.stats.lines_cleared ?? 0;
+    const gCleared = snap?.stats.garbage_lines_cleared ?? 0;
+    const items: { text: string; done: boolean }[] = [];
+
+    if (snap?.sentinel) {
+      items.push({
+        text: `Defeat ${snap.sentinel.name} (${snap.sentinel.hp}/${snap.sentinel.max_hp} HP)`,
+        done: snap.sentinel.hp === 0,
+      });
+    } else if (wc.type === "sprint_lines") {
+      const target = Number(wc.target_lines ?? 0);
+      items.push({ text: `Clear ${target} lines (${lines}/${target})`, done: lines >= target });
+    } else if (wc.type === "cheese_race") {
+      const target = Number(wc.target_garbage_lines ?? 0);
+      items.push({ text: `Dig ${target} garbage (${gCleared}/${target})`, done: gCleared >= target });
+    } else if (wc.type === "blitz_ticks") {
+      const maxT = Number(wc.max_ticks ?? 0);
+      const remSec = Math.max(0, (maxT - (snap?.tick ?? 0)) / Math.max(1, this.ruleset.tick_rate_hz));
+      items.push({ text: `Survive Blitz (${remSec.toFixed(1)}s left)`, done: remSec <= 0 });
+    } else if (Array.isArray(this.ruleset.mechanics?.sculptor_target_rows) && this.ruleset.mechanics.sculptor_target_rows.length > 0) {
+      items.push({ text: "Match glowing Sculptor silhouette", done: snap?.status === "won" });
+    } else {
+      items.push({ text: m.title, done: snap?.status === "won" });
+    }
+
+    const star2Ok = snap ? checkCriteria(m.twoStar, snap) : false;
+    const star3Ok = snap ? checkCriteria(m.threeStar, snap) : false;
+    items.push({ text: `★★ ${m.twoStar.label}`, done: star2Ok && snap?.status === "won" });
+    items.push({ text: `★★★ ${m.threeStar.label}`, done: star3Ok && snap?.status === "won" });
+
+    document.getElementById("camp-obj-list")!.innerHTML = items
+      .map((it) => `<li class="${it.done ? "done" : ""}">${it.text}</li>`)
+      .join("");
+    document.getElementById("camp-obj-mods")!.textContent = m.briefing;
   }
 
   private updatePuzzleObjectivePanel(snap?: RenderSnapshot): void {
@@ -898,7 +1179,7 @@ class AltFTetraApp {
       stage.classList.toggle("paint-active", this.freePlayPaintMode);
     });
     document.getElementById("btn-fp-rules")!.addEventListener("click", () => {
-      this.switchTab("ruleset");
+      this.openRulesetStudioFrom("play");
     });
 
     document.querySelectorAll<HTMLButtonElement>("#fp-queue-picker [data-fp-piece]").forEach((btn) => {
@@ -2839,6 +3120,12 @@ class AltFTetraApp {
         }
       } else if (ev.type === "garbage_received") {
         if (!this.reducedMotion) this.nudgeY = -5;
+      } else if (ev.type === "garbage_canceled") {
+        if (this.isTowerRun && !this.playbackMode && (ev.lines ?? 0) >= 2 && this.towerFloor >= 3) {
+          this.towerAltitude += 12;
+          this.showCallout("GUARDIAN COUNTER! +12m");
+          this.updateTowerHud();
+        }
       } else if (ev.type === "boss_attack") {
         this.showCallout(`WAVE +${ev.lines ?? 0}`);
       } else if (ev.type === "boss_defeated") {
@@ -2896,8 +3183,22 @@ class AltFTetraApp {
           this.queueIncomingGarbage(ev.count ?? 1);
         }
         if (this.isTowerRun && !this.playbackMode) {
-          const mult = computeModsMultiplier(this.towerActiveMods);
-          const gain = ((ev.attack_sent ?? 0) * 8 + (ev.count ?? 0) * 2.5) * mult;
+          // Build Hype Momentum on clears, Spins, Quads, and B2B/Combos!
+          const hypeGain =
+            (ev.count ?? 1) * 7 +
+            (ev.spin && ev.spin !== "none" ? 14 : 0) +
+            ((ev.count ?? 0) >= 4 ? 16 : 0) +
+            Math.min(18, (ev.combo ?? 0) * 4 + (ev.b2b ?? 0) * 3);
+          this.towerHype = Math.min(100, this.towerHype + hypeGain);
+          if (this.towerHype >= 100 && this.towerHypersurgeMs <= 0) {
+            this.towerHypersurgeMs = 10000;
+            this.towerAltitude += 9;
+            this.showCallout("★ HYPERSURGE! ×2.0 CLIMB (+9m)");
+          }
+          const modMult = computeModsMultiplier(this.towerActiveMods);
+          const hypeMult = this.towerHypersurgeMs > 0 ? 2.0 : 1 + (this.towerHype / 100) * 0.75;
+          // 40% nerfed climbing speed for balanced progression
+          const gain = ((ev.attack_sent ?? 0) * 8 + (ev.count ?? 0) * 2.5) * 0.6 * modMult * hypeMult;
           this.towerAltitude += gain;
           const nextFloor = floorForAltitude(this.towerAltitude);
           if (nextFloor.floor > this.towerFloor) {
@@ -3090,6 +3391,56 @@ class AltFTetraApp {
           }
         }
 
+        // ALT-TOWER Live Hype Drain, HYPERSURGE Timer & Guardian Surge Waves
+        if (this.isTowerRun && !this.paused && !this.playbackMode && snap.status === "playing") {
+          if (this.towerHypersurgeMs > 0) {
+            this.towerHypersurgeMs = Math.max(0, this.towerHypersurgeMs - dt);
+            if (this.towerHypersurgeMs === 0) this.towerHype = 35;
+          } else {
+            this.towerHype = Math.max(0, this.towerHype - (dt / 1000) * 2.2);
+          }
+          if (this.towerFloor >= 3) {
+            this.towerGuardianMs -= dt;
+            if (this.towerGuardianMs <= 0) {
+              const waveLines = Math.min(4, 2 + Math.floor(this.towerFloor / 5));
+              this.towerGuardianMs = Math.max(11000, 20000 - this.towerFloor * 550);
+              this.queueIncomingGarbage(waveLines);
+              this.showCallout(`GUARDIAN WAVE +${waveLines}L!`);
+            }
+          }
+          if (this.towerIsLiveRoom) {
+            this.quickplayBotTickMs += dt;
+            if (this.quickplayBotTickMs >= 500) {
+              const sec = this.quickplayBotTickMs / 1000;
+              this.quickplayBotTickMs = 0;
+              for (const b of this.quickplayBots) {
+                if (!b.alive) {
+                  b.respawnMs -= sec * 1000;
+                  if (b.respawnMs <= 0) {
+                    b.alive = true;
+                    b.altitude = 0;
+                    b.floor = 1;
+                    this.appendQuickplayChat(`${b.name} started a new climb!`);
+                  }
+                  continue;
+                }
+                b.altitude += b.rateMps * 0.6 * sec * (0.75 + Math.random() * 0.5);
+                const nf = floorForAltitude(b.altitude).floor;
+                if (nf > b.floor) {
+                  b.floor = nf;
+                  if (nf % 3 === 0) this.appendQuickplayChat(`${b.name} reached Floor ${nf}!`);
+                }
+                if (b.altitude > 400 && Math.random() < 0.004 * b.floor) {
+                  b.alive = false;
+                  b.respawnMs = 3500;
+                  this.appendQuickplayChat(`${b.name} topped out at ${b.altitude.toFixed(0)}m!`);
+                }
+              }
+            }
+          }
+          this.updateTowerHud();
+        }
+
         // Check Campaign Failure Modes
         if (this.activeMission && !this.missionFailedReason && !this.playbackMode) {
           const fail = checkMissionFailure(this.activeMission, snap, stepEvents, this.hadB2b);
@@ -3116,6 +3467,7 @@ class AltFTetraApp {
         });
         this.updateBossStrip(snap);
         if (this.activePuzzle) this.updatePuzzleObjectivePanel(snap);
+        if (this.activeMission) this.updateCampaignObjectivePanel(snap);
 
         // Downstack Combo strict failure: EVERY piece placed must clear a line to sustain the combo!
         if (

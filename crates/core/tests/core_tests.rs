@@ -699,3 +699,48 @@ fn per_attack_garbage_messiness_and_strict_finesse_fault() {
         "expected FinesseFaultRepeat with exact optimal=0 and piece_idx, got {fevs:?}"
     );
 }
+
+#[test]
+fn tetra_league_s2_all_mini_and_surge_system() {
+    let s2_json = include_str!("../../../rulesets/tetra-league-s2.json");
+    let rs = Ruleset::from_json(s2_json).unwrap();
+    let mut st = GameState::new(rs, test_seed()).unwrap();
+
+    // 1. Reaching B2B x4 via 4 Quads activates Surge (surge_bank == 4), and breaking B2B with a Single unleashes +4 Surge!
+    for q in 0..4 {
+        for y in 0..6 {
+            for x in 0..10 {
+                st.board.set(x, y, Cell::Empty);
+            }
+        }
+        for y in 0..4 {
+            for x in 0..9 {
+                st.board.set(x, y, Cell::Garbage);
+            }
+        }
+        st.board.set(0, 4, Cell::Garbage); // prevent PC so we test pure Quad + Surge
+        st.set_active_piece_for_test(0, 8, 5, 3); // orient 3 has x=+1 -> fills col 9 rows 0..3
+        st.step(InputFrame::new(InputFrame::HARD_DROP));
+        assert_eq!(st.b2b_count, q + 1);
+    }
+    assert_eq!(st.surge_bank, 4, "B2B x4 must activate Season 2 Surge with surge_bank = 4");
+
+    // Break B2B with a Single clear -> unleashes 4 lines of Surge attack!
+    for y in 0..6 {
+        for x in 0..10 {
+            st.board.set(x, y, Cell::Empty);
+        }
+    }
+    for x in 0..6 {
+        st.board.set(x, 0, Cell::Garbage);
+    }
+    st.board.set(0, 1, Cell::Garbage); // prevent PC
+    st.set_active_piece_for_test(0, 6, 4, 0); // horizontal I-piece fills cols 6..9 on row 0
+    let evs = st.step(InputFrame::new(InputFrame::HARD_DROP));
+    let atk = evs.iter().find_map(|e| match e {
+        SimEvent::LinesCleared { attack_sent, .. } => Some(*attack_sent),
+        _ => None,
+    }).unwrap_or(0);
+    assert!(atk >= 4, "breaking B2B x4 must unleash Surge (>= 4 attack), got {atk}");
+    assert_eq!(st.surge_bank, 0, "surge_bank must reset to 0 after unleashing Surge");
+}

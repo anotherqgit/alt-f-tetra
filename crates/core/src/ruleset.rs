@@ -513,6 +513,9 @@ pub enum SpinDetectionMode {
     /// T-spin sends full attack + increments B2B; non-T immobile all-spin sends 0 attack, +0 B2B, but preserves active B2B.
     #[serde(rename = "t_spin_plus_all_spin")]
     TSpinPlusAllSpin,
+    /// TETR.IO Season 2 All-Mini: T-spins use 3-corner (Full/Mini), Quads are Full, and all non-T immobile spins are Mini (incrementing B2B & Surge).
+    #[serde(rename = "all_mini")]
+    AllMini,
 }
 
 /// Gravity curve driven by integer fixed-point Q16.16 rows-per-tick.
@@ -567,6 +570,9 @@ pub struct CombatConfig {
     pub attack_table: AttackTable,
     pub b2b_chaining: bool,
     pub combo_table: Vec<u32>,
+    /// TETR.IO Season 2 Combo Multiplier: when true, non-zero base clears scale by (4 + combo) / 4 in exact integer math.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub combo_multiplier: bool,
     /// Integer percentage 0..=100 controlling how frequently garbage hole column changes between lines.
     pub garbage_messiness: u8,
     /// When true, all lines in a single attack clear share one clean hole column, and the hole

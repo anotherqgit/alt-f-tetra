@@ -111,7 +111,7 @@
   "rotation": {
     "kick_table": { "type": "srs_plus" },
     "allow_180": true,
-    "spin_detection": "immobile_all_pieces"
+    "spin_detection": "all_mini"
   },
   "gravity": {
     "mode": "ticks",
@@ -142,13 +142,14 @@
       "b2b_bonus": 1,
       "perfect_clear_bonus": 5
     },
-    "b2b_chaining": true,
-    "combo_table": [0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 4],
-    "garbage_messiness": 30,
+    "b2b_chaining": false,
+    "combo_table": [0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 5],
+    "combo_multiplier": true,
+    "garbage_messiness": 100,
     "messiness_per_attack": true,
     "garbage_delay_ticks": 30,
-    "garbage_cap_per_frame": 8,
-    "passthrough": "limited",
+    "garbage_cap_per_frame": 4,
+    "passthrough": "none",
     "canceling": true
   },
   "win_condition": { "type": "last_standing" },
@@ -156,6 +157,7 @@
   "mechanics": {
     "surge_b2b_bank": true,
     "sudden_death_ticks": 7200,
+    "sd_uncaps_garbage": true,
     "garbage_holes_per_line": 1
   }
 }
