@@ -152,6 +152,11 @@ impl WasmGame {
             .map(|c| match *c {
                 Cell::Empty => 0u16,
                 Cell::Piece(id) => id.saturating_add(1),
+                Cell::IceGarbage => 65527u16,
+                Cell::HeavyGarbage => 65528u16,
+                Cell::SparkGarbage => 65529u16,
+                Cell::StealthGarbage => 65530u16,
+                Cell::ShiftGarbage => 65531u16,
                 Cell::Divider => 65532u16,
                 Cell::Bomb => 65533u16,
                 Cell::ArmoredGarbage => 65534u16,

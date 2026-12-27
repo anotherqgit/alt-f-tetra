@@ -20,6 +20,16 @@ pub enum Cell {
     Bomb,
     /// Indestructible split-board divider column.
     Divider,
+    /// Frozen Ice garbage (2-hit thaw + slippery floor).
+    IceGarbage,
+    /// Heavy Gravity-Well garbage (doubles gravity while present on board).
+    HeavyGarbage,
+    /// Spark Counter garbage (+1 bonus counter-attack when cleared).
+    SparkGarbage,
+    /// Stealth Phantom garbage (visually hides its hole).
+    StealthGarbage,
+    /// Shifting garbage (hole shifts horizontally every 3 locks).
+    ShiftGarbage,
 }
 
 impl Cell {
@@ -236,9 +246,19 @@ impl Board {
     /// Removes the bottom-most row if it contains any garbage (Vampire Heal mechanic).
     pub fn heal_bottom_garbage_row(&mut self) -> bool {
         let w = self.width;
-        let has_g = self.cells[0..w]
-            .iter()
-            .any(|c| matches!(c, Cell::Garbage | Cell::ArmoredGarbage | Cell::Bomb));
+        let has_g = self.cells[0..w].iter().any(|c| {
+            matches!(
+                c,
+                Cell::Garbage
+                    | Cell::ArmoredGarbage
+                    | Cell::Bomb
+                    | Cell::IceGarbage
+                    | Cell::HeavyGarbage
+                    | Cell::SparkGarbage
+                    | Cell::StealthGarbage
+                    | Cell::ShiftGarbage
+            )
+        });
         if !has_g {
             return false;
         }
@@ -317,11 +337,13 @@ impl Board {
             if !full {
                 continue;
             }
-            let has_armor = row.iter().any(|c| matches!(c, Cell::ArmoredGarbage));
+            let has_armor = row
+                .iter()
+                .any(|c| matches!(c, Cell::ArmoredGarbage | Cell::IceGarbage));
             if has_armor {
-                // Crack all ArmoredGarbage in this row to normal Garbage; row stays for a second clear!
+                // Crack ArmoredGarbage / thaw IceGarbage into normal Garbage; row stays for a second clear!
                 for col in 0..w {
-                    if matches!(self.cells[start + col], Cell::ArmoredGarbage) {
+                    if matches!(self.cells[start + col], Cell::ArmoredGarbage | Cell::IceGarbage) {
                         self.cells[start + col] = Cell::Garbage;
                     }
                 }
@@ -359,11 +381,23 @@ impl Board {
             if matched {
                 color_match_rows += 1;
             }
-            if row
-                .iter()
-                .any(|c| matches!(c, Cell::Garbage | Cell::Bomb | Cell::ArmoredGarbage))
-            {
+            if row.iter().any(|c| {
+                matches!(
+                    c,
+                    Cell::Garbage
+                        | Cell::Bomb
+                        | Cell::ArmoredGarbage
+                        | Cell::IceGarbage
+                        | Cell::HeavyGarbage
+                        | Cell::SparkGarbage
+                        | Cell::StealthGarbage
+                        | Cell::ShiftGarbage
+                )
+            }) {
                 garbage_rows_cleared += 1;
+            }
+            if row.iter().any(|c| matches!(c, Cell::SparkGarbage)) {
+                color_match_rows += 1; // Reuse bonus counter: Spark garbage grants +1 counter-attack!
             }
             row_removed[y] = true;
             cleared_rows.push(y);
@@ -528,6 +562,102 @@ impl Board {
         overflow
     }
 
+    /// Returns true if any HeavyGarbage cell is currently on the board (2x gravity).
+    pub fn has_heavy_garbage(&self) -> bool {
+        self.cells.iter().any(|c| matches!(c, Cell::HeavyGarbage))
+    }
+
+    /// Returns true if any IceGarbage cell is currently on the board (slippery).
+    pub fn has_ice_garbage(&self) -> bool {
+        self.cells.iter().any(|c| matches!(c, Cell::IceGarbage))
+    }
+
+    /// Shifts all rows containing ShiftGarbage right by 1 column (preserving Divider cells).
+    pub fn shift_shifting_garbage_rows(&mut self) {
+        let w = self.width;
+        if w <= 1 {
+            return;
+        }
+        for y in 0..self.total_height() {
+            let row = y * w;
+            let is_shift = self.cells[row..row + w]
+                .iter()
+                .any(|c| matches!(c, Cell::ShiftGarbage));
+            if !is_shift
+                || self.cells[row..row + w]
+                    .iter()
+                    .any(|c| matches!(c, Cell::Divider))
+            {
+                continue;
+            }
+            let last_c = self.cells[row + w - 1];
+            for x in (1..w).rev() {
+                self.cells[row + x] = self.cells[row + x - 1];
+            }
+            self.cells[row] = last_c;
+        }
+    }
+
+    /// Inserts garbage rows with a custom cell fill type (for all 5 new garbage types).
+    pub fn push_typed_garbage_rows(
+        &mut self,
+        rows_spec: &[(Vec<usize>, Cell, Option<usize>)],
+    ) -> bool {
+        let count = rows_spec.len();
+        if count == 0 {
+            return false;
+        }
+        let w = self.width;
+        let total_h = self.total_height();
+        let mut overflow = false;
+        let check_start = total_h.saturating_sub(count);
+        for y in check_start..total_h {
+            let start = y * w;
+            if self.cells[start..start + w]
+                .iter()
+                .any(|c| c.is_occupied() && !matches!(c, Cell::Divider))
+            {
+                overflow = true;
+                break;
+            }
+        }
+        if count < total_h {
+            for y in (count..total_h).rev() {
+                let src_start = (y - count) * w;
+                let dst_start = y * w;
+                for col in 0..w {
+                    if matches!(self.cells[dst_start + col], Cell::Divider) {
+                        continue;
+                    }
+                    self.cells[dst_start + col] = self.cells[src_start + col];
+                    self.cell_lock_tick[dst_start + col] = self.cell_lock_tick[src_start + col];
+                    self.cell_lock_gen[dst_start + col] = self.cell_lock_gen[src_start + col];
+                }
+            }
+        }
+        let rows_to_write = count.min(total_h);
+        for i in 0..rows_to_write {
+            let y = rows_to_write - 1 - i;
+            let (holes, fill_cell, bomb_col) = &rows_spec[i];
+            let start = y * w;
+            for col in 0..w {
+                if matches!(self.cells[start + col], Cell::Divider) {
+                    continue;
+                }
+                self.cell_lock_tick[start + col] = 0;
+                self.cell_lock_gen[start + col] = 0;
+                if holes.contains(&col) {
+                    self.cells[start + col] = Cell::Empty;
+                } else if *bomb_col == Some(col) {
+                    self.cells[start + col] = Cell::Bomb;
+                } else {
+                    self.cells[start + col] = *fill_cell;
+                }
+            }
+        }
+        overflow
+    }
+
     /// Inserts single-hole garbage rows (backwards-compatible helper).
     pub fn push_garbage_lines(&mut self, hole_columns: &[usize]) -> bool {
         let spec: Vec<(Vec<usize>, bool, Option<usize>)> = hole_columns
@@ -594,6 +724,11 @@ impl Board {
                 Cell::ArmoredGarbage => hasher.update([3u8, 0u8, 0u8]),
                 Cell::Bomb => hasher.update([4u8, 0u8, 0u8]),
                 Cell::Divider => hasher.update([5u8, 0u8, 0u8]),
+                Cell::IceGarbage => hasher.update([6u8, 0u8, 0u8]),
+                Cell::HeavyGarbage => hasher.update([7u8, 0u8, 0u8]),
+                Cell::SparkGarbage => hasher.update([8u8, 0u8, 0u8]),
+                Cell::StealthGarbage => hasher.update([9u8, 0u8, 0u8]),
+                Cell::ShiftGarbage => hasher.update([10u8, 0u8, 0u8]),
             }
         }
     }

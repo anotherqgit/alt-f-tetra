@@ -10,7 +10,8 @@ use crate::kicks::{kick_offsets, RotationDir};
 use crate::randomizer::PieceRandomizer;
 use crate::rng::{DeterministicRng, DOMAIN_GARBAGE_STREAM, DOMAIN_PIECE_STREAM};
 use crate::ruleset::{
-    Coord, LockResetMode, PassthroughMode, Ruleset, RulesetError, SpinDetectionMode, WinCondition,
+    Coord, KickTableConfig, LockResetMode, PassthroughMode, Ruleset, RulesetError,
+    SpinDetectionMode, WinCondition,
 };
 use crate::scenario::{ScenarioConfig, SentinelState};
 
@@ -122,6 +123,10 @@ pub enum SimEvent {
         complexity: u32,
         attack_sent: u32,
     },
+    FinesseFaultRepeat {
+        moves_used: u32,
+        max_moves: u32,
+    },
 }
 
 /// Cumulative match statistics tracked deterministically inside `GameState`.
@@ -179,6 +184,7 @@ pub struct GameState {
     pub combo_shield_left: u32,
     pub ticks_since_b2b: u32,
     pub gravity_freeze_ticks: u32,
+    pub hold_charge_count: u32,
     pub arrangements_completed: u32,
     pub arrangement_cells: Vec<(usize, usize)>,
     pub stats: GameStats,
@@ -284,6 +290,7 @@ impl GameState {
             combo_shield_left: 0,
             ticks_since_b2b: 0,
             gravity_freeze_ticks: 0,
+            hold_charge_count: 0,
             arrangements_completed: 0,
             arrangement_cells: Vec::new(),
             stats: GameStats::default(),
@@ -657,6 +664,18 @@ impl GameState {
                 if self.ruleset.mechanics.double_gravity_on_combo && self.combo > 0 {
                     base_g = base_g.saturating_mul_int(2);
                 }
+                if self.board.has_heavy_garbage() {
+                    base_g = base_g.saturating_mul_int(2);
+                }
+                let pulse_iv = self.ruleset.mechanics.gravity_pulse_interval_ticks;
+                if pulse_iv > 0 {
+                    let phase = (self.tick / (pulse_iv as u64)) % 2;
+                    base_g = if phase == 0 {
+                        Fixed16::ZERO
+                    } else {
+                        Fixed16::from_int(20)
+                    };
+                }
                 if self.ruleset.mechanics.sticky_walls {
                     let offsets = &self.ruleset.pieces[active.piece_idx].orientations[active.rotation as usize];
                     let touching_wall = !self.board.can_place_ex(offsets, active.x - 1, active.y, false, self.effective_ceiling)
@@ -707,13 +726,24 @@ impl GameState {
             }
         }
 
-        // 6. Lock Timer check (0-tick instant lock when `lock_on_ground_instant == true`)
+        // 6. Lock Timer check (0-tick instant lock or shrinking lock delay per 10 lines)
         if self.is_active_grounded() {
-            let lock_limit = if self.ruleset.mechanics.lock_on_ground_instant {
+            let base_lock = if self.ruleset.mechanics.lock_on_ground_instant {
                 1
             } else {
-                self.ruleset.lock.lock_delay_ticks
+                let shrink = self.ruleset.mechanics.lock_delay_shrink_per_10_lines;
+                if shrink > 0 {
+                    let steps = (self.stats.lines_cleared / 10) as u32;
+                    self.ruleset
+                        .lock
+                        .lock_delay_ticks
+                        .saturating_sub(steps.saturating_mul(shrink))
+                        .max(6)
+                } else {
+                    self.ruleset.lock.lock_delay_ticks
+                }
             };
+            let lock_limit = base_lock;
             let should_lock = if let Some(active) = self.active.as_mut() {
                 active.lock_ticks = active.lock_ticks.saturating_add(1);
                 active.lock_ticks >= lock_limit
@@ -861,6 +891,9 @@ impl GameState {
             return;
         };
         self.hold_used_this_turn = true;
+        if self.ruleset.mechanics.hold_charges_attack {
+            self.hold_charge_count = self.hold_charge_count.saturating_add(1);
+        }
         let mut held_idx = current.piece_idx;
         if self.ruleset.mechanics.morph_on_hold && !self.ruleset.pieces.is_empty() {
             held_idx = (held_idx + 1) % self.ruleset.pieces.len();
@@ -948,14 +981,79 @@ impl GameState {
         let from = active.rotation;
         let to = dir.apply(from);
         let piece = &self.ruleset.pieces[piece_idx];
-        let target_offsets = &piece.orientations[to as usize];
-        let kicks = kick_offsets(&self.ruleset.rotation.kick_table, &piece.kick_group, from, to);
-
         let was_grounded = self.is_active_grounded();
         let orig_x = active.x;
         let orig_y = active.y;
         let wrap = self.ruleset.mechanics.wrap_x;
         let ceil = self.effective_ceiling;
+
+        // ALTRS / O-Spin Morphing: rotating an O-piece when grounded or adjacent to a wall/block
+        // morphs it into T (CW), L/J (CCW), or I (180°) using permissive ALTRS kicks!
+        let allow_o_morph = self.ruleset.mechanics.o_spin_morph
+            || matches!(self.ruleset.rotation.kick_table, KickTableConfig::Altrs);
+        if allow_o_morph && piece.name == "O" {
+            let orig_offsets = &piece.orientations[from as usize];
+            let touching = was_grounded
+                || !self.board.can_place_ex(orig_offsets, orig_x - 1, orig_y, wrap, ceil)
+                || !self.board.can_place_ex(orig_offsets, orig_x + 1, orig_y, wrap, ceil);
+            if touching {
+                let target_name = match dir {
+                    RotationDir::Cw => "T",
+                    RotationDir::Ccw => {
+                        if !self.board.can_place_ex(orig_offsets, orig_x - 1, orig_y, wrap, ceil) {
+                            "L"
+                        } else {
+                            "J"
+                        }
+                    }
+                    RotationDir::Flip180 => "I",
+                };
+                if let Some(new_idx) = self.ruleset.pieces.iter().position(|p| p.name == target_name) {
+                    let new_piece = &self.ruleset.pieces[new_idx];
+                    let new_offsets = &new_piece.orientations[to as usize];
+                    let morph_kicks = kick_offsets(&KickTableConfig::Altrs, &new_piece.kick_group, from, to);
+                    for (kick_idx, kick) in morph_kicks.iter().enumerate() {
+                        let nx = if wrap {
+                            self.board.wrap_col(orig_x + kick.x)
+                        } else {
+                            orig_x + kick.x
+                        };
+                        let ny = orig_y + kick.y;
+                        if self.board.can_place_ex(new_offsets, nx, ny, wrap, ceil) {
+                            let active = self.active.as_mut().unwrap();
+                            active.piece_idx = new_idx;
+                            active.x = nx;
+                            active.y = ny;
+                            active.rotation = to;
+                            active.last_action_was_rotation = true;
+                            active.last_kick_index = kick_idx as u8;
+                            active.last_spin = SpinKind::Full;
+                            self.piece_actions_count = self.piece_actions_count.saturating_add(1);
+                            self.piece_rotations_count = self.piece_rotations_count.saturating_add(1);
+                            if was_grounded && self.ruleset.lock.reset_mode == LockResetMode::MoveReset {
+                                if active.lock_resets < self.ruleset.lock.max_lock_resets {
+                                    active.lock_ticks = 0;
+                                    active.lock_resets += 1;
+                                }
+                            }
+                            events.push(SimEvent::PieceRotated {
+                                from,
+                                to,
+                                kick_index: kick_idx as u8,
+                            });
+                            events.push(SimEvent::PieceSpun {
+                                piece_idx: new_idx,
+                                spin: SpinKind::Full,
+                            });
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        let target_offsets = &piece.orientations[to as usize];
+        let kicks = kick_offsets(&self.ruleset.rotation.kick_table, &piece.kick_group, from, to);
 
         for (kick_idx, kick) in kicks.iter().enumerate() {
             let nx = if wrap {
@@ -1107,6 +1205,22 @@ impl GameState {
         let Some(active) = self.active.take() else {
             return;
         };
+
+        // Finesse Repeat Trainer: if finesse_repeat_on_fault is enabled and player exceeded max moves,
+        // DO NOT lock the piece — emit FinesseFaultRepeat and re-spawn the exact same piece!
+        let max_fin = self.ruleset.mechanics.finesse_penalty_max_moves;
+        if self.ruleset.mechanics.finesse_repeat_on_fault
+            && max_fin > 0
+            && self.piece_actions_count > max_fin
+        {
+            events.push(SimEvent::FinesseFaultRepeat {
+                moves_used: self.piece_actions_count,
+                max_moves: max_fin,
+            });
+            self.spawn_piece(active.piece_idx, events);
+            return;
+        }
+
         let offsets = &self.ruleset.pieces[active.piece_idx].orientations[active.rotation as usize];
 
         // Lock-out check: if every cell of the locked piece is completely above visible height
@@ -1141,7 +1255,7 @@ impl GameState {
                 .apply_decay(self.stats.pieces_locked, self.ruleset.mechanics.decay_after_locks);
         }
 
-        // Mirror flip hazard & Earthquake cyclic row shift every N locked pieces
+        // Mirror flip hazard, Earthquake shift, Shifting Garbage, & Queue Reverse every N locked pieces
         let flip_n = self.ruleset.mechanics.flip_board_every_n_pieces;
         if flip_n > 0 && self.stats.pieces_locked % (flip_n as u64) == 0 {
             self.board.flip_horizontal();
@@ -1149,6 +1263,17 @@ impl GameState {
         let quake_n = self.ruleset.mechanics.quake_shift_every_n_pieces;
         if quake_n > 0 && self.stats.pieces_locked % (quake_n as u64) == 0 {
             self.board.quake_shift_right();
+        }
+        if self.stats.pieces_locked % 3 == 0 {
+            self.board.shift_shifting_garbage_rows();
+        }
+        let rev_q = self.ruleset.mechanics.auto_reverse_queue_every_n;
+        if rev_q > 0 && self.stats.pieces_locked % (rev_q as u64) == 0 {
+            let mut v: Vec<usize> = self.next_queue.drain(..).collect();
+            v.reverse();
+            for p in v {
+                self.next_queue.push_back(p);
+            }
         }
         if self.ruleset.mechanics.piece_lock_score_bonus > 0 {
             self.stats.score = self
@@ -1241,20 +1366,32 @@ impl GameState {
                 self.ticks_since_b2b = 0;
             }
 
-            // Vampire heal on Quad+ or Full Spin
+            // Vampire heal on Quad+ or Full Spin, or B2B Heal Threshold
             if self.ruleset.mechanics.vampire_heal_on_clear
                 && (count >= 4 || matches!(spin, SpinKind::Full))
             {
                 self.board.heal_bottom_garbage_row();
             }
+            if self.ruleset.mechanics.heal_on_b2b_level > 0
+                && self.b2b_count >= self.ruleset.mechanics.heal_on_b2b_level
+                && is_b2b_increment
+            {
+                self.board.heal_bottom_garbage_row();
+            }
 
-            // Base attack lookup
+            // Base attack lookup (with optional Quad & Spin Only restriction)
             let table = &self.ruleset.combat.attack_table;
             let base_attack = match spin {
                 SpinKind::Full => lookup_clamped(&table.spin_clears, count as usize),
                 SpinKind::Mini => lookup_clamped(&table.mini_spin_clears, count as usize),
                 SpinKind::AllSpin => 0,
-                SpinKind::None => lookup_clamped(&table.normal_clears, count as usize),
+                SpinKind::None => {
+                    if self.ruleset.mechanics.quad_and_spin_only_attack && count < 4 {
+                        0
+                    } else {
+                        lookup_clamped(&table.normal_clears, count as usize)
+                    }
+                }
             };
 
             let combo_bonus = if spin == SpinKind::AllSpin {
@@ -1276,10 +1413,24 @@ impl GameState {
             let mut raw_attack = if spin == SpinKind::AllSpin {
                 pc_bonus
             } else {
-                base_attack
+                let hold_atk = if self.ruleset.mechanics.hold_charges_attack && self.hold_charge_count >= 4 {
+                    let bonus = self.hold_charge_count / 4;
+                    self.hold_charge_count %= 4;
+                    bonus
+                } else {
+                    0
+                };
+                let mut total = base_attack
                     .saturating_add(b2b_bonus)
                     .saturating_add(combo_bonus)
                     .saturating_add(pc_bonus)
+                    .saturating_add(hold_atk);
+                if self.ruleset.mechanics.high_stack_score_mult_pct != 100
+                    && self.board.highest_occupied_row() >= 10
+                {
+                    total = ((total as u64) * (self.ruleset.mechanics.high_stack_score_mult_pct as u64) / 100) as u32;
+                }
+                total
             };
 
             // Cascade chain, Color-match, Extra Spin, Quad+, Danger Zone, Overdrive & Sudden Death bonuses
@@ -1582,10 +1733,15 @@ impl GameState {
             .min(width.saturating_sub(1).max(1));
         let armor_pct = self.ruleset.mechanics.armored_garbage_chance_pct as u32;
         let bomb_pct = self.ruleset.mechanics.bomb_garbage_chance_pct as u32;
+        let ice_pct = self.ruleset.mechanics.ice_garbage_chance_pct as u32;
+        let heavy_pct = self.ruleset.mechanics.heavy_garbage_chance_pct as u32;
+        let spark_pct = self.ruleset.mechanics.spark_garbage_chance_pct as u32;
+        let stealth_pct = self.ruleset.mechanics.stealth_garbage_chance_pct as u32;
+        let shift_pct = self.ruleset.mechanics.shift_garbage_chance_pct as u32;
         let split_col = self.ruleset.mechanics.split_column;
 
         let mut hole_columns = Vec::with_capacity(to_spawn as usize);
-        let mut rows_spec: Vec<(Vec<usize>, bool, Option<usize>)> =
+        let mut rows_spec: Vec<(Vec<usize>, Cell, Option<usize>)> =
             Vec::with_capacity(to_spawn as usize);
 
         for _ in 0..to_spawn {
@@ -1620,7 +1776,21 @@ impl GameState {
                 }
             }
 
-            let armored = armor_pct > 0 && self.garbage_rng.gen_range(100) < armor_pct;
+            let fill_cell = if armor_pct > 0 && self.garbage_rng.gen_range(100) < armor_pct {
+                Cell::ArmoredGarbage
+            } else if ice_pct > 0 && self.garbage_rng.gen_range(100) < ice_pct {
+                Cell::IceGarbage
+            } else if heavy_pct > 0 && self.garbage_rng.gen_range(100) < heavy_pct {
+                Cell::HeavyGarbage
+            } else if spark_pct > 0 && self.garbage_rng.gen_range(100) < spark_pct {
+                Cell::SparkGarbage
+            } else if stealth_pct > 0 && self.garbage_rng.gen_range(100) < stealth_pct {
+                Cell::StealthGarbage
+            } else if shift_pct > 0 && self.garbage_rng.gen_range(100) < shift_pct {
+                Cell::ShiftGarbage
+            } else {
+                Cell::Garbage
+            };
             let bomb_col = if bomb_pct > 0 && self.garbage_rng.gen_range(100) < bomb_pct {
                 // Place bomb on a non-hole, non-divider column
                 let mut chosen = None;
@@ -1636,10 +1806,10 @@ impl GameState {
                 None
             };
 
-            rows_spec.push((holes, armored, bomb_col));
+            rows_spec.push((holes, fill_cell, bomb_col));
         }
 
-        let overflow = self.board.push_garbage_rows_ex(&rows_spec);
+        let overflow = self.board.push_typed_garbage_rows(&rows_spec);
         self.stats.garbage_received = self
             .stats
             .garbage_received

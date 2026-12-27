@@ -1019,6 +1019,51 @@ code {
   pointer-events: none;
 }
 
+/* MULTIPLAYER LIVE OPPONENT BOARDS (1v1 side-by-side & 3+ multi-player grid) */
+.opp-boards-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+}
+
+.opp-boards-grid.duel-1v1 .opp-board-card canvas {
+  max-height: calc(100vh - 150px);
+  width: auto;
+  height: auto;
+}
+
+.opp-boards-grid.multi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  max-width: 560px;
+  max-height: calc(100vh - 200px);
+  overflow-y: auto;
+  gap: 8px;
+}
+
+.opp-boards-grid.multi-grid .opp-board-card canvas {
+  width: 135px;
+  height: 200px;
+  max-height: 200px;
+}
+
+.opp-board-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px;
+}
+
+.opp-board-card.eliminated {
+  opacity: 0.4;
+}
+
 .hud-stat-checks {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

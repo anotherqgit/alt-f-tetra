@@ -142,6 +142,31 @@
               <h3>Arrangement Rush (7m)</h3>
               <p>Build glowing piece arrangements for 7 minutes! Completed patterns vanish &amp; send escalating attack.</p>
             </button>
+            <button class="mode-card" data-solo="altrs-ospin">
+              <span class="menu-tag">ALTRS + O-SPIN</span>
+              <h3>ALTRS O-Spin Lab</h3>
+              <p>Permissive ALTRS kicks + O-Spin Morphing (rotate O into T/I/L/J!) + All-Spin.</p>
+            </button>
+            <button class="mode-card" data-solo="hazard-gauntlet">
+              <span class="menu-tag">5 GARBAGE TYPES</span>
+              <h3>Hazard Gauntlet</h3>
+              <p>Ice, Heavy 2x-G, Spark Counter, Stealth Hidden-Hole &amp; Shifting Garbage every 3.5s.</p>
+            </button>
+            <button class="mode-card" data-solo="gravity-pulse">
+              <span class="menu-tag">0G / 20G PULSE</span>
+              <h3>Gravity Pulse</h3>
+              <p>Gravity alternates 0G float and 20G snap every 6s + Hold Charge + Queue Reverse.</p>
+            </button>
+            <button class="mode-card" data-solo="glass-ceiling">
+              <span class="menu-tag">HIGH-STACK 2X</span>
+              <h3>Glass Ceiling</h3>
+              <p>Stack above row 10 for 2x score &amp; attack + Overkill Splash + B2B Heal.</p>
+            </button>
+            <button class="mode-card" data-solo="lock-shrink">
+              <span class="menu-tag">ENDGAME 60L</span>
+              <h3>Lock-Delay Shrink</h3>
+              <p>60-line marathon where lock delay shrinks every 10 lines + Quad &amp; Spin Only Attack.</p>
+            </button>
             <button class="mode-card" data-solo="adrenaline-duel">
               <span class="menu-tag">DANGER + SUDDEN DEATH</span>
               <h3>Adrenaline Duel</h3>
@@ -294,10 +319,9 @@
               </div>
             </div>
 
-            <!-- Live Opponent Board + Mid-Game Chat (only shown in Multiplayer) -->
+            <!-- Live Opponent Board(s) + Mid-Game Chat (1v1 side-by-side or 3+ multi-board grid) -->
             <div class="opp-ingame-wrap" id="opp-ingame-wrap" style="display:none">
-              <div class="mono-sm" id="opp-ingame-name">Opponent</div>
-              <canvas id="opp-ingame-canvas" width="240" height="360"></canvas>
+              <div class="opp-boards-grid duel-1v1" id="opp-boards-grid"></div>
               <div class="ingame-chat-box">
                 <pre class="ingame-chat-log" id="ingame-chat-log"></pre>
                 <div class="chat-input-row" style="margin:0">
@@ -376,8 +400,8 @@
         </div>
       </section>
 
-      <!-- 5. SIMPLE MULTIPLAYER ROOM LOBBY -->
-      <section class="screen" id="tab-multiplayer">
+      <!-- 5. SIMPLE MULTIPLAYER ROOM LOBBY (Scrollable for Bots, Public Rooms, & Rules) -->
+      <section class="screen screen-scroll" id="tab-multiplayer">
         <div class="screen-shell">
           <header class="screen-header">
             <button class="btn btn-sm" data-goto="menu">← Menu</button>
@@ -708,6 +732,7 @@
                   <select id="rs-kicks">
                     <option value="srs">Modern (SRS)</option>
                     <option value="srs_plus">Modern+ (SRS+)</option>
+                    <option value="altrs">ALTRS (Permissive + O-Spin Morph)</option>
                     <option value="ars">Classic Arcade (ARS)</option>
                   </select>
                 </label>

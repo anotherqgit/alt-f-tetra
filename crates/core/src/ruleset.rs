@@ -217,6 +217,51 @@ pub struct MechanicsConfig {
     /// 52. Arrangement Crafting: build glowing piece arrangements to consume them & send escalating attack.
     #[serde(default)]
     pub arrangement_mode: bool,
+    /// 53. O-Spin Morph: rotating O-piece when grounded/walled morphs it into T/I/L/J (also auto-on in ALTRS).
+    #[serde(default)]
+    pub o_spin_morph: bool,
+    /// 54. Finesse Repeat on Fault: exceeding `finesse_penalty_max_moves` re-spawns the same piece instead of locking!
+    #[serde(default)]
+    pub finesse_repeat_on_fault: bool,
+    /// 55. Gravity Pulse: alternates between 0G float and 20G snap every N ticks (0 = off).
+    #[serde(default)]
+    pub gravity_pulse_interval_ticks: u32,
+    /// 56. Overkill Splash: excess attack beyond canceling incoming garbage gets +% bonus (0..=200).
+    #[serde(default)]
+    pub overkill_carry_pct: u8,
+    /// 57. B2B Heal Threshold: reaching B2B >= N heals 1 bottom garbage row on every B2B clear (0 = off).
+    #[serde(default)]
+    pub heal_on_b2b_level: u32,
+    /// 58. Queue Reverse: reverses the Next queue order every N locked pieces (0 = off).
+    #[serde(default)]
+    pub auto_reverse_queue_every_n: u32,
+    /// 59. Lock-Delay Shrink: reduces lock delay by K ticks every 10 lines cleared (min 6 ticks).
+    #[serde(default)]
+    pub lock_delay_shrink_per_10_lines: u32,
+    /// 60. Glass Ceiling Bonus: stacking above row 10 multiplies score & attack by X% (default 100).
+    #[serde(default = "default_hundred_u16")]
+    pub high_stack_score_mult_pct: u16,
+    /// 61. Hold-Attack Charge: every 4 Holds adds +1 bonus attack to your next line clear.
+    #[serde(default)]
+    pub hold_charges_attack: bool,
+    /// 62. Quad & Spin Only Attack: normal Singles/Doubles/Triples send 0 base attack.
+    #[serde(default)]
+    pub quad_and_spin_only_attack: bool,
+    /// Garbage Type 1: Frozen Ice Garbage chance % (2-hit thaw + slippery).
+    #[serde(default)]
+    pub ice_garbage_chance_pct: u8,
+    /// Garbage Type 2: Heavy Gravity-Well Garbage chance % (2x gravity while present on board).
+    #[serde(default)]
+    pub heavy_garbage_chance_pct: u8,
+    /// Garbage Type 3: Spark Counter-Garbage chance % (+1 bonus counter-attack when cleared).
+    #[serde(default)]
+    pub spark_garbage_chance_pct: u8,
+    /// Garbage Type 4: Stealth Phantom Garbage chance % (hides hole visually until cleared/touched).
+    #[serde(default)]
+    pub stealth_garbage_chance_pct: u8,
+    /// Garbage Type 5: Shifting Garbage chance % (hole shifts right by 1 every 3 piece locks).
+    #[serde(default)]
+    pub shift_garbage_chance_pct: u8,
 }
 
 fn default_hundred_u16() -> u16 {
@@ -285,6 +330,21 @@ impl Default for MechanicsConfig {
             mirror_piece_spawn: false,
             sudden_death_ticks: 0,
             arrangement_mode: false,
+            o_spin_morph: false,
+            finesse_repeat_on_fault: false,
+            gravity_pulse_interval_ticks: 0,
+            overkill_carry_pct: 0,
+            heal_on_b2b_level: 0,
+            auto_reverse_queue_every_n: 0,
+            lock_delay_shrink_per_10_lines: 0,
+            high_stack_score_mult_pct: 100,
+            hold_charges_attack: false,
+            quad_and_spin_only_attack: false,
+            ice_garbage_chance_pct: 0,
+            heavy_garbage_chance_pct: 0,
+            spark_garbage_chance_pct: 0,
+            stealth_garbage_chance_pct: 0,
+            shift_garbage_chance_pct: 0,
         }
     }
 }
@@ -375,6 +435,7 @@ pub struct RotationConfig {
 pub enum KickTableConfig {
     Srs,
     SrsPlus,
+    Altrs,
     Ars,
     Custom {
         /// Map from kick group name (e.g. `"default"`, `"I"`) -> transition key `"0>1"` -> offsets.

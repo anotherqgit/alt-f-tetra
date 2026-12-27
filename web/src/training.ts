@@ -3,10 +3,10 @@ import type { Ruleset, ScenarioConfig } from "./types";
 
 export type TrainingModeId =
   | "finesse"
+  | "finesse-repeat"
   | "downstack-inf"
   | "four-wide-3"
-  | "four-wide-5"
-  | "allspin-sandbox";
+  | "four-wide-5";
 
 export interface TrainingPreset {
   id: TrainingModeId;
@@ -104,17 +104,19 @@ export const TRAINING_MODES: TrainingPreset[] = [
     },
   },
   {
-    id: "allspin-sandbox",
-    title: "All-Spin & Opener Sandbox",
-    description: "0G board with Immobile All-Spin enabled, Undo (Backspace), and Garbage Inject (G).",
-    tips: "Practice S/Z/L/J/T immobile spins and test openers freely without gravity pressure.",
+    id: "finesse-repeat",
+    title: "Finesse Repeat Trainer (Strict)",
+    description: "Bad finesse (>4 moves/rotations) rejects the lock and repeats the exact same piece!",
+    tips: "Practice clean 2-step DAS/rotation finesse — if you over-tap a piece, it automatically respawns for another try.",
     build() {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
-      rs.name = "Training: All-Spin Sandbox";
+      rs.name = "Training: Finesse Repeat";
       rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
-      rs.rotation.kick_table = { type: "srs_plus" };
-      rs.rotation.spin_detection = "immobile_all_pieces";
       rs.win_condition = { type: "survival" };
+      rs.mechanics = {
+        finesse_penalty_max_moves: 4,
+        finesse_repeat_on_fault: true,
+      };
       return { ruleset: rs };
     },
   },

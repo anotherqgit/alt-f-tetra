@@ -178,6 +178,64 @@ export async function buildSoloModeConfig(mode: SoloModeId): Promise<{
       rs.hud_stats = ["time", "attack", "score", "lines", "pps", "pieces"];
       return { ruleset: rs, label: "Arrangement Rush (7m)" };
     }
+    case "altrs-ospin": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "ALTRS O-Spin Playground";
+      rs.rotation.kick_table = { type: "altrs" };
+      rs.rotation.spin_detection = "immobile_all_pieces";
+      rs.win_condition = { type: "sprint_lines", target_lines: 40 };
+      rs.mechanics = { o_spin_morph: true, extra_spin_bonus_attack: 1 };
+      return { ruleset: rs, label: "ALTRS O-Spin Playground" };
+    }
+    case "hazard-gauntlet": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Hazard Garbage Gauntlet";
+      rs.win_condition = { type: "survival" };
+      rs.mechanics = {
+        garbage_rises_per_n_ticks: 210,
+        ice_garbage_chance_pct: 20,
+        heavy_garbage_chance_pct: 20,
+        spark_garbage_chance_pct: 20,
+        stealth_garbage_chance_pct: 20,
+        shift_garbage_chance_pct: 20,
+      };
+      rs.hud_stats = ["time", "lines", "attack", "b2b", "combo", "pps"];
+      return { ruleset: rs, label: "Hazard Garbage Gauntlet" };
+    }
+    case "gravity-pulse": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Gravity Pulse (0G/20G)";
+      rs.win_condition = { type: "blitz_ticks", max_ticks: 7200 };
+      rs.mechanics = {
+        gravity_pulse_interval_ticks: 360,
+        hold_charges_attack: true,
+        auto_reverse_queue_every_n: 8,
+      };
+      return { ruleset: rs, label: "Gravity Pulse (0G/20G)" };
+    }
+    case "glass-ceiling": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Glass Ceiling High-Roller";
+      rs.win_condition = { type: "blitz_ticks", max_ticks: 7200 };
+      rs.mechanics = {
+        high_stack_score_mult_pct: 200,
+        overkill_carry_pct: 50,
+        heal_on_b2b_level: 3,
+        danger_zone_row: 10,
+      };
+      return { ruleset: rs, label: "Glass Ceiling High-Roller" };
+    }
+    case "lock-shrink": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Endgame Lock-Shrink (60L)";
+      rs.win_condition = { type: "sprint_lines", target_lines: 60 };
+      rs.mechanics = {
+        lock_delay_shrink_per_10_lines: 4,
+        quad_and_spin_only_attack: true,
+        extra_spin_bonus_attack: 2,
+      };
+      return { ruleset: rs, label: "Endgame Lock-Shrink (60L)" };
+    }
     case "adrenaline-duel": {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
       rs.name = "Adrenaline Duel";

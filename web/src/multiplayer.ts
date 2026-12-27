@@ -84,11 +84,18 @@ export class MultiplayerController {
   private nextRoundTimer: number | null = null;
   private botManager = new BotSwarmManager();
   private currentWsUrl = "";
-  private opponentGame: WasmGame | null = null;
+  private opponentGames: Map<
+    string,
+    {
+      game: WasmGame;
+      canvas: HTMLCanvasElement;
+      ctx: CanvasRenderingContext2D;
+      card: HTMLElement;
+      compact: boolean;
+    }
+  > = new Map();
   private oppCanvas = document.getElementById("opponent-canvas") as HTMLCanvasElement;
   private oppCtx = this.oppCanvas.getContext("2d")!;
-  private oppInGameCanvas = document.getElementById("opp-ingame-canvas") as HTMLCanvasElement;
-  private oppInGameCtx = this.oppInGameCanvas.getContext("2d")!;
   private myConfig: PlayerConfig = loadMyPlayerConfig();
   private players: Map<string, PlayerConfig> = new Map();
   private turnBasedPieces = 0;
@@ -697,7 +704,9 @@ export class MultiplayerController {
     }
     this.hostPubkey = "";
     this.remotePubkey = null;
-    this.opponentGame = null;
+    this.opponentGames.clear();
+    const gridEl = document.getElementById("opp-boards-grid");
+    if (gridEl) gridEl.innerHTML = "";
     this.players.clear();
     this.scores = {};
     this.myConfig.ready = false;
@@ -961,14 +970,39 @@ export class MultiplayerController {
         this.host.setChessTurnState(this.turnBasedPieces, this.turnBasedPieces === 0);
         this.updateFtDisplay();
 
-        this.opponentGame = new WasmGame(matchRulesetJson, seedHex);
+        this.opponentGames.clear();
+        const oppPeers = ((msg.peers as string[]) ?? []).filter((pk) => pk !== this.identity.pubkeyHex);
+        const gridEl = document.getElementById("opp-boards-grid")!;
+        gridEl.innerHTML = "";
+        const is1v1 = oppPeers.length === 1;
+        gridEl.className = is1v1 ? "opp-boards-grid duel-1v1" : "opp-boards-grid multi-grid";
+
+        for (const pk of oppPeers) {
+          const card = document.createElement("div");
+          card.className = "opp-board-card";
+          const nameEl = document.createElement("div");
+          nameEl.className = "mono-sm";
+          nameEl.textContent = this.players.get(pk)?.callsign ?? pk.slice(0, 8);
+          const cv = document.createElement("canvas");
+          cv.width = is1v1 ? 560 : 180;
+          cv.height = is1v1 ? 680 : 270;
+          const ctx = cv.getContext("2d")!;
+          card.append(nameEl, cv);
+          gridEl.appendChild(card);
+          this.opponentGames.set(pk, {
+            game: new WasmGame(matchRulesetJson, seedHex),
+            canvas: cv,
+            ctx,
+            card,
+            compact: !is1v1,
+          });
+        }
+
         const oppWrap = document.getElementById("opp-ingame-wrap")!;
-        oppWrap.style.display = "flex";
-        const oppCfg = this.remotePubkey ? this.players.get(this.remotePubkey) : undefined;
-        document.getElementById("opp-ingame-name")!.textContent = oppCfg?.callsign ?? "Opponent";
+        oppWrap.style.display = oppPeers.length > 0 ? "flex" : "none";
 
         this.setDesyncBadge("sync: OK", "ok");
-        this.renderOpponent();
+        this.renderAllOpponents();
         this.host.switchTab("play");
         break;
       }
@@ -1023,6 +1057,7 @@ export class MultiplayerController {
 
       case "relay_input": {
         this.applyRemoteInput(
+          String(msg.pubkey),
           Number(msg.tick),
           Number(msg.input_bits),
           typeof msg.state_hash === "string" ? msg.state_hash : undefined,
@@ -1045,30 +1080,49 @@ export class MultiplayerController {
   }
 
   private applyRemoteInput(
+    pubkey: string,
     tick: number,
     bits: number,
     remoteHash?: string,
     garbageQueued = 0
   ): void {
-    if (!this.opponentGame) return;
+    const entry = this.opponentGames.get(pubkey);
+    if (!entry) return;
     // Apply exact same incoming garbage on exact same tick -> zero garbage desync!
     if (garbageQueued > 0) {
-      this.opponentGame.queue_garbage(garbageQueued);
+      entry.game.queue_garbage(garbageQueued);
     }
-    this.opponentGame.step(bits);
-    this.renderOpponent();
+    entry.game.step(bits);
+    this.renderSingleOpponent(pubkey, entry);
     if (remoteHash) {
-      const localMirrorHash = this.opponentGame.state_hash();
+      const localMirrorHash = entry.game.state_hash();
       if (localMirrorHash === remoteHash) this.setDesyncBadge("sync: OK", "ok");
       else this.setDesyncBadge(`DESYNC @ t${tick}`, "desync");
     }
   }
 
-  private renderOpponent(): void {
-    if (!this.opponentGame) return;
-    const snap = JSON.parse(this.opponentGame.snapshot_json()) as RenderSnapshot;
-    renderGame(this.oppCtx, snap, this.host.getRuleset(), true);
-    renderGame(this.oppInGameCtx, snap, this.host.getRuleset(), true);
+  private renderSingleOpponent(
+    pubkey: string,
+    entry: {
+      game: WasmGame;
+      canvas: HTMLCanvasElement;
+      ctx: CanvasRenderingContext2D;
+      card: HTMLElement;
+      compact: boolean;
+    }
+  ): void {
+    const snap = JSON.parse(entry.game.snapshot_json()) as RenderSnapshot;
+    entry.card.classList.toggle("eliminated", snap.status === "topped_out");
+    renderGame(entry.ctx, snap, this.host.getRuleset(), entry.compact);
+    if (pubkey === this.remotePubkey || this.opponentGames.size === 1) {
+      renderGame(this.oppCtx, snap, this.host.getRuleset(), true);
+    }
+  }
+
+  private renderAllOpponents(): void {
+    for (const [pk, entry] of this.opponentGames.entries()) {
+      this.renderSingleOpponent(pk, entry);
+    }
   }
 
   private createPeerConnection(remotePk: string): RTCPeerConnection {
@@ -1101,7 +1155,8 @@ export class MultiplayerController {
         | { type: "input"; tick: number; bits: number; state_hash?: string; garbage_queued?: number }
         | { type: "attack"; lines: number };
       if (packet.type === "input") {
-        this.applyRemoteInput(packet.tick, packet.bits, packet.state_hash, packet.garbage_queued ?? 0);
+        const pk = this.remotePubkey ?? this.opponentGames.keys().next().value ?? "";
+        this.applyRemoteInput(pk, packet.tick, packet.bits, packet.state_hash, packet.garbage_queued ?? 0);
       } else if (packet.type === "attack" && packet.lines > 0) {
         this.host.queueIncomingGarbage(packet.lines);
       }

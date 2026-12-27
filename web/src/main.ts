@@ -2091,6 +2091,8 @@ class AltFTetraApp {
         const atk = ev.attack_sent ?? 0;
         this.showCallout(`ARRANGEMENT #${ev.complexity ?? 1} · +${atk} ATK!`);
         if (atk > 0 && !this.playbackMode) this.onLocalAttackSent?.(atk);
+      } else if (ev.type === "finesse_fault_repeat") {
+        this.showCallout("BAD FINESSE! RETRY PIECE");
       } else if (ev.type === "lines_cleared") {
         const parts: string[] = [];
         if (ev.perfect_clear) parts.push("PERFECT CLEAR!");

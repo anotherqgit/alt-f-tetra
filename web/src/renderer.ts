@@ -274,14 +274,46 @@ export function renderGame(
   // Locked cells (y=0 bottom, y=height-1 top visible)
   const invMask = snap.invisible_mask ?? [];
   for (let y = 0; y < snap.height; y++) {
+    // Check if this row contains StealthGarbage (visually masks empty holes as solid dark blocks!)
+    let isStealthRow = false;
+    for (let cx = 0; cx < snap.width; cx++) {
+      if (snap.cells[y * snap.width + cx] === 65530) {
+        isStealthRow = true;
+        break;
+      }
+    }
     for (let x = 0; x < snap.width; x++) {
       const idx = y * snap.width + x;
       const val = snap.cells[idx];
-      if (!val) continue;
+      if (!val) {
+        if (isStealthRow && snap.status === "playing") {
+          const px = boardX + x * cellSize;
+          const py = boardY + (snap.height - 1 - y) * cellSize;
+          drawBevelCell(ctx, px, py, cellSize, "#1e293b", 0.92);
+        }
+        continue;
+      }
       if (invMask[idx] === 1 && snap.status === "playing") continue; // Phantom invisible!
       const px = boardX + x * cellSize;
       const py = boardY + (snap.height - 1 - y) * cellSize;
-      if (val === 65532) {
+      if (val === 65527) {
+        // Frozen Ice Garbage (2-hit thaw + slippery)
+        drawBevelCell(ctx, px, py, cellSize, "#67e8f9");
+        ctx.strokeStyle = "#ecfeff";
+        ctx.strokeRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
+      } else if (val === 65528) {
+        // Heavy Gravity-Well Garbage (2x gravity while present)
+        drawBevelCell(ctx, px, py, cellSize, "#581c87");
+      } else if (val === 65529) {
+        // Spark Counter Garbage (+1 bonus counter-attack)
+        drawBevelCell(ctx, px, py, cellSize, "#eab308");
+      } else if (val === 65530) {
+        // Stealth Phantom Garbage
+        drawBevelCell(ctx, px, py, cellSize, "#1e293b");
+      } else if (val === 65531) {
+        // Shifting-Hole Garbage
+        drawBevelCell(ctx, px, py, cellSize, "#d97706");
+      } else if (val === 65532) {
         // Split-board indestructible Divider
         drawBevelCell(ctx, px, py, cellSize, "#27272a");
       } else if (val === 65533) {

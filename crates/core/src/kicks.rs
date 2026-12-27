@@ -29,6 +29,7 @@ pub fn kick_offsets(config: &KickTableConfig, kick_group: &str, from: u8, to: u8
     match config {
         KickTableConfig::Srs => srs_kicks(kick_group, from, to, false),
         KickTableConfig::SrsPlus => srs_kicks(kick_group, from, to, true),
+        KickTableConfig::Altrs => altrs_kicks(kick_group, from, to),
         KickTableConfig::Ars => ars_kicks(kick_group, from, to),
         KickTableConfig::Custom { tables } => {
             let key = format!("{from}>{to}");
@@ -105,6 +106,43 @@ fn srs_kicks(kick_group: &str, from: u8, to: u8, srs_plus: bool) -> Vec<Coord> {
         (0, 3) => vec![c(0, 0), c(1, 0), c(1, 1), c(0, -2), c(1, -2)],
         _ => vec![c(0, 0)],
     }
+}
+
+/// ALTRS (Alt-F-Tetra Permissive Rotation System):
+/// Builds directly on top of SRS+ (including all 180° kicks) and appends extended permissive
+/// deep-tuck, ±2 horizontal slide, ceiling-climb, and dive-kick offsets for creative spins.
+/// Paired with O-Spin Morphing in `engine.rs`.
+fn altrs_kicks(kick_group: &str, from: u8, to: u8) -> Vec<Coord> {
+    let mut kicks = srs_kicks(kick_group, from, to, true);
+    let extras = [
+        c(0, -1),
+        c(1, -1),
+        c(-1, -1),
+        c(2, 0),
+        c(-2, 0),
+        c(0, -2),
+        c(1, -2),
+        c(-1, -2),
+        c(2, -1),
+        c(-2, -1),
+        c(2, -2),
+        c(-2, -2),
+        c(0, 1),
+        c(1, 1),
+        c(-1, 1),
+        c(0, 2),
+        c(1, 2),
+        c(-1, 2),
+        c(0, -3),
+        c(2, 1),
+        c(-2, 1),
+    ];
+    for e in extras {
+        if !kicks.contains(&e) {
+            kicks.push(e);
+        }
+    }
+    kicks
 }
 
 /// Classic ARS-style minimal wall/floor kicks (prioritizing right, then left, plus limited I floor kick).
