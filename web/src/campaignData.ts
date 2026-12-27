@@ -45,6 +45,22 @@ function makeTSpinBoard(slots: number): string[] {
   return rows;
 }
 
+function makeFourWideBoard(residue5: boolean): string[] {
+  const rows = Array(14).fill("DDD....DDD");
+  if (residue5) {
+    rows.push("DDD##..DDD");
+    rows.push("DDD###.DDD");
+  } else {
+    rows.push("DDD#...DDD");
+    rows.push("DDD##..DDD");
+  }
+  return rows;
+}
+
+function makePcBoxBoard(rightWell: boolean): string[] {
+  return Array(4).fill(rightWell ? "######...." : "....######");
+}
+
 const PROGRESS_KEY = "alt-f-tetra.campaign.v3";
 
 export interface MissionProgress {
@@ -619,12 +635,51 @@ function generatePack(pack: CampaignPackId): CampaignSector[] {
       let rulesetPatch: (rs: Ruleset) => void;
 
       if (slot === 9) {
-        // Sector Boss Sentinel
-        title = `Boss: ${theme.bossName} Mk.${tier + 1}`;
-        briefing = `Defeat ${theme.bossName} (${bossHp} HP) under ${theme.title}. Clearing unlocks 2 sectors ahead!`;
+        // Curated Boss Sentinel with Real Mechanic Identity (Cryo, Mirage, Forge, ALTRS, Blast, Apex)
+        const bossArchetypes = [
+          {
+            tag: "Cryo",
+            tip: "Ice & Armored garbage — save Spins to crack & heal.",
+            patch: (rs: Ruleset) => {
+              rs.mechanics = { ...(rs.mechanics ?? {}), ice_garbage_chance_pct: 40, armored_garbage_chance_pct: 30, spin_heals_pending: true };
+            },
+          },
+          {
+            tag: "Forge",
+            tip: "Arrangement Blueprints active — complete glowing shapes for massive boss damage!",
+            patch: (rs: Ruleset) => {
+              rs.mechanics = { ...(rs.mechanics ?? {}), arrangement_mode: true, special_pieces_chance_pct: 25 };
+            },
+          },
+          {
+            tag: "Mirage",
+            tip: "Stealth & Shifting garbage — track holes carefully and chain B2B.",
+            patch: (rs: Ruleset) => {
+              rs.mechanics = { ...(rs.mechanics ?? {}), stealth_garbage_chance_pct: 35, shift_garbage_chance_pct: 35 };
+            },
+          },
+          {
+            tag: "ALTRS",
+            tip: "ALTRS + O-Spin Morph active — rotate O-pieces against walls into T/I/L/J for 2x spin damage!",
+            patch: (rs: Ruleset) => {
+              rs.rotation.kick_table = { type: "altrs" };
+              rs.mechanics = { ...(rs.mechanics ?? {}), o_spin_morph: true, extra_spin_bonus_attack: 1 };
+            },
+          },
+          {
+            tag: "Hazard-20",
+            tip: "20 Special Garbage pool active — use Purify & Quads to stabilize.",
+            patch: (rs: Ruleset) => {
+              rs.mechanics = { ...(rs.mechanics ?? {}), special_garbage_chance_pct: 45, quad_cleanses_pending: true };
+            },
+          },
+        ];
+        const arch = bossArchetypes[secIdx % bossArchetypes.length];
+        title = `Boss [${arch.tag}]: ${theme.bossName} Mk.${tier + 1}`;
+        briefing = `Defeat ${theme.bossName} (${bossHp} HP). Tactic: ${arch.tip} Unlocks 2 sectors ahead!`;
         scenario = {
           boss: {
-            name: `${theme.bossName} Mk.${tier + 1}`,
+            name: `${theme.bossName} [${arch.tag}]`,
             max_hp: bossHp,
             spin_damage_mult: 2,
             only_difficult_damages: expert && secNum >= 10,
@@ -644,18 +699,34 @@ function generatePack(pack: CampaignPackId): CampaignSector[] {
           const limSec = Math.max(55, 110 - Math.floor(secIdx / 3));
           failureMode = { label: `Finish in ${limSec}s`, maxTicks: limSec * 60 };
         }
-        twoStar = { label: expert ? "Under 75s" : "Under 100s", maxTicks: (expert ? 75 : 100) * 60 };
-        threeStar = { label: expert ? "Under 45s" : "Under 60s", maxTicks: (expert ? 45 : 60) * 60 };
+        twoStar = { label: expert ? "2+ Full Spins" : "Under 95s", ...(expert ? { minFullSpins: 2 } : { maxTicks: 95 * 60 }) };
+        threeStar = { label: expert ? "B2B ≥ 4" : "Under 55s", ...(expert ? { minB2b: 4 } : { maxTicks: 55 * 60 }) };
         rulesetPatch = (rs) => {
           theme.applyMechanics(rs, expert, tier);
+          arch.patch(rs);
           rs.gravity.curve = [{ at: 0, rows_per_tick: baseG }];
           rs.win_condition = { type: "last_standing" };
         };
-      } else if (slot === 5 && (theme.title === "Sculptor Foundry" || secIdx % 4 === 3)) {
-        // Lane 5: Sculptor silhouette puzzle node
+      } else if (slot === 5 && secIdx % 3 === 0) {
+        // Lane 5 Curated: Perfect Clear Box
+        title = `Curated PC Box #${secNum}`;
+        briefing = "Achieve a clean 4-line Perfect Clear from the handcrafted 4-column box!";
+        scenario = {
+          initial_board: makePcBoxBoard(secIdx % 2 === 0),
+          fixed_queue: secIdx % 2 === 0 ? ["I", "O", "O", "I"] : ["L", "J", "O", "I"],
+        };
+        twoStar = { label: "1+ Perfect Clear", minPerfectClears: 1 };
+        threeStar = { label: "≤ 4 pieces", maxPieces: 4 };
+        rulesetPatch = (rs) => {
+          theme.applyMechanics(rs, expert, tier);
+          rs.gravity.curve = [{ at: 0, rows_per_tick: expert ? 1092 : 0 }];
+          rs.win_condition = { type: "sprint_lines", target_lines: 4 };
+        };
+      } else if (slot === 5 && (theme.title === "Sculptor Foundry" || secIdx % 3 === 1)) {
+        // Lane 5 Curated: Sculptor silhouette puzzle node
         const shape = SCULPTOR_SHAPES[(secIdx + (expert ? 1 : 0)) % SCULPTOR_SHAPES.length];
         title = `Sculptor Blueprint #${secNum}`;
-        briefing = "Fill the glowing silhouette cells exactly to clear this wildcard branch.";
+        briefing = "Fill the glowing silhouette cells exactly to clear this handcrafted node.";
         twoStar = { label: expert ? "≤ 12 pieces" : "≤ 20 pieces", maxPieces: expert ? 12 : 20 };
         threeStar = { label: expert ? "≤ 8 pieces" : "≤ 12 pieces", maxPieces: expert ? 8 : 12 };
         rulesetPatch = (rs) => {
@@ -663,6 +734,31 @@ function generatePack(pack: CampaignPackId): CampaignSector[] {
           rs.gravity.curve = [{ at: 0, rows_per_tick: expert ? 1092 : 0 }];
           rs.mechanics = { ...(rs.mechanics ?? {}), sculptor_target_rows: shape };
           rs.win_condition = { type: "last_standing" };
+        };
+      } else if (slot === 3 && secIdx % 2 === 1) {
+        // Lane 3 Curated: Arrangement Forge + 10 Special Pieces
+        title = `${theme.title} · Blueprint Forge`;
+        briefing = "Fill glowing cyan blueprints to consume them for escalating attack! 10 Special Pieces active.";
+        twoStar = { label: expert ? "25+ Attack" : "12+ Attack", minScore: expert ? 8000 : 3500 };
+        threeStar = { label: expert ? "Under 35s" : "Under 50s", maxTicks: (expert ? 35 : 50) * 60 };
+        rulesetPatch = (rs) => {
+          theme.applyMechanics(rs, expert, tier);
+          rs.mechanics = { ...(rs.mechanics ?? {}), arrangement_mode: true, special_pieces_chance_pct: 25 };
+          rs.gravity.curve = [{ at: 0, rows_per_tick: baseG }];
+          rs.win_condition = { type: "sprint_lines", target_lines: targetLines };
+        };
+      } else if (slot === 4 && secIdx % 3 === 2) {
+        // Lane 4 Curated: Infinite-Wall 4-Wide Combo Gauntlet (3-residue / 5-residue)
+        const res5 = secIdx % 2 === 1;
+        title = `4-Wide Infinite Wall (${res5 ? "5" : "3"}-Res)`;
+        briefing = `Chain combos inside an indestructible 4-wide center well with ${res5 ? "5" : "3"}-cell residue!`;
+        scenario = { initial_board: makeFourWideBoard(res5) };
+        twoStar = { label: expert ? "Under 35s" : "Under 55s", maxTicks: (expert ? 35 : 55) * 60 };
+        threeStar = { label: expert ? "Under 22s" : "Under 35s", maxTicks: (expert ? 22 : 35) * 60 };
+        rulesetPatch = (rs) => {
+          theme.applyMechanics(rs, expert, tier);
+          rs.gravity.curve = [{ at: 0, rows_per_tick: baseG }];
+          rs.win_condition = { type: "sprint_lines", target_lines: targetLines };
         };
       } else if (slot === 4) {
         // Lane 4: Cheese Downstack branch
@@ -686,10 +782,13 @@ function generatePack(pack: CampaignPackId): CampaignSector[] {
           rs.win_condition = { type: "cheese_race", target_garbage_lines: cheeseRows };
         };
       } else if (slot === 2) {
-        // Lane 2: Spin Pocket Tech branch
+        // Lane 2 Curated: ALTRS O-Spin Morph & T-Spin Pocket Tech branch
         const slotsCount = expert ? 3 : 2;
-        title = `${theme.title} · Spin Pocket`;
-        briefing = `Clear ${targetLines} lines starting from pre-built spin pockets.`;
+        const useAltrs = secIdx % 2 === 1;
+        title = `${theme.title} · ${useAltrs ? "ALTRS O-Spin Lab" : "Spin Pocket"}`;
+        briefing = useAltrs
+          ? `ALTRS + O-Spin Morph ON! Rotate O against walls into T/I/L/J to clear ${targetLines} lines.`
+          : `Clear ${targetLines} lines starting from handcrafted spin pockets.`;
         if (theme.rulesetRef === "standard-modern") {
           scenario = { initial_board: makeTSpinBoard(slotsCount) };
         }
@@ -700,6 +799,10 @@ function generatePack(pack: CampaignPackId): CampaignSector[] {
         threeStar = { label: expert ? "B2B ≥ 3" : "B2B ≥ 2", minB2b: expert ? 3 : 2 };
         rulesetPatch = (rs) => {
           theme.applyMechanics(rs, expert, tier);
+          if (useAltrs) {
+            rs.rotation.kick_table = { type: "altrs" };
+            rs.mechanics = { ...(rs.mechanics ?? {}), o_spin_morph: true };
+          }
           rs.gravity.curve = [{ at: 0, rows_per_tick: baseG }];
           rs.win_condition = { type: "sprint_lines", target_lines: targetLines };
         };

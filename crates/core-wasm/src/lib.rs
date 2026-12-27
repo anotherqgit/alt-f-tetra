@@ -152,6 +152,7 @@ impl WasmGame {
             .map(|c| match *c {
                 Cell::Empty => 0u16,
                 Cell::Piece(id) => id.saturating_add(1),
+                Cell::SpecialGarbage(k) => 65500u16.saturating_add(k as u16),
                 Cell::IceGarbage => 65527u16,
                 Cell::HeavyGarbage => 65528u16,
                 Cell::SparkGarbage => 65529u16,

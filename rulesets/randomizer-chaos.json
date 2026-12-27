@@ -1,0 +1,161 @@
+{
+  "schema_version": 1,
+  "name": "Randomizer Chaos",
+  "tick_rate_hz": 60,
+  "board": {
+    "width": 10,
+    "height": 20,
+    "buffer_height": 20
+  },
+  "pieces": [
+    {
+      "name": "I",
+      "color": 3262447,
+      "orientations": [
+        [{"x":0,"y":2},{"x":1,"y":2},{"x":2,"y":2},{"x":3,"y":2}],
+        [{"x":2,"y":3},{"x":2,"y":2},{"x":2,"y":1},{"x":2,"y":0}],
+        [{"x":0,"y":1},{"x":1,"y":1},{"x":2,"y":1},{"x":3,"y":1}],
+        [{"x":1,"y":3},{"x":1,"y":2},{"x":1,"y":1},{"x":1,"y":0}]
+      ],
+      "spawn_offset": {"x":-1,"y":-2},
+      "pivot_2x": {"x":3,"y":3},
+      "is_t_piece": false,
+      "kick_group": "I"
+    },
+    {
+      "name": "O",
+      "color": 16241416,
+      "orientations": [
+        [{"x":1,"y":2},{"x":2,"y":2},{"x":1,"y":1},{"x":2,"y":1}],
+        [{"x":1,"y":2},{"x":2,"y":2},{"x":1,"y":1},{"x":2,"y":1}],
+        [{"x":1,"y":2},{"x":2,"y":2},{"x":1,"y":1},{"x":2,"y":1}],
+        [{"x":1,"y":2},{"x":2,"y":2},{"x":1,"y":1},{"x":2,"y":1}]
+      ],
+      "spawn_offset": {"x":-1,"y":-1},
+      "pivot_2x": {"x":3,"y":3},
+      "is_t_piece": false,
+      "kick_group": "O"
+    },
+    {
+      "name": "T",
+      "color": 11357596,
+      "orientations": [
+        [{"x":1,"y":2},{"x":0,"y":1},{"x":1,"y":1},{"x":2,"y":1}],
+        [{"x":1,"y":2},{"x":1,"y":1},{"x":2,"y":1},{"x":1,"y":0}],
+        [{"x":0,"y":1},{"x":1,"y":1},{"x":2,"y":1},{"x":1,"y":0}],
+        [{"x":1,"y":2},{"x":0,"y":1},{"x":1,"y":1},{"x":1,"y":0}]
+      ],
+      "spawn_offset": {"x":-1,"y":-1},
+      "pivot_2x": {"x":2,"y":2},
+      "is_t_piece": true,
+      "kick_group": "default"
+    },
+    {
+      "name": "S",
+      "color": 4372034,
+      "orientations": [
+        [{"x":1,"y":2},{"x":2,"y":2},{"x":0,"y":1},{"x":1,"y":1}],
+        [{"x":1,"y":2},{"x":1,"y":1},{"x":2,"y":1},{"x":2,"y":0}],
+        [{"x":1,"y":1},{"x":2,"y":1},{"x":0,"y":0},{"x":1,"y":0}],
+        [{"x":0,"y":2},{"x":0,"y":1},{"x":1,"y":1},{"x":1,"y":0}]
+      ],
+      "spawn_offset": {"x":-1,"y":-1},
+      "pivot_2x": {"x":2,"y":2},
+      "is_t_piece": false,
+      "kick_group": "default"
+    },
+    {
+      "name": "Z",
+      "color": 15671337,
+      "orientations": [
+        [{"x":0,"y":2},{"x":1,"y":2},{"x":1,"y":1},{"x":2,"y":1}],
+        [{"x":2,"y":2},{"x":1,"y":1},{"x":2,"y":1},{"x":1,"y":0}],
+        [{"x":0,"y":1},{"x":1,"y":1},{"x":1,"y":0},{"x":2,"y":0}],
+        [{"x":1,"y":2},{"x":0,"y":1},{"x":1,"y":1},{"x":0,"y":0}]
+      ],
+      "spawn_offset": {"x":-1,"y":-1},
+      "pivot_2x": {"x":2,"y":2},
+      "is_t_piece": false,
+      "kick_group": "default"
+    },
+    {
+      "name": "J",
+      "color": 5924269,
+      "orientations": [
+        [{"x":0,"y":2},{"x":0,"y":1},{"x":1,"y":1},{"x":2,"y":1}],
+        [{"x":1,"y":2},{"x":2,"y":2},{"x":1,"y":1},{"x":1,"y":0}],
+        [{"x":0,"y":1},{"x":1,"y":1},{"x":2,"y":1},{"x":2,"y":0}],
+        [{"x":1,"y":2},{"x":1,"y":1},{"x":0,"y":0},{"x":1,"y":0}]
+      ],
+      "spawn_offset": {"x":-1,"y":-1},
+      "pivot_2x": {"x":2,"y":2},
+      "is_t_piece": false,
+      "kick_group": "default"
+    },
+    {
+      "name": "L",
+      "color": 15694113,
+      "orientations": [
+        [{"x":2,"y":2},{"x":0,"y":1},{"x":1,"y":1},{"x":2,"y":1}],
+        [{"x":1,"y":2},{"x":1,"y":1},{"x":1,"y":0},{"x":2,"y":0}],
+        [{"x":0,"y":1},{"x":1,"y":1},{"x":2,"y":1},{"x":0,"y":0}],
+        [{"x":0,"y":2},{"x":1,"y":2},{"x":1,"y":1},{"x":1,"y":0}]
+      ],
+      "spawn_offset": {"x":-1,"y":-1},
+      "pivot_2x": {"x":2,"y":2},
+      "is_t_piece": false,
+      "kick_group": "default"
+    }
+  ],
+  "randomizer": { "type": "memoryless" },
+  "rotation": {
+    "kick_table": { "type": "altrs" },
+    "allow_180": true,
+    "spin_detection": "immobile_all_pieces"
+  },
+  "gravity": {
+    "mode": "lines",
+    "curve": [
+      { "at": 0, "rows_per_tick": 1092 },
+      { "at": 40, "rows_per_tick": 2184 }
+    ],
+    "soft_drop_multiplier": 20,
+    "soft_drop_min_g": 21845
+  },
+  "lock": {
+    "lock_delay_ticks": 30,
+    "reset_mode": "move_reset",
+    "max_lock_resets": 15
+  },
+  "hold": {
+    "enabled": true,
+    "allow_infinite": false
+  },
+  "next_queue_size": 5,
+  "combat": {
+    "attack_table": {
+      "normal_clears": [0, 0, 1, 2, 4],
+      "spin_clears": [0, 2, 4, 6],
+      "mini_spin_clears": [0, 0, 1, 2],
+      "b2b_bonus": 1,
+      "perfect_clear_bonus": 10
+    },
+    "b2b_chaining": true,
+    "combo_table": [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5],
+    "garbage_messiness": 70,
+    "garbage_delay_ticks": 30,
+    "garbage_cap_per_frame": 8,
+    "passthrough": "limited",
+    "canceling": true
+  },
+  "win_condition": { "type": "last_standing" },
+  "hud_stats": ["time", "lines", "attack", "score", "b2b", "combo"],
+  "mechanics": {
+    "random_spawn_x": true,
+    "morph_on_hold": true,
+    "o_spin_morph": true,
+    "special_pieces_chance_pct": 25,
+    "special_garbage_chance_pct": 35,
+    "garbage_rises_per_n_ticks": 300
+  }
+}

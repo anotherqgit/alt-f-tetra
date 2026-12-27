@@ -2,6 +2,7 @@ import { WasmGame } from "./wasm/alt_f_tetra_core_wasm.js";
 import { hexToBytes, randomHex, sha256Hex } from "./identity";
 import type { PlayerConfig } from "./multiplayer";
 import type { RenderSnapshot, Ruleset, SimEvent } from "./types";
+import { scorePlacementXGBoost } from "./xgboost";
 
 const INPUT_MOVE_LEFT = 1 << 0;
 const INPUT_MOVE_RIGHT = 1 << 1;
@@ -47,12 +48,14 @@ async function createEphemeralBotIdentity(): Promise<BotIdentity> {
   }
 }
 
+export type BotStyle = "quad" | "infds" | "allspin" | "copycat" | "xgboost";
+
 /**
- * Basic Quad-Stacking AI Bot that connects as a real WebSocket peer in the lobby.
- * - Keeps the rightmost column open as a Quad well for I-pieces
- * - Minimizes holes, aggregate height, and surface bumpiness
- * - Paces placements cleanly at the configured PPS (0.5 - 10.0)
- * - Supports all 3+ player targeting modes (random, lowboard, highboard, payback, manual)
+ * Multi-Style AI Bot that connects as a real WebSocket peer in the lobby:
+ * - "quad": Right-well Quad stacker
+ * - "infds": Infinite Downstack specialist (aggressively uncovers top garbage holes)
+ * - "allspin": Overhang & spin-pocket hunter (rewards 3-corner / immobile spin setups)
+ * - "copycat": Mirrors the host's live input stream as a shadow clone!
  */
 export class QuadBotClient {
   private ws: WebSocket | null = null;
@@ -61,6 +64,7 @@ export class QuadBotClient {
   private ruleset: Ruleset;
   private rulesetJson: string;
   private rulesetHash: string;
+  private hostPubkey = "";
   private pendingNonceHex: string | null = null;
   private revealSent = false;
   private roundActive = false;
@@ -68,9 +72,11 @@ export class QuadBotClient {
   private pendingGarbageThisTick = 0;
   private ticksUntilNextPiece = 0;
   private planQueue: number[] = [];
+  private copycatQueue: number[] = [];
 
   constructor(
     public readonly name: string,
+    public readonly style: BotStyle,
     private wsUrl: string,
     private roomId: string,
     private pps: number,
@@ -167,9 +173,18 @@ export class QuadBotClient {
       case "room_rules_updated": {
         this.pendingNonceHex = null;
         this.revealSent = false;
+        if (typeof msg.host_pubkey === "string") {
+          this.hostPubkey = msg.host_pubkey;
+        }
         if (typeof msg.ruleset_json === "string") {
           this.rulesetJson = msg.ruleset_json;
           this.ruleset = JSON.parse(msg.ruleset_json) as Ruleset;
+        }
+        break;
+      }
+      case "relay_input": {
+        if (this.style === "copycat" && this.roundActive && String(msg.pubkey) === this.hostPubkey) {
+          this.copycatQueue.push(Number(msg.input_bits ?? 0));
         }
         break;
       }
@@ -197,6 +212,7 @@ export class QuadBotClient {
         this.game = new WasmGame(this.rulesetJson, seedHex);
         this.roundActive = true;
         this.planQueue = [];
+        this.copycatQueue = [];
         this.ticksUntilNextPiece = 10;
         this.pendingGarbageThisTick = 0;
         const tickMs = Math.max(8, Math.round(1000 / Math.max(30, this.ruleset.tick_rate_hz)));
@@ -225,15 +241,19 @@ export class QuadBotClient {
     if (!this.game || !this.roundActive) return;
 
     let bits = 0;
-    if (this.planQueue.length === 0) {
-      if (this.ticksUntilNextPiece > 0) {
-        this.ticksUntilNextPiece--;
-      } else {
-        this.planBestQuadMove();
+    if (this.style === "copycat") {
+      bits = this.copycatQueue.length > 0 ? this.copycatQueue.shift()! : 0;
+    } else {
+      if (this.planQueue.length === 0) {
+        if (this.ticksUntilNextPiece > 0) {
+          this.ticksUntilNextPiece--;
+        } else {
+          this.planBestQuadMove();
+        }
       }
-    }
-    if (this.planQueue.length > 0) {
-      bits = this.planQueue.shift()!;
+      if (this.planQueue.length > 0) {
+        bits = this.planQueue.shift()!;
+      }
     }
 
     const events = JSON.parse(this.game.step(bits)) as SimEvent[];
@@ -413,15 +433,69 @@ export class QuadBotClient {
         }
 
         let score = -holes * 42 - aggH * 1.4 - bumpiness * 2.4 - ty * 0.6;
-        if (linesCleared >= 4) {
-          score += 180; // Quad!
-        } else if (linesCleared > 0) {
-          score += emergencyDownstack ? linesCleared * 28 : -linesCleared * 10; // Hold out for Quads unless high!
-        }
-        // Keep col 9 open for I-pieces in standard 10-wide
-        if (w >= 6 && !emergencyDownstack) {
-          if (coversWell && !isIPiece) score -= 55;
-          if (coversWell && isIPiece && linesCleared < 4) score -= 20;
+        if (this.style === "xgboost") {
+          let coveredCells = 0;
+          let parity = 0;
+          for (let x = 0; x < w; x++) {
+            for (let y = 0; y < h; y++) {
+              if (kept[y][x] !== 0) parity += (x + y) % 2 === 0 ? 1 : -1;
+            }
+            if (colH[x] > 0) {
+              for (let y = 0; y < colH[x]; y++) {
+                if (kept[y][x] === 0) coveredCells += colH[x] - y;
+              }
+            }
+          }
+          let contacts = 0;
+          for (const c of offsets) {
+            const cx = tx + c.x;
+            const cy = ty + c.y;
+            if (cx === 0 || cx === w - 1 || (cx > 0 && baseGrid[cy]?.[cx - 1])) contacts++;
+            if (cx + 1 < w && baseGrid[cy]?.[cx + 1]) contacts++;
+            if (cy + 1 < baseGrid.length && baseGrid[cy + 1]?.[cx]) contacts += 2;
+          }
+          const wellDepth = w >= 6 ? Math.max(0, colH[wellCol - 1] - colH[wellCol]) : 0;
+          score = scorePlacementXGBoost([
+            holes,
+            coveredCells,
+            aggH,
+            currentMaxH,
+            bumpiness,
+            wellDepth,
+            linesCleared,
+            linesCleared >= 4 ? 1 : 0,
+            contacts,
+            coversWell ? 1 : 0,
+            isIPiece ? 1 : 0,
+            emergencyDownstack ? 1 : 0,
+            ty,
+            Math.abs(parity),
+          ]);
+        } else if (this.style === "infds") {
+          // InfDS Bot: heavily prioritize clearing lines immediately & keeping stack ultra-low with zero holes!
+          score = -holes * 55 - aggH * 2.4 - bumpiness * 2.0 - ty * 1.8 + linesCleared * 45;
+        } else if (this.style === "allspin") {
+          // All-Spin Bot: rewards tight-pocket placements (cells touching 2+ walls/blocks) + spins/clears!
+          let contacts = 0;
+          for (const c of offsets) {
+            const cx = tx + c.x;
+            const cy = ty + c.y;
+            if (cx === 0 || cx === w - 1 || (cx > 0 && baseGrid[cy]?.[cx - 1])) contacts++;
+            if (cx + 1 < w && baseGrid[cy]?.[cx + 1]) contacts++;
+            if (cy + 1 < baseGrid.length && baseGrid[cy + 1]?.[cx]) contacts += 2; // overhang roof!
+          }
+          score = -holes * 32 - aggH * 1.2 - bumpiness * 1.6 + linesCleared * 38 + contacts * 6;
+        } else {
+          // Quad Bot: keep rightmost well open for I-piece Quads
+          if (linesCleared >= 4) {
+            score += 180;
+          } else if (linesCleared > 0) {
+            score += emergencyDownstack ? linesCleared * 28 : -linesCleared * 10;
+          }
+          if (w >= 6 && !emergencyDownstack) {
+            if (coversWell && !isIPiece) score -= 55;
+            if (coversWell && isIPiece && linesCleared < 4) score -= 20;
+          }
         }
 
         if (score > bestScore) {
@@ -459,6 +533,7 @@ export class BotSwarmManager {
 
   async addBots(
     amount: number,
+    style: BotStyle,
     pps: number,
     targetMode: NonNullable<PlayerConfig["target_mode"]>,
     wsUrl: string,
@@ -468,10 +543,18 @@ export class BotSwarmManager {
   ): Promise<number> {
     const clamped = Math.max(1, Math.min(20, Math.floor(amount)));
     const safePps = Math.max(0.2, Math.min(10, pps));
+    const labelMap: Record<BotStyle, string> = {
+      quad: "QuadBot",
+      infds: "InfDSBot",
+      allspin: "AllSpinBot",
+      copycat: "CopycatBot",
+      xgboost: "XGBoostBot",
+    };
     for (let i = 0; i < clamped; i++) {
       this.counter += 1;
       const bot = new QuadBotClient(
-        `QuadBot-${this.counter} (${safePps.toFixed(1)} PPS)`,
+        `${labelMap[style]}-${this.counter} (${style === "copycat" ? "Mirror" : `${safePps.toFixed(1)} PPS`})`,
+        style,
         wsUrl,
         roomId,
         safePps,

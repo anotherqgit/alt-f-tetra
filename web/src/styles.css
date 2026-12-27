@@ -1019,7 +1019,31 @@ code {
   pointer-events: none;
 }
 
+/* BIG TOP-OF-SCREEN FT(X) SCORE BANNER */
+.mp-score-banner {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-align: center;
+  padding: 8px 22px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--white);
+  margin: 0 auto 6px auto;
+  width: fit-content;
+  max-width: 96%;
+}
+
 /* MULTIPLAYER LIVE OPPONENT BOARDS (1v1 side-by-side & 3+ multi-player grid) */
+.opp-ingame-wrap {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+}
+
 .opp-boards-grid {
   display: flex;
   flex-wrap: wrap;
@@ -1028,17 +1052,27 @@ code {
   justify-content: center;
 }
 
+.opp-boards-grid.duel-1v1 .opp-board-card {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
 .opp-boards-grid.duel-1v1 .opp-board-card canvas {
-  max-height: calc(100vh - 150px);
+  max-height: calc(100vh - 135px);
   width: auto;
   height: auto;
+}
+
+#board-stage canvas {
+  max-height: calc(100vh - 135px);
 }
 
 .opp-boards-grid.multi-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
   max-width: 560px;
-  max-height: calc(100vh - 200px);
+  max-height: calc(100vh - 180px);
   overflow-y: auto;
   gap: 8px;
 }
@@ -1062,6 +1096,89 @@ code {
 
 .opp-board-card.eliminated {
   opacity: 0.4;
+}
+
+/* LAUNCH LOADING SCREEN */
+.launch-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: #080809;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 0.3s ease;
+}
+
+.launch-loader.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.loader-card {
+  width: min(420px, 90vw);
+  text-align: center;
+  padding: 28px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.loader-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.loader-fill {
+  height: 100%;
+  background: var(--white);
+  transition: width 0.2s ease;
+}
+
+/* ALT-TOWER QUICKPLAY LOBBY & HUD */
+.tower-hud-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 6px 16px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  margin: 0 auto 6px auto;
+  font-family: var(--font-display);
+  font-size: 13px;
+}
+
+.tower-mod-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.tower-mod-btn {
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tower-mod-btn.active {
+  border-color: var(--white);
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .hud-stat-checks {

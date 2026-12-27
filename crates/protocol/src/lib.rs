@@ -226,6 +226,9 @@ pub struct PlayerConfig {
     /// Manual target pubkey when `target_mode == "manual"`.
     #[serde(default)]
     pub manual_target_pubkey: Option<String>,
+    /// Spectator mode: watches live boards without participating in rounds.
+    #[serde(default)]
+    pub spectator: bool,
 }
 
 fn default_target_mode() -> String {
@@ -256,6 +259,7 @@ impl Default for PlayerConfig {
             color_accent: default_accent(),
             target_mode: default_target_mode(),
             manual_target_pubkey: None,
+            spectator: false,
         }
     }
 }
@@ -395,6 +399,8 @@ pub enum ServerMessage {
         time_control_secs: u32,
         #[serde(default)]
         is_public: bool,
+        #[serde(default)]
+        round_active: bool,
         #[serde(default)]
         scores: BTreeMap<String, u32>,
         peers: Vec<String>,

@@ -145,6 +145,70 @@ export const KEVIN_MACLEOD_TRACKS: MusicTrack[] = [
     context: "gameplay",
     url: "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Chipper%20Doodle%20v2.mp3",
   },
+  {
+    id: "space-fighter-loop",
+    title: "Space Fighter Loop",
+    artist: "Kevin MacLeod",
+    mood: "Gameplay",
+    context: "gameplay",
+    url: "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Space%20Fighter%20Loop.mp3",
+  },
+  {
+    id: "run-amok",
+    title: "Run Amok",
+    artist: "Kevin MacLeod",
+    mood: "Gameplay",
+    context: "gameplay",
+    url: "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Run%20Amok.mp3",
+  },
+  {
+    id: "volatile-reaction",
+    title: "Volatile Reaction",
+    artist: "Kevin MacLeod",
+    mood: "Gameplay",
+    context: "gameplay",
+    url: "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Volatile%20Reaction.mp3",
+  },
+  {
+    id: "furious-freak",
+    title: "Furious Freak",
+    artist: "Kevin MacLeod",
+    mood: "Gameplay",
+    context: "gameplay",
+    url: "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Furious%20Freak.mp3",
+  },
+  {
+    id: "movement-proposition",
+    title: "Movement Proposition",
+    artist: "Kevin MacLeod",
+    mood: "Gameplay",
+    context: "gameplay",
+    url: "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Movement%20Proposition.mp3",
+  },
+  {
+    id: "cut-and-run",
+    title: "Cut and Run",
+    artist: "Kevin MacLeod",
+    mood: "Gameplay",
+    context: "gameplay",
+    url: "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Cut%20and%20Run.mp3",
+  },
+  {
+    id: "hitman",
+    title: "Hitman",
+    artist: "Kevin MacLeod",
+    mood: "Gameplay",
+    context: "gameplay",
+    url: "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Hitman.mp3",
+  },
+  {
+    id: "final-battle",
+    title: "Final Battle of the Dark Wizards",
+    artist: "Kevin MacLeod",
+    mood: "Gameplay",
+    context: "gameplay",
+    url: "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Final%20Battle%20of%20the%20Dark%20Wizards.mp3",
+  },
 ];
 
 export class MusicPlayer {
@@ -187,6 +251,17 @@ export class MusicPlayer {
 
   public currentTrack(): MusicTrack {
     return this.tracks[this.currentIndex] ?? this.tracks[0];
+  }
+
+  /** Switches immediately to a specific Kevin MacLeod track by ID (used by ALT-TOWER floors). */
+  public playTrackById(trackId: string): void {
+    const idx = this.tracks.findIndex((t) => t.id === trackId);
+    if (idx < 0) return;
+    if (this.currentIndex === idx && this.playing) return;
+    this.currentIndex = idx;
+    if (this.enabledByUser) {
+      this.play();
+    }
   }
 
   public setVolume(v: number): void {

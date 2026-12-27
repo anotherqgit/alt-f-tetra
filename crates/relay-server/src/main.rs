@@ -71,6 +71,18 @@ impl Room {
         keys
     }
 
+    /// Active non-spectator peers participating in commit-reveal & rounds.
+    fn active_player_pubkeys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .peers
+            .iter()
+            .filter(|(_, p)| !p.config.spectator)
+            .map(|(pk, _)| pk.clone())
+            .collect();
+        keys.sort();
+        keys
+    }
+
     fn lobby_players(&self) -> Vec<LobbyPlayer> {
         let mut list: Vec<LobbyPlayer> = self
             .peers
@@ -273,6 +285,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     commit_reveal: CommitRevealSession::new(),
                 });
 
+                let join_alive = !room.round_active && !cfg.spectator;
                 room.peers.insert(
                     pubkey.clone(),
                     PeerConn {
@@ -280,10 +293,12 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         config: cfg.clone(),
                         board_height: 0,
                         last_attacker: None,
-                        alive: true,
+                        alive: join_alive,
                     },
                 );
-                room.commit_reveal.clear();
+                if !room.round_active {
+                    room.commit_reveal.clear();
+                }
 
                 let peers = room.peer_pubkeys();
                 let players = room.lobby_players();
@@ -297,6 +312,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     first_to: room.first_to,
                     time_control_secs: room.time_control_secs,
                     is_public: room.is_public,
+                    round_active: room.round_active,
                     scores: room.scores.clone(),
                     peers,
                     players,
@@ -418,7 +434,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     }
                     room.commit_reveal
                         .record_commit(auth_pk.clone(), commit_hex.clone());
-                    let expected = room.peer_pubkeys();
+                    let expected = room.active_player_pubkeys();
                     let all_committed = room.commit_reveal.all_committed(&expected);
                     room.broadcast(
                         &ServerMessage::SeedCommitted {
@@ -458,14 +474,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         });
                         continue;
                     }
-                    let expected = room.peer_pubkeys();
+                    let expected = room.active_player_pubkeys();
                     match room.commit_reveal.try_finalize(&expected) {
                         Ok(Some(seed)) => {
                             room.round_active = true;
                             room.round_number = room.round_number.wrapping_add(1);
                             room.turn_seq = 0;
                             for peer in room.peers.values_mut() {
-                                peer.alive = true;
+                                peer.alive = !peer.config.spectator;
                                 peer.board_height = 0;
                                 peer.last_attacker = None;
                             }

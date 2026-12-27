@@ -4,6 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ALT-F-TETRA</title>
+    <link rel="manifest" href="./manifest.json" />
+    <meta name="theme-color" content="#080809" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -12,6 +14,15 @@
     />
   </head>
   <body>
+    <!-- LAUNCH LOADING SCREEN -->
+    <div id="launch-loader" class="launch-loader">
+      <div class="loader-card">
+        <h1 class="hero-title" style="font-size:34px;margin:0">ALT-F-TETRA</h1>
+        <p class="status-msg" id="loader-status">Getting the game ready...</p>
+        <div class="loader-track"><div class="loader-fill" id="loader-fill" style="width:10%"></div></div>
+      </div>
+    </div>
+
     <div class="bg-grid-fx" aria-hidden="true"></div>
     <div id="app">
       <!-- 1. MAIN MENU (No top navbar — pure full-screen menu) -->
@@ -21,9 +32,9 @@
             <h1 class="hero-title">ALT-F-TETRA</h1>
             <p class="hero-sub">Fast, clean block stacking. Play solo, beat the campaign, or battle friends.</p>
             <div class="hero-pills">
-              <span class="pill" id="menu-stars-pill">0 / 100 Missions · ★ 0</span>
+              <span class="pill" id="menu-stars-pill">0 / 2000 Levels · ★ 0</span>
               <span class="pill" id="menu-pack-pill">Skin: Default</span>
-              <span class="pill" id="menu-id-pill">Player: Operator</span>
+              <span class="pill" id="menu-id-pill">Player: Guest</span>
             </div>
           </div>
 
@@ -31,37 +42,43 @@
             <button class="menu-card" data-goto="modes">
               <span class="menu-tag">SOLO</span>
               <h2>PLAY</h2>
-              <p>Jump into Sprint, Blitz, Cheese Dig, 20G, Pentominoes, or today's Daily Challenge.</p>
+              <p>Jump into Sprint, Blitz, Cheese Dig, 4-Wide, Tetra League S2, or your own custom modes.</p>
             </button>
 
             <button class="menu-card" data-goto="campaign">
               <span class="menu-tag">2,000 LEVELS · NORMAL &amp; EXPERT</span>
               <h2>CAMPAIGN</h2>
-              <p>Two 1,000-level multi-branching packs packed with all 51 mechanics &amp; Sentinels.</p>
+              <p>Explore branching paths across Normal and Expert packs packed with puzzles and bosses.</p>
+            </button>
+
+            <button class="menu-card" data-goto="quickplay">
+              <span class="menu-tag">15 FLOORS · 22 MODS</span>
+              <h2>QUICKPLAY</h2>
+              <p>Climb ALT-TOWER through 15 unique floors with stackable mods and custom floor music.</p>
             </button>
 
             <button class="menu-card" data-goto="multiplayer">
-              <span class="menu-tag">ONLINE</span>
+              <span class="menu-tag">ONLINE &amp; BOTS</span>
               <h2>MULTIPLAYER</h2>
-              <p>Create a room, set teams or handicaps, and play with friends.</p>
+              <p>Join a public room, invite friends with a code, or battle custom AI bots.</p>
             </button>
 
             <button class="menu-card" data-goto="training">
-              <span class="menu-tag">PRACTICE &amp; CREATE</span>
+              <span class="menu-tag">PRACTICE &amp; PUZZLES</span>
               <h2>TRAINING &amp; PUZZLES</h2>
-              <p>Practice combos, spins, downstacking, or build your own custom puzzles.</p>
+              <p>Sharpen your finesse, practice 4-Wide combos, chase a Puzzle Streak, or build puzzles.</p>
             </button>
 
             <button class="menu-card" data-goto="ruleset">
-              <span class="menu-tag">EDITOR</span>
+              <span class="menu-tag">CUSTOM RULES</span>
               <h2>RULESET STUDIO</h2>
-              <p>Edit every board, piece, randomizer, spin, gravity, combat, and HUD setting.</p>
+              <p>Tweak any board, rotation, garbage, or gameplay rule and share it with a short link.</p>
             </button>
 
             <button class="menu-card" data-goto="config">
               <span class="menu-tag">CONTROLS &amp; MEDIA</span>
               <h2>SETTINGS &amp; PACKS</h2>
-              <p>Controls, speed feel, Kevin MacLeod music, and custom skins or sounds.</p>
+              <p>Controls, handling speed, Kevin MacLeod music, and custom skins or sounds.</p>
             </button>
           </div>
 
@@ -78,8 +95,19 @@
           <header class="screen-header">
             <button class="btn btn-sm" data-goto="menu">← Menu</button>
             <h2>Choose a Mode</h2>
-            <span class="muted-hint">Core modes &amp; 10+ fun mechanic rulesets</span>
+            <span class="muted-hint">Pick a mode or save your own from a ruleset link</span>
           </header>
+
+          <div class="card" style="margin-bottom:10px">
+            <h3 style="margin-bottom:6px">Add a Custom Solo Mode (From Ruleset Link)</h3>
+            <div class="btn-row" style="margin:0;flex-wrap:wrap">
+              <input type="text" id="custom-mode-link-input" placeholder="Paste a share link (#rsz=...) or ruleset JSON" style="flex:2;min-width:220px" />
+              <input type="text" id="custom-mode-name-input" placeholder="Custom Name (optional)" style="flex:1;min-width:140px" />
+              <button id="btn-add-custom-mode" class="btn primary btn-sm">Save Mode</button>
+            </div>
+            <p class="status-msg" id="custom-mode-status" style="margin-top:4px"></p>
+            <div class="mode-grid" id="custom-modes-grid" style="margin-top:8px"></div>
+          </div>
 
           <div class="mode-grid">
             <button class="mode-card" data-solo="free-play">
@@ -136,6 +164,11 @@
               <span class="menu-tag">4W COMBO</span>
               <h3>4-Wide Arena (4W)</h3>
               <p>Pure 4×20 combo well with SRS+, 180° flips, and high-scaling combo attack.</p>
+            </button>
+            <button class="mode-card" data-solo="randomizer-chaos">
+              <span class="menu-tag">RANDOMIZER</span>
+              <h3>Randomizer Chaos</h3>
+              <p>Memoryless bag, ALTRS O-Spin, 10 special pieces, 20 special garbage types &amp; Morph Hold!</p>
             </button>
             <button class="mode-card" data-solo="arrangement-rush">
               <span class="menu-tag">7-MIN CRAFTING</span>
@@ -277,6 +310,16 @@
             <span class="mono-sm" id="boss-wave-text">0.0s</span>
           </div>
 
+          <!-- Big Top-of-Screen Multiplayer FT(x) Score Banner & XGBoost Win-Prob -->
+          <div class="mp-score-banner" id="mp-score-banner" style="display:none"></div>
+          <div class="tower-hud-bar" id="tower-hud-bar" style="display:none">
+            <strong id="tower-hud-floor">F1 · Foundation Hall</strong>
+            <span class="pill" id="tower-hud-alt">0.0m</span>
+            <span class="pill" id="tower-hud-mult">×1.00</span>
+            <span class="mono-sm" id="tower-hud-track">♪ Chipper Doodle v2</span>
+          </div>
+          <div class="mono-sm" id="mp-winprob-badge" style="display:none;text-align:center;margin-bottom:4px">XGBoost Win Prob: 50%</div>
+
           <!-- Chess-Turn indicator (only shown in turn-based 1v1) -->
           <div class="turn-banner" id="turn-banner" style="display:none">YOUR TURN</div>
 
@@ -323,6 +366,10 @@
             <div class="opp-ingame-wrap" id="opp-ingame-wrap" style="display:none">
               <div class="opp-boards-grid duel-1v1" id="opp-boards-grid"></div>
               <div class="ingame-chat-box">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+                  <span class="mono-sm">Room Chat</span>
+                  <button id="btn-ingame-abort" class="btn btn-sm" style="display:none">Abort Match</button>
+                </div>
                 <pre class="ingame-chat-log" id="ingame-chat-log"></pre>
                 <div class="chat-input-row" style="margin:0">
                   <input type="text" id="ingame-chat-input" placeholder="Chat or /abort..." />
@@ -351,6 +398,7 @@
                 <span class="pill" id="pg-subtitle">Match Complete</span>
               </div>
               <div class="pg-stats-grid" id="pg-stats-grid"></div>
+              <div class="status-msg" id="pg-coach-box" style="margin:6px 0;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)"></div>
               <div class="pg-graph-wrap">
                 <div class="mono-sm" style="margin-bottom:4px">PPS (white) &amp; APM (gray) over time</div>
                 <canvas id="postgame-graph" width="640" height="120"></canvas>
@@ -400,6 +448,35 @@
         </div>
       </section>
 
+      <!-- 4B. QUICKPLAY ALT-TOWER LOBBY (Separate from Multiplayer!) -->
+      <section class="screen screen-scroll" id="tab-quickplay">
+        <div class="screen-shell">
+          <header class="screen-header">
+            <button class="btn btn-sm" data-goto="menu">← Menu</button>
+            <h2>QUICKPLAY · ALT-TOWER</h2>
+            <span class="pill" id="qp-record-pill">Best: 0.0m · Floor 1</span>
+          </header>
+
+          <div class="editor-grid">
+            <div class="card">
+              <h3>Stackable Mod Badges <span class="badge" id="qp-mult-badge">×1.00 Altitude</span></h3>
+              <p class="status-msg">Mix and match up to 22 balanced mods to boost your climb score across 15 floors.</p>
+              <div id="qp-mods-grid" class="tower-mod-grid" style="margin-top:10px"></div>
+              <div class="btn-row" style="margin-top:14px">
+                <button id="btn-qp-climb-solo" class="btn primary">Start Solo Climb</button>
+                <button id="btn-qp-climb-live" class="btn">Join Live Quickplay Room</button>
+              </div>
+              <p class="status-msg" id="qp-status" style="margin-top:6px">Each floor has its own Kevin MacLeod song and fresh gameplay twist!</p>
+            </div>
+
+            <div class="card">
+              <h3>15 Tower Floors &amp; Soundtracks</h3>
+              <div id="qp-floors-list" class="stack-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- 5. SIMPLE MULTIPLAYER ROOM LOBBY (Scrollable for Bots, Public Rooms, & Rules) -->
       <section class="screen screen-scroll" id="tab-multiplayer">
         <div class="screen-shell">
@@ -412,6 +489,9 @@
               <span class="badge" id="mp-pubkey-short">id: —</span>
             </div>
           </header>
+
+          <div class="mp-score-banner" id="mp-lobby-score-banner" style="display:none"></div>
+          <div class="turn-banner waiting" id="mp-waiting-banner" style="display:none">MATCH IN PROGRESS — WAITING FOR ROUND TO FINISH (SPECTATING)</div>
 
           <div class="mp-grid">
             <div class="card">
@@ -438,6 +518,7 @@
                       <option value="standard-modern">Standard Modern</option>
                       <option value="tetra-league-s2">Tetra League S2 (1:1)</option>
                       <option value="four-wide">4-Wide Arena (4W)</option>
+                      <option value="randomizer-chaos">Randomizer Chaos</option>
                       <option value="classic-heavy">Classic Heavy (20G)</option>
                       <option value="pentomino-chaos">Pentomino Chaos</option>
                       <option value="cylinder-wrap">Cylinder Wrap</option>
@@ -499,10 +580,24 @@
                       <option value="manual">Manual (Click Player)</option>
                     </select>
                   </label>
+                  <label class="field checkbox">
+                    <input type="checkbox" id="mp-cfg-spectator" />
+                    <span>Spectator Mode</span>
+                  </label>
                 </div>
 
-                <h3 style="margin-top:10px">Quad-Stacking Bots (Host)</h3>
+                <h3 style="margin-top:10px">AI Bots (Host)</h3>
                 <div class="form-grid">
+                  <label class="field">
+                    <span>Bot Style</span>
+                    <select id="mp-bot-style">
+                      <option value="quad">Quad Stacker</option>
+                      <option value="infds">InfDS (Downstack)</option>
+                      <option value="allspin">All-Spin Hunter</option>
+                      <option value="copycat">Copycat (Mirror Host)</option>
+                      <option value="xgboost">XGBoost ML Bot</option>
+                    </select>
+                  </label>
                   <label class="field"><span>Add Count (1-20)</span><input type="number" id="mp-bot-count" min="1" max="20" value="1" /></label>
                   <label class="field"><span>Bot PPS</span><input type="number" id="mp-bot-pps" min="0.5" max="10" step="0.1" value="1.5" /></label>
                   <label class="field">
@@ -568,6 +663,7 @@
           <div class="editor-grid">
             <div class="card">
               <h3>Practice Modes</h3>
+              <div id="training-coach-card" class="list-item-card" style="margin-bottom:10px"></div>
               <div id="training-mode-list" class="stack-list"></div>
             </div>
 
@@ -759,7 +855,7 @@
                     <option value="ticks">Time Elapsed</option>
                   </select>
                 </label>
-                <label class="field"><span>Start Gravity (Q16.16)</span><input type="number" id="rs-grav-base" min="0" max="1310720" /></label>
+                <label class="field"><span>Starting Fall Speed</span><input type="number" id="rs-grav-base" min="0" max="1310720" /></label>
                 <label class="field"><span>Soft Drop Mult</span><input type="number" id="rs-sd-mult" min="1" max="100" /></label>
                 <label class="field"><span>Lock Delay (ticks)</span><input type="number" id="rs-lock" min="1" max="300" /></label>
                 <label class="field">
@@ -832,7 +928,7 @@
             </div>
 
             <div class="card">
-              <h3>Raw Manifest JSON</h3>
+              <h3>Raw Ruleset JSON</h3>
               <textarea id="ruleset-json" spellcheck="false" style="height:760px"></textarea>
             </div>
           </div>

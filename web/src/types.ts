@@ -177,7 +177,14 @@ export interface RawInputState {
   hold: boolean;
 }
 
-export type KeyAction = keyof RawInputState;
+export type KeyAction =
+  | keyof RawInputState
+  | "restart"
+  | "pause"
+  | "exit"
+  | "undo"
+  | "redo"
+  | "garbage_inject";
 export type Keybinds = Record<KeyAction, string[]>;
 
 export type PaletteId = "default" | "neon" | "pastel" | "colorblind";
@@ -192,6 +199,7 @@ export type SoloModeId =
   | "daily-mutator"
   | "tetra-league-s2"
   | "four-wide"
+  | "randomizer-chaos"
   | "arrangement-rush"
   | "altrs-ospin"
   | "hazard-gauntlet"

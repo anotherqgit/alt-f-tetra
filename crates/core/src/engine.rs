@@ -185,6 +185,9 @@ pub struct GameState {
     pub ticks_since_b2b: u32,
     pub gravity_freeze_ticks: u32,
     pub hold_charge_count: u32,
+    pub active_special_piece: u8,
+    pub ticks_since_clear: u32,
+    pub last_attack_tick: u64,
     pub arrangements_completed: u32,
     pub arrangement_cells: Vec<(usize, usize)>,
     pub stats: GameStats,
@@ -291,6 +294,9 @@ impl GameState {
             ticks_since_b2b: 0,
             gravity_freeze_ticks: 0,
             hold_charge_count: 0,
+            active_special_piece: 0,
+            ticks_since_clear: 0,
+            last_attack_tick: 0,
             arrangements_completed: 0,
             arrangement_cells: Vec::new(),
             stats: GameStats::default(),
@@ -394,13 +400,26 @@ impl GameState {
             let corrupt_idx = self.garbage_rng.gen_range(self.ruleset.pieces.len() as u32) as usize;
             self.next_queue.push_front(corrupt_idx);
         }
-        let delay = self.ruleset.combat.garbage_delay_ticks;
+        let mut delay = self.ruleset.combat.garbage_delay_ticks;
+        let mut effective_lines = lines;
+        // Desperation Shield: halve incoming garbage when stack >= row N
+        if self.ruleset.mechanics.desperation_shield_row > 0
+            && self.board.highest_occupied_row() >= self.ruleset.mechanics.desperation_shield_row
+        {
+            effective_lines = (effective_lines + 1) / 2;
+        }
+        // Spike Delay Scaling: attacks >= 4 lines arrive slower for counterplay
+        if effective_lines >= 4 && self.ruleset.mechanics.spike_extra_delay_per_line > 0 {
+            delay = delay.saturating_add(
+                effective_lines.saturating_mul(self.ruleset.mechanics.spike_extra_delay_per_line),
+            );
+        }
         self.pending_garbage.push_back(PendingGarbage {
-            lines,
+            lines: effective_lines,
             delay_ticks: delay,
         });
         Some(SimEvent::GarbageQueued {
-            lines,
+            lines: effective_lines,
             delay_ticks: delay,
         })
     }
@@ -527,7 +546,20 @@ impl GameState {
             }
         }
 
-        // 1. Hold
+        // Anti-Stall Pressure: queue +1 garbage if no clear for N ticks
+        let stall_n = self.ruleset.mechanics.stall_pressure_ticks;
+        if stall_n > 0 {
+            self.ticks_since_clear = self.ticks_since_clear.saturating_add(1);
+            if self.ticks_since_clear >= stall_n {
+                self.ticks_since_clear = 0;
+                self.pending_garbage.push_back(PendingGarbage {
+                    lines: 1,
+                    delay_ticks: self.ruleset.combat.garbage_delay_ticks,
+                });
+            }
+        }
+
+        // 1. Hold (blocked if Cursed garbage 5 is on board? Only blocks next piece after clearing Cursed)
         if input.has(InputFrame::HOLD) {
             self.try_hold(&mut events);
             if self.status != MatchStatus::Playing {
@@ -535,9 +567,10 @@ impl GameState {
             }
         }
 
-        // 2. Horizontal movement (Left / Right / Sonic, with Reverse Controls & Wall Bounce)
+        // 2. Horizontal movement (Left / Right / Sonic, with Reverse Controls, Bouncer piece 6, & Wall Bounce)
         let rev_n = self.ruleset.mechanics.reverse_controls_every_n_pieces;
-        let reversed = rev_n > 0 && ((self.stats.pieces_locked / (rev_n as u64)) % 2 == 1);
+        let reversed = (rev_n > 0 && ((self.stats.pieces_locked / (rev_n as u64)) % 2 == 1))
+            || self.active_special_piece == 6;
         let want_sonic_l = if reversed { input.has(InputFrame::SONIC_RIGHT) } else { input.has(InputFrame::SONIC_LEFT) };
         let want_sonic_r = if reversed { input.has(InputFrame::SONIC_LEFT) } else { input.has(InputFrame::SONIC_RIGHT) };
         let want_l = if reversed { input.has(InputFrame::MOVE_RIGHT) } else { input.has(InputFrame::MOVE_LEFT) };
@@ -743,7 +776,14 @@ impl GameState {
                     self.ruleset.lock.lock_delay_ticks
                 }
             };
-            let lock_limit = base_lock;
+            let mut lock_limit = base_lock;
+            // Frostbite (8) adds +15 ticks lock delay; Overclock (9) shrinks lock delay by -10 ticks
+            if self.board.has_special_garbage(8) {
+                lock_limit = lock_limit.saturating_add(15);
+            }
+            if self.board.has_special_garbage(9) {
+                lock_limit = lock_limit.saturating_sub(10).max(4);
+            }
             let should_lock = if let Some(active) = self.active.as_mut() {
                 active.lock_ticks = active.lock_ticks.saturating_add(1);
                 active.lock_ticks >= lock_limit
@@ -859,6 +899,17 @@ impl GameState {
         self.gravity_acc = Fixed16::ZERO;
         self.piece_actions_count = 0;
         self.piece_rotations_count = 0;
+        // 10 Special Piece behaviors (1=Drill, 2=Bomb, 3=Phase, 4=Anvil, 5=Magnet, 6=Bouncer, 7=Eraser, 8=Glue, 9=Echo, 10=Purify)
+        let sp_pct = self.ruleset.mechanics.special_pieces_chance_pct as u32;
+        self.active_special_piece = if sp_pct > 0 && self.piece_rng.gen_range(100) < sp_pct {
+            (self.piece_rng.gen_range(10) as u8) + 1
+        } else {
+            0
+        };
+        if self.active_special_piece == 9 {
+            // Echo piece (9): queues a copy of itself next!
+            self.next_queue.push_front(piece_idx);
+        }
         self.active = Some(ActivePiece {
             piece_idx,
             x: spawn_x,
@@ -1229,6 +1280,37 @@ impl GameState {
             .all(|c| (active.y + c.y) >= self.board.height as i32);
 
         self.stats.pieces_locked = self.stats.pieces_locked.saturating_add(1);
+        let sp_piece = self.active_special_piece;
+        self.active_special_piece = 0;
+
+        // Special Piece 1 (Drill): clears up to 2 locked cells directly underneath on lock
+        if sp_piece == 1 {
+            for c in offsets {
+                let cx = active.x + c.x;
+                for dy in 1..=2 {
+                    let cy = active.y + c.y - dy;
+                    if let Some(cell) = self.board.get(cx, cy) {
+                        if !matches!(cell, Cell::Empty | Cell::Divider) {
+                            self.board.set(cx, cy, Cell::Empty);
+                        }
+                    }
+                }
+            }
+        }
+        // Special Piece 4 (Anvil): crushes column cells beneath piece down to floor
+        if sp_piece == 4 {
+            for c in offsets {
+                let cx = active.x + c.x;
+                for cy in 0..(active.y + c.y).max(0) {
+                    if let Some(cell) = self.board.get(cx, cy) {
+                        if !matches!(cell, Cell::Divider) {
+                            self.board.set(cx, cy, Cell::Empty);
+                        }
+                    }
+                }
+            }
+        }
+
         self.board.lock_piece_ex(
             offsets,
             active.x,
@@ -1238,6 +1320,36 @@ impl GameState {
             self.tick,
             self.stats.pieces_locked,
         );
+
+        // Special Piece 2 (Bomb): detonates 3x3 around piece center
+        if sp_piece == 2 {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let bx = active.x + 1 + dx;
+                    let by = active.y + 1 + dy;
+                    if let Some(cell) = self.board.get(bx, by) {
+                        if !matches!(cell, Cell::Divider) {
+                            self.board.set(bx, by, Cell::Empty);
+                        }
+                    }
+                }
+            }
+        } else if sp_piece == 7 {
+            // Special Piece 7 (Eraser): clears bottom-most row of piece footprint
+            if let Some(min_y) = offsets.iter().map(|c| active.y + c.y).min() {
+                for x in 0..(self.board.width as i32) {
+                    if let Some(cell) = self.board.get(x, min_y) {
+                        if !matches!(cell, Cell::Divider) {
+                            self.board.set(x, min_y, Cell::Empty);
+                        }
+                    }
+                }
+            }
+        } else if sp_piece == 10 {
+            // Special Piece 10 (Purify): cleans bottom 2 special garbage rows
+            self.board.purify_bottom_rows();
+        }
+        self.board.decay_void_garbage(self.stats.pieces_locked);
         self.hold_used_this_turn = false;
 
         // Finesse perfectionist penalty: too many moves/rotations on one piece -> +1 self-garbage
@@ -1316,6 +1428,7 @@ impl GameState {
         let count = cleared_rows.len() as u32;
 
         if count > 0 {
+            self.ticks_since_clear = 0;
             self.stats.lines_cleared = self.stats.lines_cleared.saturating_add(count as u64);
             self.stats.garbage_lines_cleared = self
                 .stats
@@ -1394,21 +1507,37 @@ impl GameState {
                 }
             };
 
-            let combo_bonus = if spin == SpinKind::AllSpin {
+            let mut combo_bonus = if spin == SpinKind::AllSpin {
                 0
             } else if !self.ruleset.combat.combo_table.is_empty() {
                 lookup_clamped(&self.ruleset.combat.combo_table, combo_u32 as usize)
             } else {
                 0
             };
+            if self.ruleset.mechanics.max_combo_attack > 0 {
+                combo_bonus = combo_bonus.min(self.ruleset.mechanics.max_combo_attack);
+            }
 
             let perfect_clear = self.board.is_empty();
             let pc_bonus = if perfect_clear {
                 self.stats.perfect_clears += 1;
+                if self.ruleset.mechanics.pc_gives_surge_burst {
+                    self.surge_bank = self.surge_bank.saturating_add(4);
+                }
                 table.perfect_clear_bonus
             } else {
                 0
             };
+
+            // Quad Cleanse & Spin-to-Heal extra pending garbage cancellation
+            if self.ruleset.mechanics.quad_cleanses_pending && count >= 4 {
+                let (c, _) = self.cancel_pending_garbage(1);
+                self.stats.garbage_canceled = self.stats.garbage_canceled.saturating_add(c as u64);
+            }
+            if self.ruleset.mechanics.spin_heals_pending && matches!(spin, SpinKind::Full) {
+                let (c, _) = self.cancel_pending_garbage(1);
+                self.stats.garbage_canceled = self.stats.garbage_canceled.saturating_add(c as u64);
+            }
 
             let mut raw_attack = if spin == SpinKind::AllSpin {
                 pc_bonus
@@ -1425,6 +1554,28 @@ impl GameState {
                     .saturating_add(combo_bonus)
                     .saturating_add(pc_bonus)
                     .saturating_add(hold_atk);
+                // B2B Overcharge: +2 flat attack when B2B >= threshold
+                if self.ruleset.mechanics.b2b_overcharge_at > 0
+                    && self.b2b_count >= self.ruleset.mechanics.b2b_overcharge_at
+                    && is_b2b_increment
+                {
+                    total = total.saturating_add(2);
+                }
+                // Garbage Momentum: consecutive attacks within 5s (300 ticks) gain +% bonus
+                if total > 0
+                    && self.ruleset.mechanics.garbage_momentum_pct > 0
+                    && self.last_attack_tick > 0
+                    && self.tick.saturating_sub(self.last_attack_tick) <= 300
+                {
+                    total = ((total as u64) * (100 + self.ruleset.mechanics.garbage_momentum_pct as u64) / 100) as u32;
+                }
+                if total > 0 {
+                    self.last_attack_tick = self.tick;
+                }
+                // Sponge (6) garbage on board absorbs 1 outgoing attack
+                if total > 0 && self.board.has_special_garbage(6) {
+                    total = total.saturating_sub(1);
+                }
                 if self.ruleset.mechanics.high_stack_score_mult_pct != 100
                     && self.board.highest_occupied_row() >= 10
                 {
@@ -1700,7 +1851,11 @@ impl GameState {
     }
 
     fn apply_ready_garbage(&mut self, events: &mut Vec<SimEvent>) {
-        let cap = if self.ruleset.combat.garbage_cap_per_frame == 0 {
+        let in_sd = self.ruleset.mechanics.sudden_death_ticks > 0
+            && self.tick >= self.ruleset.mechanics.sudden_death_ticks;
+        let cap = if self.ruleset.combat.garbage_cap_per_frame == 0
+            || (in_sd && self.ruleset.mechanics.sd_uncaps_garbage)
+        {
             u32::MAX
         } else {
             self.ruleset.combat.garbage_cap_per_frame
@@ -1738,6 +1893,8 @@ impl GameState {
         let spark_pct = self.ruleset.mechanics.spark_garbage_chance_pct as u32;
         let stealth_pct = self.ruleset.mechanics.stealth_garbage_chance_pct as u32;
         let shift_pct = self.ruleset.mechanics.shift_garbage_chance_pct as u32;
+        let special_g_pct = self.ruleset.mechanics.special_garbage_chance_pct as u32;
+        let special_g_kind = self.ruleset.mechanics.special_garbage_kind;
         let split_col = self.ruleset.mechanics.split_column;
 
         let mut hole_columns = Vec::with_capacity(to_spawn as usize);
@@ -1788,6 +1945,13 @@ impl GameState {
                 Cell::StealthGarbage
             } else if shift_pct > 0 && self.garbage_rng.gen_range(100) < shift_pct {
                 Cell::ShiftGarbage
+            } else if special_g_pct > 0 && self.garbage_rng.gen_range(100) < special_g_pct {
+                let kind = if (1..=20).contains(&special_g_kind) {
+                    special_g_kind
+                } else {
+                    (self.garbage_rng.gen_range(20) as u8) + 1
+                };
+                Cell::SpecialGarbage(kind)
             } else {
                 Cell::Garbage
             };

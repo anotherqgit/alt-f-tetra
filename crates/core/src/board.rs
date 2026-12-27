@@ -30,6 +30,10 @@ pub enum Cell {
     StealthGarbage,
     /// Shifting garbage (hole shifts horizontally every 3 locks).
     ShiftGarbage,
+    /// 20 extended special garbage types (IDs 1..=20: Sludge, Magnet, Volatile, Mirror, Cursed,
+    /// Sponge, EMP, Frostbite, Overclock, Glass, Anchor, Splitter, Gold, Void, Mimic, Prism,
+    /// Quake, Leech, Static, Nova).
+    SpecialGarbage(u8),
 }
 
 impl Cell {
@@ -257,7 +261,8 @@ impl Board {
                     | Cell::SparkGarbage
                     | Cell::StealthGarbage
                     | Cell::ShiftGarbage
-            )
+                    | Cell::SpecialGarbage(_)
+            ) && !matches!(c, Cell::SpecialGarbage(11)) // Anchor (11) cannot be healed!
         });
         if !has_g {
             return false;
@@ -392,12 +397,13 @@ impl Board {
                         | Cell::SparkGarbage
                         | Cell::StealthGarbage
                         | Cell::ShiftGarbage
+                        | Cell::SpecialGarbage(_)
                 )
             }) {
                 garbage_rows_cleared += 1;
             }
-            if row.iter().any(|c| matches!(c, Cell::SparkGarbage)) {
-                color_match_rows += 1; // Reuse bonus counter: Spark garbage grants +1 counter-attack!
+            if row.iter().any(|c| matches!(c, Cell::SparkGarbage | Cell::SpecialGarbage(13))) {
+                color_match_rows += 1; // Spark & Gold (13) grant bonus counter-attack!
             }
             row_removed[y] = true;
             cleared_rows.push(y);
@@ -560,6 +566,45 @@ impl Board {
         }
 
         overflow
+    }
+
+    /// Returns true if any SpecialGarbage with the given kind ID (1..=20) is on the board.
+    pub fn has_special_garbage(&self, kind: u8) -> bool {
+        self.cells.iter().any(|c| matches!(c, Cell::SpecialGarbage(k) if *k == kind))
+    }
+
+    /// Purifies bottom 2 rows of special/armored garbage into clean normal Garbage (Purify Piece).
+    pub fn purify_bottom_rows(&mut self) {
+        let w = self.width;
+        for y in 0..2.min(self.height) {
+            for x in 0..w {
+                let idx = y * w + x;
+                if matches!(
+                    self.cells[idx],
+                    Cell::ArmoredGarbage
+                        | Cell::IceGarbage
+                        | Cell::HeavyGarbage
+                        | Cell::SparkGarbage
+                        | Cell::StealthGarbage
+                        | Cell::ShiftGarbage
+                        | Cell::SpecialGarbage(_)
+                ) {
+                    self.cells[idx] = Cell::Garbage;
+                }
+            }
+        }
+    }
+
+    /// Removes Void (14) garbage cells after 8 piece locks.
+    pub fn decay_void_garbage(&mut self, current_lock_gen: u64) {
+        for i in 0..self.cells.len() {
+            if matches!(self.cells[i], Cell::SpecialGarbage(14))
+                && self.cell_lock_gen[i] > 0
+                && current_lock_gen.saturating_sub(self.cell_lock_gen[i]) >= 8
+            {
+                self.cells[i] = Cell::Empty;
+            }
+        }
     }
 
     /// Returns true if any HeavyGarbage cell is currently on the board (2x gravity).
@@ -729,6 +774,7 @@ impl Board {
                 Cell::SparkGarbage => hasher.update([8u8, 0u8, 0u8]),
                 Cell::StealthGarbage => hasher.update([9u8, 0u8, 0u8]),
                 Cell::ShiftGarbage => hasher.update([10u8, 0u8, 0u8]),
+                Cell::SpecialGarbage(k) => hasher.update([11u8, k, 0u8]),
             }
         }
     }

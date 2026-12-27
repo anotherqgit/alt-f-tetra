@@ -262,6 +262,45 @@ pub struct MechanicsConfig {
     /// Garbage Type 5: Shifting Garbage chance % (hole shifts right by 1 every 3 piece locks).
     #[serde(default)]
     pub shift_garbage_chance_pct: u8,
+    /// Extended 20 Special Garbage types chance % (0..=100; picks deterministically from types 1..=20).
+    #[serde(default)]
+    pub special_garbage_chance_pct: u8,
+    /// Optional bitmask/filter for specific special garbage ID (0 = all 20 types, 1..=20 = force specific type).
+    #[serde(default)]
+    pub special_garbage_kind: u8,
+    /// 10 Special Piece behaviors chance % (0..=100: Drill, Bomb, Phase, Anvil, Magnet, Bouncer, Eraser, Glue, Echo, Purify).
+    #[serde(default)]
+    pub special_pieces_chance_pct: u8,
+    /// Versus 1: Garbage Momentum +% bonus when sending consecutive attacks within 5s.
+    #[serde(default)]
+    pub garbage_momentum_pct: u8,
+    /// Versus 2: Desperation Shield — when stack >= row N, incoming garbage is halved (0 = off).
+    #[serde(default)]
+    pub desperation_shield_row: usize,
+    /// Versus 3: B2B Overcharge — reaching B2B >= N adds +2 flat attack on every B2B clear (0 = off).
+    #[serde(default)]
+    pub b2b_overcharge_at: u32,
+    /// Versus 4: Max Combo Attack cap per clear (0 = uncapped).
+    #[serde(default)]
+    pub max_combo_attack: u32,
+    /// Versus 5: Quad Cleanse — every Quad cancels +1 extra pending garbage.
+    #[serde(default)]
+    pub quad_cleanses_pending: bool,
+    /// Versus 6: Spike Delay Scaling — attacks >= 4 lines add +K ticks delay per line.
+    #[serde(default)]
+    pub spike_extra_delay_per_line: u32,
+    /// Versus 7: Perfect Clear Refill — PC grants +4 Surge Bank charge.
+    #[serde(default)]
+    pub pc_gives_surge_burst: bool,
+    /// Versus 8: Anti-Stall Pressure — not clearing a line for N ticks queues +1 garbage (0 = off).
+    #[serde(default)]
+    pub stall_pressure_ticks: u32,
+    /// Versus 9: Spin-to-Heal — every Full Spin cancels +1 extra pending garbage.
+    #[serde(default)]
+    pub spin_heals_pending: bool,
+    /// Versus 10: Sudden Death Uncaps Garbage — removes per-frame garbage cap during Sudden Death.
+    #[serde(default)]
+    pub sd_uncaps_garbage: bool,
 }
 
 fn default_hundred_u16() -> u16 {
@@ -345,6 +384,19 @@ impl Default for MechanicsConfig {
             spark_garbage_chance_pct: 0,
             stealth_garbage_chance_pct: 0,
             shift_garbage_chance_pct: 0,
+            special_garbage_chance_pct: 0,
+            special_garbage_kind: 0,
+            special_pieces_chance_pct: 0,
+            garbage_momentum_pct: 0,
+            desperation_shield_row: 0,
+            b2b_overcharge_at: 0,
+            max_combo_attack: 0,
+            quad_cleanses_pending: false,
+            spike_extra_delay_per_line: 0,
+            pc_gives_surge_burst: false,
+            stall_pressure_ticks: 0,
+            spin_heals_pending: false,
+            sd_uncaps_garbage: false,
         }
     }
 }

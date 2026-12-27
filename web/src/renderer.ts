@@ -296,7 +296,16 @@ export function renderGame(
       if (invMask[idx] === 1 && snap.status === "playing") continue; // Phantom invisible!
       const px = boardX + x * cellSize;
       const py = boardY + (snap.height - 1 - y) * cellSize;
-      if (val === 65527) {
+      if (val >= 65501 && val <= 65520) {
+        // 20 Extended Special Garbage Types (distinct hue per type)
+        const SPECIAL_GARBAGE_COLORS = [
+          "#4d7c0f", "#2563eb", "#b91c1c", "#9333ea", "#4c1d95",
+          "#0f766e", "#0284c7", "#38bdf8", "#f97316", "#e2e8f0",
+          "#334155", "#7c2d12", "#facc15", "#18181b", "#6366f1",
+          "#ec4899", "#b45309", "#16a34a", "#64748b", "#fb7185",
+        ];
+        drawBevelCell(ctx, px, py, cellSize, SPECIAL_GARBAGE_COLORS[val - 65501] ?? "#6e7681");
+      } else if (val === 65527) {
         // Frozen Ice Garbage (2-hit thaw + slippery)
         drawBevelCell(ctx, px, py, cellSize, "#67e8f9");
         ctx.strokeStyle = "#ecfeff";

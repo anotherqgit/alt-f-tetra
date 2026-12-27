@@ -13,6 +13,7 @@ import chaosDecay from "../../rulesets/chaos-decay.json";
 import zeroRotSculptor from "../../rulesets/zero-rot-sculptor.json";
 import tetraLeagueS2 from "../../rulesets/tetra-league-s2.json";
 import fourWide from "../../rulesets/four-wide.json";
+import randomizerChaos from "../../rulesets/randomizer-chaos.json";
 import { sha256Hex } from "./identity";
 import type { Ruleset, ScenarioConfig, SoloModeId } from "./types";
 
@@ -32,28 +33,106 @@ export const BUILTIN_RULESETS: Record<string, Ruleset> = {
   "zero-rot-sculptor": zeroRotSculptor as unknown as Ruleset,
   "tetra-league-s2": tetraLeagueS2 as unknown as Ruleset,
   "four-wide": fourWide as unknown as Ruleset,
+  "randomizer-chaos": randomizerChaos as unknown as Ruleset,
 };
 
-export function encodeRulesetUrlHash(rulesetJson: string): string {
-  const bytes = new TextEncoder().encode(rulesetJson);
+function bytesToBase64Url(bytes: Uint8Array): string {
   let bin = "";
   for (const b of bytes) bin += String.fromCharCode(b);
-  const b64 = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  return `#ruleset=${b64}`;
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-export function decodeRulesetFromUrlHash(hash: string): string | null {
+function base64UrlToBytes(b64u: string): Uint8Array {
+  let b64 = b64u.replace(/-/g, "+").replace(/_/g, "/");
+  while (b64.length % 4 !== 0) b64 += "=";
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+/** Compresses ruleset JSON with deflate-raw into a compact `#rsz=` URL hash (~75-85% shorter). */
+export async function encodeRulesetUrlHash(rulesetJson: string): Promise<string> {
+  const minified = JSON.stringify(JSON.parse(rulesetJson));
+  const raw = new TextEncoder().encode(minified);
+  if (typeof CompressionStream !== "undefined") {
+    try {
+      const cs = new CompressionStream("deflate-raw");
+      const writer = cs.writable.getWriter();
+      await writer.write(raw);
+      await writer.close();
+      const buf = await new Response(cs.readable).arrayBuffer();
+      return `#rsz=${bytesToBase64Url(new Uint8Array(buf))}`;
+    } catch {
+      // fall back to uncompressed
+    }
+  }
+  return `#ruleset=${bytesToBase64Url(raw)}`;
+}
+
+/** Decodes both compressed (`#rsz=`) and legacy uncompressed (`#ruleset=`) share URL hashes. */
+export async function decodeRulesetFromUrlHash(hash: string): Promise<string | null> {
+  if (hash.startsWith("#rsz=") && typeof DecompressionStream !== "undefined") {
+    try {
+      const compressed = base64UrlToBytes(hash.slice("#rsz=".length));
+      const ds = new DecompressionStream("deflate-raw");
+      const writer = ds.writable.getWriter();
+      const copy = new Uint8Array(compressed);
+      await writer.write(copy);
+      await writer.close();
+      const buf = await new Response(ds.readable).arrayBuffer();
+      return new TextDecoder().decode(buf);
+    } catch {
+      return null;
+    }
+  }
   if (!hash.startsWith("#ruleset=")) return null;
   try {
-    let b64 = hash.slice("#ruleset=".length).replace(/-/g, "+").replace(/_/g, "/");
-    while (b64.length % 4 !== 0) b64 += "=";
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return new TextDecoder().decode(bytes);
+    return new TextDecoder().decode(base64UrlToBytes(hash.slice("#ruleset=".length)));
   } catch {
     return null;
   }
+}
+
+export interface CustomSoloMode {
+  id: string;
+  name: string;
+  rulesetJson: string;
+  summary: string;
+}
+
+const CUSTOM_MODES_KEY = "alt-f-tetra.custom-solo-modes.v1";
+
+export function loadCustomSoloModes(): CustomSoloMode[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_MODES_KEY);
+    if (raw) return JSON.parse(raw) as CustomSoloMode[];
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+export function saveCustomSoloModes(list: CustomSoloMode[]): void {
+  localStorage.setItem(CUSTOM_MODES_KEY, JSON.stringify(list));
+}
+
+/** Parses a full share URL (https://...#rsz=...), hash (#rsz=... / #ruleset=...), or raw JSON into ruleset JSON. */
+export async function parseRulesetLinkOrJson(input: string): Promise<string | null> {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{")) return trimmed;
+  const hashIdx = trimmed.indexOf("#");
+  if (hashIdx >= 0) {
+    return await decodeRulesetFromUrlHash(trimmed.slice(hashIdx));
+  }
+  if (trimmed.startsWith("rsz=")) {
+    return await decodeRulesetFromUrlHash("#" + trimmed);
+  }
+  if (trimmed.startsWith("ruleset=")) {
+    return await decodeRulesetFromUrlHash("#" + trimmed);
+  }
+  return null;
 }
 
 export function describeRulesetDiff(rs: Ruleset): string {

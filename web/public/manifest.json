@@ -1,0 +1,16 @@
+{
+  "name": "ALT-F-TETRA",
+  "short_name": "ALT-F-TETRA",
+  "description": "Deterministic block-stacking engine, 2,000-level campaign, ALT-TOWER quickplay, and decentralized multiplayer.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#080809",
+  "theme_color": "#080809",
+  "icons": [
+    {
+      "src": "./default-bg.webp",
+      "sizes": "512x512",
+      "type": "image/webp"
+    }
+  ]
+}
