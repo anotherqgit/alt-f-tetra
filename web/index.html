@@ -30,7 +30,7 @@
         <div class="menu-shell">
           <div class="hero-header">
             <h1 class="hero-title">ALT-F-TETRA</h1>
-            <p class="hero-sub">Fast, clean block stacking. Play solo, beat the campaign, or battle friends.</p>
+            <p class="hero-sub">Fast, clean block stacking. Play solo, conquer planets, or battle friends.</p>
             <div class="hero-pills">
               <span class="pill" id="menu-stars-pill">0 / 2000 Levels · ★ 0</span>
               <span class="pill" id="menu-pack-pill">Skin: Default</span>
@@ -42,50 +42,68 @@
             <button class="menu-card" data-goto="modes">
               <span class="menu-tag">SOLO</span>
               <h2>PLAY</h2>
-              <p>Jump into Sprint, Blitz, Cheese Dig, 4-Wide, Tetra League S2, or your own custom modes.</p>
+              <p>Sprint, Blitz, Cheese, 4-Wide, Free Play, or your own custom modes.</p>
             </button>
 
             <button class="menu-card" data-goto="campaign">
-              <span class="menu-tag">3 GALAXIES · 300 PLANETS</span>
+              <span class="menu-tag">3 GALAXIES · 300 WORLDS</span>
               <h2>CAMPAIGN</h2>
-              <p>Conquer planets across Easy (A), Normal (S+/SS), and Expert (X/X+) galaxies with unique physics &amp; bosses.</p>
+              <p>Conquer planets in Easy (A), Normal (S+/SS), and Expert (X/X+).</p>
             </button>
 
             <button class="menu-card" data-goto="quickplay">
               <span class="menu-tag">15 FLOORS · 22 MODS</span>
               <h2>QUICKPLAY</h2>
-              <p>Climb ALT-TOWER through 15 unique floors with stackable mods and custom floor music.</p>
+              <p>Climb ALT-TOWER with stackable mods and custom floor music.</p>
             </button>
 
             <button class="menu-card" data-goto="multiplayer">
               <span class="menu-tag">ONLINE &amp; BOTS</span>
               <h2>MULTIPLAYER</h2>
-              <p>Join a public room, invite friends with a code, or battle custom AI bots.</p>
+              <p>Casual 1v1 matchmaking, room codes, teams, or AI bots.</p>
             </button>
 
             <button class="menu-card" data-goto="training">
               <span class="menu-tag">PRACTICE &amp; PUZZLES</span>
               <h2>TRAINING &amp; PUZZLES</h2>
-              <p>Sharpen your finesse, practice 4-Wide combos, chase a Puzzle Streak, or build puzzles.</p>
+              <p>Finesse, openers, 4-Wide, Puzzle Streak, or make your own puzzles.</p>
             </button>
 
             <button class="menu-card" data-goto="ruleset">
               <span class="menu-tag">CUSTOM RULES</span>
               <h2>RULESET STUDIO</h2>
-              <p>Tweak any board, rotation, garbage, or gameplay rule and share it with a short link.</p>
+              <p>Tweak any rule and share it with a short link.</p>
             </button>
 
             <button class="menu-card" data-goto="config">
               <span class="menu-tag">CONTROLS &amp; MEDIA</span>
               <h2>SETTINGS &amp; PACKS</h2>
-              <p>Controls, handling speed, Kevin MacLeod music, and custom skins or sounds.</p>
+              <p>Handling, keybinds, touch controls, music, and skins.</p>
             </button>
           </div>
 
           <footer class="menu-footer">
             <span>Music by Kevin MacLeod (incompetech.com) · CC BY 4.0</span>
-            <button class="btn btn-sm" data-goto="replay">Watch / Check Replay</button>
+            <div class="btn-row" style="margin:0">
+              <button class="btn btn-sm" id="btn-about-game">About Game</button>
+              <button class="btn btn-sm" data-goto="replay">Watch / Check Replay</button>
+            </div>
           </footer>
+          <!-- Mobile Menu Touch Navigation Bar (shown when mobile touch controls enabled) -->
+          <nav class="menu-touch-nav" id="menu-touch-nav" style="display:none">
+            <button class="btn btn-sm" data-goto="modes">Play</button>
+            <button class="btn btn-sm" data-goto="campaign">Campaign</button>
+            <button class="btn btn-sm" data-goto="quickplay">Tower</button>
+            <button class="btn btn-sm" data-goto="multiplayer">MP</button>
+            <button class="btn btn-sm" data-goto="training">Puzzles</button>
+            <button class="btn btn-sm" data-goto="config">Settings</button>
+          </nav>
+        </div>
+        <div class="postgame-modal" id="about-game-modal">
+          <div class="postgame-card" style="max-width:340px;text-align:center">
+            <p style="margin:24px 0;font-size:15px">nothing here</p>
+            <button class="btn btn-sm" id="btn-about-close">Close</button>
+          </div>
         </div>
       </section>
 
@@ -347,25 +365,20 @@
                 <button id="btn-fp-rules" class="btn btn-sm">Edit Rules</button>
               </div>
               <div class="btn-row">
-                <label class="btn btn-sm file-btn" style="width:100%;justify-content:center">
-                  Import Board Image
+                <label class="btn btn-sm file-btn" style="flex:1;justify-content:center">
+                  Import Image
                   <input type="file" id="fp-import-img" accept="image/*" hidden />
                 </label>
+                <button id="btn-fp-import-fumen" class="btn btn-sm" style="flex:1">Import Fumen</button>
               </div>
               <div class="mono-sm" style="margin:4px 0">Queue: <span id="fp-queue-preview">(auto)</span></div>
-              <div class="btn-row" id="fp-queue-picker">
-                <button class="btn btn-sm" data-fp-piece="I">I</button>
-                <button class="btn btn-sm" data-fp-piece="O">O</button>
-                <button class="btn btn-sm" data-fp-piece="T">T</button>
-                <button class="btn btn-sm" data-fp-piece="S">S</button>
-                <button class="btn btn-sm" data-fp-piece="Z">Z</button>
-                <button class="btn btn-sm" data-fp-piece="J">J</button>
-                <button class="btn btn-sm" data-fp-piece="L">L</button>
-              </div>
-              <div class="btn-row" style="margin:0 0 8px 0">
+              <div class="btn-row" id="fp-queue-picker" style="flex-wrap:wrap"></div>
+              <div class="btn-row" style="margin:0 0 6px 0">
                 <button id="btn-fp-q-apply" class="btn primary btn-sm">Set Queue</button>
                 <button id="btn-fp-q-clear" class="btn btn-sm">Reset</button>
               </div>
+              <div class="mono-sm" style="margin:4px 0">Set Hold (All Piece Types):</div>
+              <div class="btn-row" id="fp-hold-picker" style="flex-wrap:wrap;margin:0 0 8px 0"></div>
 
               <h4 style="margin:6px 0 4px 0;font-size:11px;color:var(--muted)">GARBAGE SPAWNER &amp; APM SIM</h4>
               <label class="field" style="margin:0 0 4px 0">
@@ -554,6 +567,9 @@
             </div>
           </div>
 
+          <!-- MOBILE EDITABLE TOUCH CONTROLS OVERLAY -->
+          <div class="touch-controls-layer" id="touch-controls-layer" style="display:none"></div>
+
           <!-- CAMPAIGN HYPERSPACE WARP TRANSITION OVERLAY -->
           <div class="warp-overlay" id="campaign-warp-overlay" aria-hidden="true">
             <div class="warp-ring"></div>
@@ -673,18 +689,19 @@
 
           <div class="mp-grid">
             <div class="card">
-              <h3>Room Code</h3>
-              <div class="btn-row">
-                <button id="btn-mp-create" class="btn primary">Create Room</button>
+              <h3>Play Online</h3>
+              <div class="btn-row" style="flex-wrap:wrap">
+                <button id="btn-mp-matchmaking" class="btn primary">Find Casual 1v1</button>
+                <button id="btn-mp-create" class="btn">Create Room</button>
                 <input type="text" id="mp-room-name" placeholder="Room Code (e.g. A7K4M2)" style="width:165px;text-transform:uppercase" />
-                <button id="btn-mp-connect" class="btn">Join Code</button>
+                <button id="btn-mp-connect" class="btn">Join</button>
                 <button id="btn-mp-disconnect" class="btn" disabled>Leave</button>
               </div>
               <div class="room-share-row" id="mp-share-row" style="display:none">
                 <code id="mp-share-url"></code>
                 <button id="btn-mp-copy-url" class="btn btn-sm">Copy Invite Link</button>
               </div>
-              <p class="status-msg" id="mp-status">Create a room or enter a room code to play.</p>
+              <p class="status-msg" id="mp-status">Hit Find Casual 1v1, create a room, or join with a code.</p>
 
               <!-- Room settings HIDDEN until inside a room -->
               <div id="mp-room-settings-wrap" style="display:none">
@@ -750,9 +767,19 @@
                   <button id="btn-mp-abort" class="btn btn-sm" style="display:none">Abort</button>
                 </div>
 
-                <h3 style="margin-top:10px">My Setup</h3>
+                <h3 style="margin-top:10px">My Setup &amp; Netcode</h3>
                 <div class="form-grid">
                   <label class="field"><span>Nickname</span><input type="text" id="mp-cfg-callsign" value="Player" maxlength="20" /></label>
+                  <label class="field">
+                    <span>Team Battle</span>
+                    <select id="mp-cfg-team">
+                      <option value="FFA">FFA (No Team)</option>
+                      <option value="RED">Team RED</option>
+                      <option value="BLUE">Team BLUE</option>
+                      <option value="GREEN">Team GREEN</option>
+                      <option value="GOLD">Team GOLD</option>
+                    </select>
+                  </label>
                   <label class="field"><span>Attack %: <strong id="val-mp-atk">100%</strong></span><input type="range" id="mp-cfg-atk" min="50" max="200" step="10" value="100" /></label>
                   <label class="field">
                     <span>Targeting (3+ Players)</span>
@@ -764,10 +791,21 @@
                       <option value="manual">Manual (Click Player)</option>
                     </select>
                   </label>
+                  <label class="field"><span>Rollback Delay (frames)</span><input type="number" id="mp-rollback-delay" min="0" max="4" value="2" /></label>
                   <label class="field checkbox">
                     <input type="checkbox" id="mp-cfg-spectator" />
                     <span>Spectator Mode</span>
                   </label>
+                  <label class="field checkbox">
+                    <input type="checkbox" id="mp-director-mode" checked />
+                    <span>Spectator Director Auto-Focus</span>
+                  </label>
+                </div>
+
+                <h3 style="margin-top:10px">Per-Player Ruleset (Host Only)</h3>
+                <div class="btn-row" style="margin:4px 0 6px 0;align-items:center">
+                  <select id="mp-per-player-select" style="flex:1" disabled><option value="">Select Player...</option></select>
+                  <button id="btn-mp-set-player-ruleset" class="btn btn-sm" disabled>Assign Studio Ruleset</button>
                 </div>
 
                 <h3 style="margin-top:10px">AI Bots (Host)</h3>
@@ -847,8 +885,10 @@
           <div class="editor-grid">
             <div class="card">
               <h3>Practice Modes</h3>
-              <div id="training-coach-card" class="list-item-card" style="margin-bottom:10px"></div>
               <div id="training-mode-list" class="stack-list"></div>
+
+              <h3 style="margin-top:14px">Opener Practice</h3>
+              <div id="opener-preset-list" class="btn-row" style="margin:6px 0 0 0;flex-wrap:wrap"></div>
             </div>
 
             <div class="card">
@@ -895,6 +935,27 @@
                     <option value="impossible">Impossible (Top &lt;1.5%)</option>
                   </select>
                 </label>
+                <label class="field">
+                  <span>Rotation System</span>
+                  <select id="puz-gen-rot">
+                    <option value="srs_plus">Modern+ (SRS+)</option>
+                    <option value="srs">Modern (SRS)</option>
+                    <option value="altrs">ALTRS (Permissive)</option>
+                    <option value="srs_x">SRS-X</option>
+                    <option value="asc">ASC (Ascension)</option>
+                    <option value="dtet">DTET</option>
+                    <option value="ars">Classic Arcade (ARS)</option>
+                    <option value="tgm3_ars">TGM3 ARS (Ti)</option>
+                    <option value="nintendo">Nintendo (NRS)</option>
+                    <option value="sega">Sega Arcade</option>
+                    <option value="cultris2">Cultris II</option>
+                    <option value="guideline_180">Guideline + 180</option>
+                    <option value="tengen">Tengen Arcade</option>
+                    <option value="akira">Akira / World</option>
+                    <option value="quantum_kick">Quantum Kick (Experimental)</option>
+                    <option value="gravity_snap">Gravity Snap (Experimental)</option>
+                  </select>
+                </label>
                 <label class="field"><span>Seed #</span><input type="number" id="puz-gen-seed" value="1337" /></label>
                 <label class="field"><span>Difficulty (1-10)</span><input type="number" id="puz-gen-diff" min="1" max="10" value="3" /></label>
                 <label class="field"><span>Board Width</span><input type="number" id="puz-gen-width" min="6" max="12" value="10" /></label>
@@ -930,9 +991,11 @@
             <div class="puzzle-creator-layout">
               <div>
                 <div id="puzzle-painter-grid" class="painter-grid"></div>
-                <div class="btn-row" style="margin-top:8px">
+                <div class="btn-row" style="margin-top:8px;flex-wrap:wrap">
                   <button id="btn-painter-clear" class="btn btn-sm">Clear</button>
-                  <button id="btn-painter-import" class="btn btn-sm">Import</button>
+                  <button id="btn-painter-fumen" class="btn btn-sm">Import Fumen</button>
+                  <label class="btn btn-sm file-btn">Import Image<input type="file" id="painter-import-img" accept="image/*" hidden /></label>
+                  <button id="btn-painter-import" class="btn btn-sm">Import JSON</button>
                   <button id="btn-painter-export" class="btn btn-sm">Copy JSON</button>
                 </div>
               </div>
@@ -993,11 +1056,29 @@
             <span class="badge" id="ruleset-badge">Standard Modern</span>
           </header>
 
+          <div class="rs-studio-toolbar card" style="margin-bottom:10px;padding:10px 12px">
+            <div class="btn-row" id="rs-cat-tabs" style="margin:0;flex-wrap:wrap">
+              <button class="btn btn-sm primary" data-rs-cat="all">All</button>
+              <button class="btn btn-sm" data-rs-cat="board">Board &amp; Bag</button>
+              <button class="btn btn-sm" data-rs-cat="rotation">Rotation &amp; Spins</button>
+              <button class="btn btn-sm" data-rs-cat="gravity">Gravity &amp; Lock</button>
+              <button class="btn btn-sm" data-rs-cat="combat">Combat &amp; Garbage</button>
+              <button class="btn btn-sm" data-rs-cat="mutators">Mutators &amp; Win</button>
+            </div>
+            <div class="btn-row" style="margin:8px 0 0 0;flex-wrap:wrap;align-items:center">
+              <input type="text" id="rs-search-input" placeholder="Search any rule or mechanic..." style="flex:1;min-width:180px" />
+              <label class="field checkbox" style="margin:0"><input type="checkbox" id="rs-modified-only" /><span>Modified Only</span></label>
+              <span class="badge" id="rs-diff-count">0 changes vs Standard</span>
+            </div>
+            <div id="rs-diff-list" style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px"></div>
+          </div>
+
           <div class="editor-grid">
             <div class="card">
-              <h3>All Ruleset Settings</h3>
+              <h3>Ruleset Controls</h3>
               <p class="status-msg" id="ruleset-diff-summary" style="margin-bottom:10px"></p>
 
+              <div data-rs-section="board">
               <h4>General &amp; Board</h4>
               <div class="form-grid">
                 <label class="field"><span>Ruleset Name</span><input type="text" id="rs-name" /></label>
@@ -1015,13 +1096,30 @@
                   <select id="rs-rand-type">
                     <option value="7-bag">7-Bag (Standard)</option>
                     <option value="n-bag">N-Bag</option>
+                    <option value="14-bag">14-Bag (Double Bag)</option>
+                    <option value="7+1-bag">7+1 Bag</option>
+                    <option value="7+2-bag">7+2 Bag</option>
+                    <option value="7+x-bag">7+x Escalating Opener Bag</option>
+                    <option value="pairs">Pairs (2x Consecutive)</option>
+                    <option value="triples">Triples (3x Consecutive)</option>
+                    <option value="no_repeat">No-Repeat Random</option>
+                    <option value="no_szo_start">No S/Z/O Start (7-Bag)</option>
+                    <option value="drought_i">I-Drought (I every 2nd bag)</option>
+                    <option value="flood_t">Flood-T (Double T-pieces)</option>
+                    <option value="flood_i">Flood-I (Double I-pieces)</option>
+                    <option value="mirror_bag">Mirror-Bag (7-Bag + Reversed)</option>
+                    <option value="tgm_strict">TGM-Strict (4-Hist / 4-Reroll)</option>
+                    <option value="nes_classic">NES Classic (1-Reroll)</option>
+                    <option value="chaos_weights">Chaos-Weights (Dynamic Age)</option>
                     <option value="memoryless">Pure Random</option>
                     <option value="history_reroll">History Reroll (Classic)</option>
                   </select>
                 </label>
                 <label class="field"><span>Bag N / History Len</span><input type="number" id="rs-rand-param" min="1" max="10" value="1" /></label>
               </div>
+              </div>
 
+              <div data-rs-section="rotation">
               <h4>Rotation &amp; Spins</h4>
               <div class="form-grid">
                 <label class="field">
@@ -1031,6 +1129,18 @@
                     <option value="srs_plus">Modern+ (SRS+)</option>
                     <option value="altrs">ALTRS (Permissive + O-Spin Morph)</option>
                     <option value="ars">Classic Arcade (ARS)</option>
+                    <option value="srs_x">SRS-X (Symmetrical 180)</option>
+                    <option value="asc">ASC (Ascension Floor Kicks)</option>
+                    <option value="dtet">DTET (Symmetrical Classic)</option>
+                    <option value="tgm3_ars">TGM3 ARS (Ti)</option>
+                    <option value="nintendo">Nintendo / NES (No Kicks)</option>
+                    <option value="sega">Sega Arcade (No Kicks)</option>
+                    <option value="cultris2">Cultris II</option>
+                    <option value="guideline_180">Guideline + Extended 180</option>
+                    <option value="tengen">Tengen Arcade</option>
+                    <option value="akira">Akira / World</option>
+                    <option value="quantum_kick">Quantum Kick (Experimental)</option>
+                    <option value="gravity_snap">Gravity Snap (Experimental)</option>
                   </select>
                 </label>
                 <label class="field">
@@ -1047,7 +1157,9 @@
                 <label class="field checkbox"><input type="checkbox" id="rs-hold-en" /><span>Hold Enabled</span></label>
                 <label class="field checkbox"><input type="checkbox" id="rs-hold-inf" /><span>Infinite Hold</span></label>
               </div>
+              </div>
 
+              <div data-rs-section="gravity">
               <h4>Gravity &amp; Lock</h4>
               <div class="form-grid">
                 <label class="field">
@@ -1070,7 +1182,9 @@
                 </label>
                 <label class="field"><span>Max Lock Resets</span><input type="number" id="rs-lock-max" min="0" max="60" /></label>
               </div>
+              </div>
 
+              <div data-rs-section="combat">
               <h4>Combat &amp; Garbage</h4>
               <div class="form-grid">
                 <label class="field"><span>Normal Attack (CSV)</span><input type="text" id="rs-atk-norm" /></label>
@@ -1092,7 +1206,9 @@
                 <label class="field checkbox"><input type="checkbox" id="rs-b2b-chain" /><span>B2B Chaining</span></label>
                 <label class="field checkbox"><input type="checkbox" id="rs-messiness-per-attack" /><span>Per-Attack Messiness (clean per clear)</span></label>
               </div>
+              </div>
 
+              <div data-rs-section="mutators">
               <h4>Win Condition</h4>
               <div class="form-grid">
                 <label class="field">
@@ -1122,6 +1238,7 @@
 
               <h4>All 51 Game Mechanics</h4>
               <div class="form-grid" id="rs-mechanics-grid"></div>
+              </div>
 
               <div class="btn-row" style="margin-top: 12px">
                 <button id="btn-apply-ruleset" class="btn primary">Play With These Rules</button>
@@ -1131,8 +1248,47 @@
             </div>
 
             <div class="card">
+              <h3>Live Mini-Preview Sandbox</h3>
+              <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start;margin-bottom:10px">
+                <div style="display:flex;flex-direction:column;align-items:center;gap:6px">
+                  <canvas id="rs-preview-canvas" width="170" height="300" style="border:1px solid var(--border);border-radius:8px;background:#090c10"></canvas>
+                  <div class="btn-row" style="margin:0;gap:4px">
+                    <button id="btn-rs-prev-l" class="btn btn-sm">←</button>
+                    <button id="btn-rs-prev-rot" class="btn btn-sm">↻</button>
+                    <button id="btn-rs-prev-r" class="btn btn-sm">→</button>
+                    <button id="btn-rs-prev-hd" class="btn btn-sm primary">Drop</button>
+                    <button id="btn-rs-prev-garb" class="btn btn-sm">+2G</button>
+                    <button id="btn-rs-prev-reset" class="btn btn-sm">Reset</button>
+                  </div>
+                </div>
+                <div style="flex:1;min-width:170px">
+                  <h4 style="margin:0 0 6px 0">Polyomino Painter (5×5)</h4>
+                  <select id="rs-poly-select" style="width:100%;margin-bottom:6px"></select>
+                  <div id="rs-poly-grid" class="rs-poly-grid"></div>
+                  <h4 style="margin:10px 0 4px 0">Kick-Table Offsets</h4>
+                  <canvas id="rs-kick-canvas" width="140" height="140" style="border:1px solid var(--border);border-radius:6px"></canvas>
+                </div>
+              </div>
+
+              <h4 style="margin:8px 0 4px 0">Preset Mixer (Blend From Another Preset)</h4>
+              <div class="btn-row" style="margin:0 0 10px 0;flex-wrap:wrap">
+                <select id="rs-mix-source" style="flex:1;min-width:140px">
+                  <option value="tetra-league-s2">Tetra League S2</option>
+                  <option value="altrs-ospin">ALTRS O-Spin</option>
+                  <option value="four-wide">4-Wide Arena</option>
+                  <option value="classic-heavy">Classic Heavy (20G)</option>
+                  <option value="pentomino-chaos">Pentomino Chaos</option>
+                  <option value="cylinder-wrap">Cylinder Wrap</option>
+                  <option value="cascade-bombs">Cascade Bombs</option>
+                  <option value="phantom-invisible">Phantom Invisible</option>
+                </select>
+                <button id="btn-rs-mix-combat" class="btn btn-sm">Mix Combat</button>
+                <button id="btn-rs-mix-rot" class="btn btn-sm">Mix Rotation</button>
+                <button id="btn-rs-mix-mech" class="btn btn-sm">Mix Mutators</button>
+              </div>
+
               <h3>Raw Ruleset JSON</h3>
-              <textarea id="ruleset-json" spellcheck="false" style="height:760px"></textarea>
+              <textarea id="ruleset-json" spellcheck="false" style="height:360px"></textarea>
             </div>
           </div>
         </div>
@@ -1212,8 +1368,23 @@
                   <option value="colorblind">Colorblind Friendly (Patterns)</option>
                 </select>
               </label>
+              <label class="field">
+                <span>Gameplay FX Mode</span>
+                <select id="opt-fx-mode">
+                  <option value="arcade">Arcade FX (Particles, Trails &amp; Spring Physics)</option>
+                  <option value="minimal">Minimal Pro (0 Distractions)</option>
+                </select>
+              </label>
               <label class="field checkbox"><input type="checkbox" id="opt-sfx" checked /><span>Sound Effects</span></label>
+              <label class="field checkbox"><input type="checkbox" id="opt-hear-opp" checked /><span>Hear Opponent Board in 1v1</span></label>
               <label class="field checkbox"><input type="checkbox" id="opt-reduced-motion" /><span>Reduced Motion</span></label>
+
+              <h3 style="margin-top:14px">Mobile Touch Controls</h3>
+              <label class="field checkbox"><input type="checkbox" id="opt-touch-controls" /><span>Show Touch Controls (Auto on Mobile)</span></label>
+              <div class="btn-row" style="margin:6px 0 10px 0">
+                <button id="btn-edit-touch-layout" class="btn btn-sm">Edit Touch Layout</button>
+                <button id="btn-reset-touch-layout" class="btn btn-sm">Reset Layout</button>
+              </div>
 
               <h3 style="margin-top:14px">Controls (click a key to change)</h3>
               <div id="keybind-list" class="keybind-list"></div>

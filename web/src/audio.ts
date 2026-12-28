@@ -11,6 +11,9 @@ export class SoundEngine {
   private noiseBuf: AudioBuffer | null = null;
   public enabled = localStorage.getItem("alt-f-tetra.sfx") !== "off";
   public volume = Number(localStorage.getItem("alt-f-tetra.vol") ?? "0.35");
+  public hearOpponent1v1 = localStorage.getItem("alt-f-tetra.hearOpp") !== "off";
+  /** Stereo pan for local board (-0.25 in 1v1 duels so local sits left and opponent sits right). */
+  public localPan = 0;
 
   private ensureContext(): AudioContext | null {
     if (!this.enabled) return null;
@@ -44,7 +47,8 @@ export class SoundEngine {
     type: OscillatorType = "triangle",
     gainScale = 0.5,
     endFreq?: number,
-    delaySec = 0
+    delaySec = 0,
+    pan = this.localPan
   ): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -61,9 +65,49 @@ export class SoundEngine {
     gain.gain.linearRampToValueAtTime(peak, start + Math.min(0.006, duration * 0.2));
     gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    if (pan !== 0 && typeof ctx.createStereoPanner === "function") {
+      const panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(Math.max(-1, Math.min(1, pan)), start);
+      gain.connect(panner);
+      panner.connect(ctx.destination);
+    } else {
+      gain.connect(ctx.destination);
+    }
     osc.start(start);
     osc.stop(start + duration + 0.015);
+  }
+
+  /** Curated Versus SFX: outgoing attack whoosh, incoming warning chime, and KO impact. */
+  public playVersusSfx(kind: "attack_send" | "garbage_warn" | "ko" | "countdown" | "go"): void {
+    if (!this.enabled) return;
+    if (kind === "attack_send") {
+      this.playFilteredNoise(2400, 1.8, 0.09, 0.28, "bandpass");
+      this.playTone(440, 0.11, "triangle", 0.4, 880);
+    } else if (kind === "garbage_warn") {
+      this.playTone(740, 0.07, "sine", 0.35, 580);
+      this.playTone(580, 0.09, "sine", 0.3, 440, 0.06);
+    } else if (kind === "ko") {
+      this.playTone(140, 0.32, "sawtooth", 0.55, 38);
+      this.playFilteredNoise(650, 1.0, 0.26, 0.45, "lowpass");
+    } else if (kind === "countdown") {
+      this.playTone(440, 0.11, "triangle", 0.45);
+    } else if (kind === "go") {
+      this.playTone(880, 0.22, "triangle", 0.55);
+    }
+  }
+
+  /** Subtle stereo-panned (right channel, 0.36x volume) opponent board SFX for 1v1 duels. */
+  public playOpponent1v1Event(kind: "lock" | "clear" | "spin" | "attack"): void {
+    if (!this.enabled || !this.hearOpponent1v1) return;
+    if (kind === "lock") {
+      this.playTone(145, 0.055, "sine", 0.22, 52, 0, 0.55);
+    } else if (kind === "clear") {
+      this.playTone(392, 0.12, "triangle", 0.22, 523.25, 0, 0.55);
+    } else if (kind === "spin") {
+      this.playTone(620, 0.14, "sine", 0.26, 930, 0, 0.55);
+    } else if (kind === "attack") {
+      this.playTone(520, 0.12, "triangle", 0.28, 780, 0, 0.55);
+    }
   }
 
   private playFilteredNoise(
@@ -196,6 +240,9 @@ export class SoundEngine {
           }
           break;
         }
+        case "garbage_queued":
+          if ((ev.lines ?? 0) >= 3) this.playVersusSfx("garbage_warn");
+          break;
         case "garbage_canceled":
           if (!assetPacks.playAtlasSfx(["garbage_cancel", "counter"], this.volume)) {
             this.playTone(880, 0.08, "triangle", 0.42, 620);

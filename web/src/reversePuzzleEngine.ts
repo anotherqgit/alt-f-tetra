@@ -188,38 +188,28 @@ function isSpinnable(
   oy: number,
   depth = 1
 ): boolean {
-  if (depth > 2) return false;
+  if (depth > 1 || name === "O") return false;
   const shapes = REVERSE_PIECE_SHAPES[name];
-  const kickOffsets: [number, number][] = [
+  // Exact SRS+ kick offsets (no fake teleport kicks so generated puzzles are 100% doable!)
+  const srsKicks: [number, number][] = [
     [0, 0],
     [-1, 0],
     [1, 0],
-    [0, 1],
     [-1, 1],
     [1, 1],
-    [0, 2],
-    [-1, 2],
-    [1, 2],
+    [0, -2],
+    [-1, -2],
+    [1, -2],
   ];
-  // Try sliding 1 cell left/right at depth 2
-  if (depth === 2) {
-    for (const dx of [-1, 1]) {
-      const c = pieceCells(name, ori, ox + dx, oy);
-      if (inBounds(c, w) && c.every(([x, y]) => b[y][x] === 0)) {
-        if (isExposed(b, c) && !isFloatable(b, c)) return true;
-      }
-    }
-  }
-  // Try rotating to another orientation with SRS+/180 kick offsets
   for (let nextOri = 0; nextOri < shapes.length; nextOri++) {
     if (nextOri === ori) continue;
-    for (const [kx, ky] of kickOffsets) {
+    for (const [kx, ky] of srsKicks) {
       const nx = ox + kx;
       const ny = oy + ky;
       const c = pieceCells(name, nextOri, nx, ny);
       if (!inBounds(c, w)) continue;
       if (!c.every(([x, y]) => b[y][x] === 0)) continue;
-      if ((isExposed(b, c) && !isFloatable(b, c)) || isSpinnable(b, w, name, nextOri, nx, ny, depth + 1)) {
+      if (isExposed(b, c) && !isFloatable(b, c)) {
         return true;
       }
     }
@@ -727,7 +717,13 @@ export function generateReverseUnbuiltPuzzle(
     if (backtrack(unreservedCount) && getMaxHeight(currentBoard, w) < 16) {
       const solutionOrder = [...strippedPieces].reverse().concat(goal.reservedFinale);
       const rawSteps = [...strippedSteps].reverse().concat(goal.finaleSteps);
-      const verifiedSteps = forwardVerifyAndAlignSteps(currentBoard, w, rawSteps);
+      const verifiedSteps = forwardVerifyAndAlignSteps(
+        currentBoard,
+        w,
+        rawSteps,
+        !goal.requirePerfectClear,
+        goal.requirePerfectClear
+      );
       if (!verifiedSteps) continue;
       const queue = shuffleHoldableQueue(solutionOrder, allowHold, rand);
 
@@ -796,13 +792,14 @@ export function generateReverseUnbuiltPuzzle(
 function forwardVerifyAndAlignSteps(
   startBoard: number[][],
   w: number,
-  rawSteps: SolutionStep[]
+  rawSteps: SolutionStep[],
+  checkNoHoles = false,
+  checkEmpty = false
 ): SolutionStep[] | null {
   const sim = cloneBoard(startBoard);
   const aligned: SolutionStep[] = [];
 
   for (const st of rawSteps) {
-    // Search y offsets [0, -1, +1, -2, +2, -3, +3, ...] for exact grounded & reachable placement
     let foundY: number | null = null;
     const candidateYs: number[] = [];
     for (let d = 0; d <= 8; d++) {
@@ -825,7 +822,6 @@ function forwardVerifyAndAlignSteps(
 
     const cells = pieceCells(st.piece, st.ori, st.x, foundY);
     for (const [x, y] of cells) sim[y][x] = 1;
-    // Clear full rows just like the real Rust engine!
     for (let y = BOARD_H - 1; y >= 0; y--) {
       if (sim[y].every((v) => v !== 0)) {
         sim.splice(y, 1);
@@ -833,6 +829,22 @@ function forwardVerifyAndAlignSteps(
       }
     }
     aligned.push({ piece: st.piece, ori: st.ori, x: st.x, y: foundY });
+  }
+  // Reject any puzzle whose own verified solution fails No-Holes or Perfect Clear!
+  if (checkEmpty) {
+    for (let y = 0; y < BOARD_H; y++) {
+      for (let x = 0; x < w; x++) {
+        if (sim[y][x] !== 0) return null;
+      }
+    }
+  } else if (checkNoHoles) {
+    for (let x = 0; x < w; x++) {
+      let seenEmpty = false;
+      for (let y = 0; y < BOARD_H; y++) {
+        if (sim[y][x] === 0) seenEmpty = true;
+        else if (seenEmpty) return null;
+      }
+    }
   }
   return aligned;
 }

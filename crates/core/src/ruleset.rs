@@ -481,6 +481,40 @@ pub enum RandomizerConfig {
     },
     /// Weighted discrete distribution (integer weights aligned with `pieces` indices).
     Weighted { weights: Vec<u32> },
+    /// 14-bag: two full bags shuffled together.
+    #[serde(rename = "14-bag")]
+    Bag14,
+    /// 7+1-bag: standard bag plus 1 random bonus piece.
+    #[serde(rename = "7+1-bag")]
+    Bag7Plus1,
+    /// 7+2-bag: standard bag plus 2 random bonus pieces.
+    #[serde(rename = "7+2-bag")]
+    Bag7Plus2,
+    /// 7+x-bag: escalating 7+3 -> 7+2 -> 7+1 -> 7-bag opener bag.
+    #[serde(rename = "7+x-bag")]
+    Bag7PlusX,
+    /// Pairs: every piece dealt in consecutive pairs.
+    Pairs,
+    /// Triples: every piece dealt in consecutive triples.
+    Triples,
+    /// No-Repeat: uniform random that never repeats the immediately previous piece.
+    NoRepeat,
+    /// No-SZO-Start: 7-bag guaranteed never to deal S, Z, or O as the first piece.
+    NoSzoStart,
+    /// Drought-I: 7-bag where I-piece only spawns every 2nd bag.
+    DroughtI,
+    /// Flood-T: 7-bag with double T-pieces.
+    FloodT,
+    /// Flood-I: 7-bag with double I-pieces.
+    FloodI,
+    /// Mirror-Bag: 7-bag followed by its exact reversed mirror.
+    MirrorBag,
+    /// TGM-Strict: classic TGM 4-history + 4 rerolls, never starting on S/Z/O.
+    TgmStrict,
+    /// NES-Classic: 1-reroll classic console randomizer.
+    NesClassic,
+    /// Chaos-Weights: dynamic shifting weights favoring least-recently-seen pieces.
+    ChaosWeights,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -497,6 +531,20 @@ pub enum KickTableConfig {
     SrsPlus,
     Altrs,
     Ars,
+    // 10 Existing Community & Arcade Rotation Systems
+    SrsX,
+    Asc,
+    Dtet,
+    Tgm3Ars,
+    Nintendo,
+    Sega,
+    Cultris2,
+    Guideline180,
+    Tengen,
+    Akira,
+    // 2 Novel Experimental Rotation Systems
+    QuantumKick,
+    GravitySnap,
     Custom {
         /// Map from kick group name (e.g. `"default"`, `"I"`) -> transition key `"0>1"` -> offsets.
         tables: BTreeMap<String, BTreeMap<String, Vec<Coord>>>,

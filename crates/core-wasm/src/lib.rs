@@ -133,6 +133,14 @@ impl WasmGame {
         Ok(())
     }
 
+    pub fn set_hold_by_name(&mut self, name: &str) {
+        self.state.set_hold_by_name(name);
+    }
+
+    pub fn set_active_by_name(&mut self, name: &str) {
+        self.state.set_active_by_name(name);
+    }
+
     pub fn state_hash(&self) -> String {
         self.state.state_hash_hex()
     }
@@ -146,6 +154,29 @@ impl WasmGame {
 
     pub fn tick(&self) -> u64 {
         self.state.tick
+    }
+
+    /// Zero-copy-friendly flat Uint16Array board cells view (avoids JSON encoding 400 cells per frame).
+    pub fn snapshot_cells_u16(&self) -> Vec<u16> {
+        self.state
+            .board
+            .cells()
+            .iter()
+            .map(|c| match *c {
+                Cell::Empty => 0u16,
+                Cell::Piece(id) => id.saturating_add(1),
+                Cell::SpecialGarbage(k) => 65500u16.saturating_add(k as u16),
+                Cell::IceGarbage => 65527u16,
+                Cell::HeavyGarbage => 65528u16,
+                Cell::SparkGarbage => 65529u16,
+                Cell::StealthGarbage => 65530u16,
+                Cell::ShiftGarbage => 65531u16,
+                Cell::Divider => 65532u16,
+                Cell::Bomb => 65533u16,
+                Cell::ArmoredGarbage => 65534u16,
+                Cell::Garbage => u16::MAX,
+            })
+            .collect()
     }
 
     pub fn snapshot_json(&self) -> Result<String, JsValue> {

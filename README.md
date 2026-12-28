@@ -1,6 +1,16 @@
 # Alt-F-Tetra
 
-Block stacker with many stuff
+block stacker game/client
+
+## Gameplay Features
+- **Solo Modes**
+- **Conquering Planets Campaign(not balanced as of now)**
+- **Quickplay (ALT-TOWER)**
+- **Multiplayer & AI Bots(default server is free hosting;)** 
+- **Training, Openers & Puzzles**
+- **Ruleset Studio & Customization**
+- **Touch Controls & Settings**
+
 
 ## Quick Start
 

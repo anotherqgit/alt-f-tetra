@@ -209,6 +209,11 @@ export function encode_single_player_replay(ruleset_json, seed_hex, pubkey, inpu
     }
 }
 
+function getArrayU16FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint16ArrayMemory0().subarray(ptr / 2, ptr / 2 + len);
+}
+
 const WasmGameFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_wasmgame_free(ptr >>> 0, 1));
@@ -336,6 +341,14 @@ export class WasmGame {
         }
     }
     /**
+     * @param {string} name
+     */
+    set_hold_by_name(name) {
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.wasmgame_set_hold_by_name(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
      * @param {string} ruleset_json
      * @param {string} seed_hex
      * @param {string} scenario_json
@@ -353,6 +366,24 @@ export class WasmGame {
             throw takeFromExternrefTable0(ret[1]);
         }
         return WasmGame.__wrap(ret[0]);
+    }
+    /**
+     * @param {string} name
+     */
+    set_active_by_name(name) {
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.wasmgame_set_active_by_name(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
+     * Zero-copy-friendly flat Uint16Array board cells view (avoids JSON encoding 400 cells per frame).
+     * @returns {Uint16Array}
+     */
+    snapshot_cells_u16() {
+        const ret = wasm.wasmgame_snapshot_cells_u16(this.__wbg_ptr);
+        var v1 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
+        return v1;
     }
     /**
      * @param {string} ruleset_json

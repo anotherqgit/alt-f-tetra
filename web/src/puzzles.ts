@@ -53,6 +53,7 @@ export interface PuzzleGeneratorOptions {
   seedNum: number;
   difficulty: number; // 1..10
   difficultyTier?: PuzzleDifficultyTier;
+  kickTable?: string;
   boardWidth: number; // 4..12
   allowHold: boolean;
   allow180: boolean;
@@ -97,6 +98,7 @@ export interface PuzzleDef {
   hint: string;
   difficulty: number;
   boardWidth: number;
+  kickTable?: string;
   spinMode: "t_spin_3_corner" | "immobile_all_pieces" | "none";
   allowHold: boolean;
   allow180: boolean;
@@ -404,6 +406,7 @@ export function generateProceduralPuzzle(
   const baseFields = {
     difficulty: diff,
     boardWidth: w,
+    kickTable: opts.kickTable ?? "srs_plus",
     allowHold: opts.allowHold,
     allow180: opts.allow180,
     strictPar: opts.strictPar,
@@ -682,7 +685,7 @@ export function buildPuzzlePlayConfig(puzzle: PuzzleDef): {
   rs.name = `Puzzle: ${puzzle.title}`;
   rs.board.width = puzzle.boardWidth || 10;
   rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
-  rs.rotation.kick_table = { type: "srs_plus" };
+  rs.rotation.kick_table = { type: (puzzle.kickTable || "srs_plus") as Ruleset["rotation"]["kick_table"]["type"] };
   rs.rotation.allow_180 = puzzle.allow180 ?? true;
   rs.rotation.spin_detection = puzzle.spinMode;
   rs.hold.enabled = puzzle.allowHold ?? true;

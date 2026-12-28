@@ -187,6 +187,9 @@ pub struct GameState {
     pub hot_zone_y: Option<usize>,
     pub piece_actions_count: u32,
     pub finesse_inputs: u32,
+    pub finesse_last_move_dir: i8,
+    pub finesse_last_move_tick: u64,
+    pub finesse_das_active: bool,
     pub piece_rotations_count: u32,
     pub combo_shield_left: u32,
     pub ticks_since_b2b: u32,
@@ -307,6 +310,9 @@ impl GameState {
             hot_zone_y: initial_hot_zone,
             piece_actions_count: 0,
             finesse_inputs: 0,
+            finesse_last_move_dir: 0,
+            finesse_last_move_tick: 0,
+            finesse_das_active: false,
             piece_rotations_count: 0,
             combo_shield_left: 0,
             ticks_since_b2b: 0,
@@ -664,7 +670,19 @@ impl GameState {
                     if self.ruleset.mechanics.slippery_floor && self.try_move(-1, 0) {
                         dx -= 1;
                     }
-                    self.finesse_inputs = self.finesse_inputs.saturating_add(1);
+                    if self.finesse_last_move_dir == -1
+                        && self.tick.saturating_sub(self.finesse_last_move_tick) <= 3
+                    {
+                        if !self.finesse_das_active {
+                            self.finesse_das_active = true;
+                            self.finesse_inputs = self.finesse_inputs.saturating_sub(1);
+                        }
+                    } else {
+                        self.finesse_das_active = false;
+                        self.finesse_inputs = self.finesse_inputs.saturating_add(1);
+                    }
+                    self.finesse_last_move_dir = -1;
+                    self.finesse_last_move_tick = self.tick;
                     events.push(SimEvent::PieceMoved { dx, dy: 0 });
                 }
             } else if want_r && !want_l {
@@ -673,7 +691,19 @@ impl GameState {
                     if self.ruleset.mechanics.slippery_floor && self.try_move(1, 0) {
                         dx += 1;
                     }
-                    self.finesse_inputs = self.finesse_inputs.saturating_add(1);
+                    if self.finesse_last_move_dir == 1
+                        && self.tick.saturating_sub(self.finesse_last_move_tick) <= 3
+                    {
+                        if !self.finesse_das_active {
+                            self.finesse_das_active = true;
+                            self.finesse_inputs = self.finesse_inputs.saturating_sub(1);
+                        }
+                    } else {
+                        self.finesse_das_active = false;
+                        self.finesse_inputs = self.finesse_inputs.saturating_add(1);
+                    }
+                    self.finesse_last_move_dir = 1;
+                    self.finesse_last_move_tick = self.tick;
                     events.push(SimEvent::PieceMoved { dx, dy: 0 });
                 }
             }
@@ -1004,6 +1034,9 @@ impl GameState {
         self.gravity_acc = Fixed16::ZERO;
         self.piece_actions_count = 0;
         self.finesse_inputs = 0;
+        self.finesse_last_move_dir = 0;
+        self.finesse_last_move_tick = 0;
+        self.finesse_das_active = false;
         self.piece_rotations_count = 0;
         // 10 Special Piece behaviors (1=Drill, 2=Bomb, 3=Phase, 4=Anvil, 5=Magnet, 6=Bouncer, 7=Eraser, 8=Glue, 9=Echo, 10=Purify)
         let sp_pct = self.ruleset.mechanics.special_pieces_chance_pct as u32;
@@ -2432,6 +2465,28 @@ impl GameState {
             new_q.push_back(self.randomizer.next_piece(&mut self.piece_rng));
         }
         self.next_queue = new_q;
+    }
+
+    /// Sets (or clears if empty) the primary Hold slot by piece name (for Free Play sandbox).
+    pub fn set_hold_by_name(&mut self, name: &str) {
+        let val = if name.is_empty() {
+            None
+        } else {
+            self.ruleset.pieces.iter().position(|p| p.name == name)
+        };
+        self.hold_piece = val;
+        if !self.hold_slots.is_empty() {
+            self.hold_slots[0] = val;
+        }
+        self.hold_used_this_turn = false;
+    }
+
+    /// Respawns the active piece by name at standard spawn (for Free Play Undo/Redo).
+    pub fn set_active_by_name(&mut self, name: &str) {
+        if let Some(idx) = self.ruleset.pieces.iter().position(|p| p.name == name) {
+            let mut dummy = Vec::new();
+            self.spawn_piece(idx, &mut dummy);
+        }
     }
 
     /// Helper for tests and custom scenarios: replaces the active piece directly.

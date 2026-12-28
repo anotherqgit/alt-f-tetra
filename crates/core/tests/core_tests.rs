@@ -744,3 +744,66 @@ fn tetra_league_s2_all_mini_and_surge_system() {
     assert!(atk >= 4, "breaking B2B x4 must unleash Surge (>= 4 attack), got {atk}");
     assert_eq!(st.surge_bank, 0, "surge_bank must reset to 0 after unleashing Surge");
 }
+
+#[test]
+fn fuzz_matrix_all_rotations_and_bag_generators_are_deterministic() {
+    use alt_f_tetra_core::ruleset::{KickTableConfig, RandomizerConfig};
+    let kicks = [
+        KickTableConfig::Srs,
+        KickTableConfig::SrsPlus,
+        KickTableConfig::Altrs,
+        KickTableConfig::Ars,
+        KickTableConfig::SrsX,
+        KickTableConfig::Asc,
+        KickTableConfig::Dtet,
+        KickTableConfig::Tgm3Ars,
+        KickTableConfig::Nintendo,
+        KickTableConfig::Sega,
+        KickTableConfig::Cultris2,
+        KickTableConfig::Guideline180,
+        KickTableConfig::Tengen,
+        KickTableConfig::Akira,
+        KickTableConfig::QuantumKick,
+        KickTableConfig::GravitySnap,
+    ];
+    let bags = [
+        RandomizerConfig::SevenBag,
+        RandomizerConfig::Bag14,
+        RandomizerConfig::Bag7Plus1,
+        RandomizerConfig::Bag7Plus2,
+        RandomizerConfig::Bag7PlusX,
+        RandomizerConfig::Pairs,
+        RandomizerConfig::Triples,
+        RandomizerConfig::NoRepeat,
+        RandomizerConfig::NoSzoStart,
+        RandomizerConfig::DroughtI,
+        RandomizerConfig::FloodT,
+        RandomizerConfig::FloodI,
+        RandomizerConfig::MirrorBag,
+        RandomizerConfig::TgmStrict,
+        RandomizerConfig::NesClassic,
+        RandomizerConfig::ChaosWeights,
+    ];
+
+    for (i, (kt, bg)) in kicks.iter().zip(bags.iter()).enumerate() {
+        let mut rs = Ruleset::from_json(STANDARD_MODERN_JSON).unwrap();
+        rs.rotation.kick_table = kt.clone();
+        rs.randomizer = bg.clone();
+        rs.mechanics.campaign_mods = vec![(i as u16) + 1, 21, 101];
+        let mut a = GameState::new(rs.clone(), test_seed()).unwrap();
+        let mut b = GameState::new(rs, test_seed()).unwrap();
+        for t in 0..120u64 {
+            let bits = match t % 11 {
+                0 => InputFrame::MOVE_LEFT,
+                2 => InputFrame::ROTATE_CW,
+                4 => InputFrame::ROTATE_180,
+                6 => InputFrame::HOLD,
+                10 => InputFrame::HARD_DROP,
+                _ => 0,
+            };
+            a.step(InputFrame::new(bits));
+            b.step(InputFrame::new(bits));
+        }
+        assert_eq!(a.state_hash(), b.state_hash(), "fuzz matrix case {i} must be 100% deterministic");
+    }
+}

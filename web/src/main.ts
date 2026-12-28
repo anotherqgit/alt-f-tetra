@@ -31,6 +31,17 @@ import { MECHANIC_FIELDS } from "./mechanicsSchema";
 import { MultiplayerController } from "./multiplayer";
 import { musicPlayer } from "./music";
 import { assetPacks } from "./packs";
+import { decodeFumen } from "./fumen";
+import { gameplayFx, type FxMode } from "./fxEngine";
+import {
+  OPENER_DEFS,
+  selectBestOpenerBranch,
+  checkOpenerPlacementMatch,
+  type OpenerDef,
+} from "./openers";
+import { RulesetStudioController } from "./rulesetStudio";
+import { TouchControlsOverlay } from "./touchControls";
+import { UIEngineController, uiToast } from "./uiEngine";
 import {
   buildPuzzlePlayConfig,
   dailyPuzzleSeedNum,
@@ -255,7 +266,20 @@ class AltFTetraApp {
   private escHintUntil = 0;
 
   // Custom puzzle painter & streak state
-  private painterRows: boolean[][] = Array.from({ length: 12 }, () => Array(10).fill(false));
+  private painterRows: boolean[][] = Array.from({ length: 20 }, () => Array(10).fill(false));
+  private activeOpener: OpenerDef | null = null;
+  private openerStageIdx = 0;
+  private openerPlacedInStage = new Set<string>();
+  private openerPrevCells: number[] | null = null;
+  private openerPrevActiveName = "";
+  private touchControls: TouchControlsOverlay | null = null;
+  private uiEngine: UIEngineController | null = null;
+  private rulesetStudio: RulesetStudioController | null = null;
+  private touchInput: Partial<RawInputState> = {};
+  private fpUndoStack: { cells: number[]; active: string; queue: string[]; hold: string }[] = [];
+  private fpRedoStack: { cells: number[]; active: string; queue: string[]; hold: string }[] = [];
+  public onSendQuickplayChat?: (text: string) => void;
+  public onGetLiveQuickplayPeers?: () => string[];
   private painterQueue: string[] = ["T", "I", "O"];
   private userPuzzles: PuzzleDef[] = loadUserPuzzles();
   private puzzleStats: PuzzleStats = loadPuzzleStats();
@@ -369,13 +393,9 @@ class AltFTetraApp {
 
   private refreshCoachCard(): void {
     const advice = analyzeSmartCoachXGBoost();
-    const el = document.getElementById("training-coach-card");
-    if (el) {
-      el.innerHTML = `<div><strong>XGBoost Smart Coach</strong> <span class="badge">${advice.bottleneck}</span><div class="status-msg" style="margin:2px 0 0 0">${advice.headline} Recommended: <strong>${advice.recommendedMode}</strong></div></div>`;
-    }
     const pgCoach = document.getElementById("pg-coach-box");
     if (pgCoach) {
-      pgCoach.innerHTML = `<strong>XGBoost Smart Coach (${advice.bottleneck}):</strong> ${advice.headline} → Try <em>${advice.recommendedMode}</em>`;
+      pgCoach.innerHTML = `<strong>Post-Match Tip (${advice.bottleneck}):</strong> ${advice.headline} → Try <em>${advice.recommendedMode}</em>`;
     }
   }
 
@@ -454,7 +474,8 @@ class AltFTetraApp {
       this.startTowerClimb(undefined, false, false);
     });
     document.getElementById("btn-qp-climb-live")?.addEventListener("click", () => {
-      // Dedicated Live Quickplay Room (NEVER redirects to regular multiplayer room lobby!)
+      // Dedicated Live Quickplay Room (connects to real ALT-TOWER relay room in background without opening regular MP lobby!)
+      this.onJoinQuickplayLive?.();
       this.startTowerClimb(undefined, false, true);
     });
     const sendQpChat = () => {
@@ -462,6 +483,7 @@ class AltFTetraApp {
       const text = inp?.value.trim() ?? "";
       if (!text) return;
       this.appendQuickplayChat(`You: ${text}`);
+      this.onSendQuickplayChat?.(text);
       inp!.value = "";
     };
     document.getElementById("btn-tower-chat-send")?.addEventListener("click", sendQpChat);
@@ -538,13 +560,13 @@ class AltFTetraApp {
   }
 
   private initQuickplayBots(): void {
-    // Always 5-10 active bots named quickplay_bot_x climbing alongside the player!
-    const count = 8;
+    // 2-4 always-playing bots named quickplay_bot_x (no bot chat spam!)
+    const count = 3;
     this.quickplayBots = Array.from({ length: count }, (_, i) => ({
       name: `quickplay_bot_${i + 1}`,
       altitude: Math.round(Math.random() * 140),
       floor: 1,
-      rateMps: 1.8 + (i % 5) * 0.85 + Math.random() * 0.6,
+      rateMps: 1.8 + (i % 3) * 0.9 + Math.random() * 0.5,
       alive: true,
       respawnMs: 0,
     }));
@@ -553,8 +575,7 @@ class AltFTetraApp {
     }
     const log = document.getElementById("tower-chat-log");
     if (log) log.textContent = "";
-    this.appendQuickplayChat(`[SYSTEM] Joined Live Quickplay Room (${count} climbers online)`);
-    this.appendQuickplayChat(`quickplay_bot_1: glhf climbing!`);
+    this.appendQuickplayChat(`[SYSTEM] Live Quickplay Room ready`);
   }
 
   private clearAllModeFlags(): void {
@@ -565,6 +586,11 @@ class AltFTetraApp {
     this.activeMission = null;
     this.activePuzzle = null;
     this.activeTraining = null;
+    this.activeOpener = null;
+    this.openerStageIdx = 0;
+    this.openerPlacedInStage.clear();
+    this.openerPrevCells = null;
+    this.openerPrevActiveName = "";
     this.updateTowerHud();
     const fp = document.getElementById("freeplay-tools");
     if (fp) fp.style.display = "none";
@@ -674,8 +700,16 @@ class AltFTetraApp {
       if (liveSec) {
         liveSec.style.display = this.towerIsLiveRoom ? "block" : "none";
         if (this.towerIsLiveRoom) {
+          const onlinePeers = (this.onGetLiveQuickplayPeers?.() ?? []).map((name, idx) => ({
+            name,
+            altitude: Math.max(0, this.towerAltitude * (0.7 + (idx % 3) * 0.2)),
+            floor: floorForAltitude(Math.max(0, this.towerAltitude * (0.7 + (idx % 3) * 0.2))).floor,
+            isMe: false,
+            alive: true,
+          }));
           const rows = [
             { name: "YOU", altitude: this.towerAltitude, floor: this.towerFloor, isMe: true, alive: true },
+            ...onlinePeers,
             ...this.quickplayBots.map((b) => ({ name: b.name, altitude: b.altitude, floor: b.floor, isMe: false, alive: b.alive })),
           ].sort((a, b) => b.altitude - a.altitude);
           const listEl = document.getElementById("tower-live-standings")!;
@@ -712,6 +746,7 @@ class AltFTetraApp {
       this.clearAllModeFlags();
     }
     this.inMultiplayerMatch = active;
+    this.sfx.localPan = active ? -0.25 : 0;
     if (active) this.isFreePlay = false;
     this.timeControlMs = timeControlSecs * 1000;
     this.remainingClockMs = timeControlSecs * 1000;
@@ -737,6 +772,10 @@ class AltFTetraApp {
     this.ftScoreText = text;
   }
 
+  public playOpponent1v1Sfx(kind: "lock" | "clear" | "spin" | "attack"): void {
+    this.sfx.playOpponent1v1Event(kind);
+  }
+
   public showCalloutText(text: string): void {
     this.showCallout(text);
   }
@@ -759,7 +798,10 @@ class AltFTetraApp {
   }
 
   public switchTab(target: string): void {
+    const prevTab = this.activeTab;
     this.activeTab = target;
+    this.uiEngine?.recordNavigation(target);
+    this.touchControls?.setVisibleForPlay(target === "play");
     this.escHoldStart = null;
     this.updateHoldEscUI(0, false);
 
@@ -774,7 +816,7 @@ class AltFTetraApp {
       }
     } else {
       this.paused = true;
-      if (this.activeTab === "play") {
+      if (prevTab === "play") {
         // Leaving the game screen cleanly stops any lingering mode overlays/flags
         this.clearAllModeFlags();
       }
@@ -818,6 +860,10 @@ class AltFTetraApp {
     this.activePuzzle = puzzle ?? null;
     this.activeTraining = training ?? null;
     this.finesseGuide = null;
+    this.openerStageIdx = 0;
+    this.openerPlacedInStage.clear();
+    this.openerPrevCells = null;
+    this.openerPrevActiveName = "";
     this.puzzleDidQuad = false;
     this.showPuzzleSolutionGhost = false;
     this.matchOutcomeHandled = false;
@@ -849,6 +895,12 @@ class AltFTetraApp {
     this.justSpawned = true;
     this.fpPrevCells = null;
     this.fpApmAccMs = 0;
+    this.fpUndoStack = [];
+    this.fpRedoStack = [];
+    if (this.isFreePlay) {
+      this.refreshFreePlayPiecePickers();
+      this.pushFreePlayUndoSnapshot();
+    }
     this.updateBadges();
     this.updateTurnBanner();
     const hintBox = document.getElementById("ingame-puz-hint-box");
@@ -1171,6 +1223,7 @@ class AltFTetraApp {
     document.getElementById("btn-fp-redo")!.addEventListener("click", () => this.redoLastPiece());
     document.getElementById("btn-fp-clear")!.addEventListener("click", () => {
       this.game.clear_board();
+      this.pushFreePlayUndoSnapshot();
       this.showCallout("BOARD CLEARED");
     });
     paintBtn.addEventListener("click", () => {
@@ -1182,15 +1235,36 @@ class AltFTetraApp {
       this.openRulesetStudioFrom("play");
     });
 
-    document.querySelectorAll<HTMLButtonElement>("#fp-queue-picker [data-fp-piece]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        this.freePlayQueueBuf.push(btn.dataset.fpPiece!);
-        refreshQ();
-      });
+    // About Game modal ("nothing here" and nothing else)
+    document.getElementById("btn-about-game")?.addEventListener("click", () => {
+      document.getElementById("about-game-modal")?.classList.add("open");
     });
+    document.getElementById("btn-about-close")?.addEventListener("click", () => {
+      document.getElementById("about-game-modal")?.classList.remove("open");
+    });
+
+    // Mobile Editable Touch Controls + Menu Touch Controls + UI Engine Router
+    this.uiEngine = new UIEngineController((tab) => this.switchTab(tab));
+    const tcEl = document.getElementById("touch-controls-layer");
+    const syncMenuTouchNav = () => {
+      const nav = document.getElementById("menu-touch-nav");
+      if (nav) nav.style.display = this.touchControls?.settings.enabled ? "flex" : "none";
+    };
+    if (tcEl) {
+      this.touchControls = new TouchControlsOverlay(
+        tcEl,
+        (act, pressed) => {
+          this.touchInput[act] = pressed;
+        },
+        () => this.triggerRestartWithCooldown()
+      );
+      syncMenuTouchNav();
+    }
+
     document.getElementById("btn-fp-q-apply")!.addEventListener("click", () => {
       if (this.freePlayQueueBuf.length > 0) {
         this.game.set_queue_json(JSON.stringify(this.freePlayQueueBuf));
+        this.pushFreePlayUndoSnapshot();
         this.showCallout("QUEUE UPDATED");
       }
     });
@@ -1199,12 +1273,38 @@ class AltFTetraApp {
       refreshQ();
     });
 
+    // Import Board by Fumen in Free Play
+    document.getElementById("btn-fp-import-fumen")?.addEventListener("click", () => {
+      const raw = window.prompt("Paste a Fumen code (v115@...) or fumen URL:");
+      if (!raw?.trim()) return;
+      const pages = decodeFumen(raw.trim());
+      if (pages.length === 0) {
+        this.showCallout("INVALID FUMEN CODE");
+        return;
+      }
+      const pg = pages[0];
+      this.game.clear_board();
+      let cnt = 0;
+      for (let y = 0; y < 20; y++) {
+        for (let x = 0; x < 10; x++) {
+          const val = pg.cellsBottomUp[y * 10 + x];
+          if (val !== 0) {
+            this.game.set_board_cell(x, y, val);
+            cnt++;
+          }
+        }
+      }
+      this.pushFreePlayUndoSnapshot();
+      this.showCallout(`FUMEN IMPORTED (${cnt} CELLS)`);
+    });
+
     // 1. Import Board by Image in Free Play
     const imgInput = document.getElementById("fp-import-img") as HTMLInputElement | null;
     imgInput?.addEventListener("change", async () => {
       const file = imgInput.files?.[0];
       if (!file) return;
       await this.importBoardFromImage(file);
+      this.pushFreePlayUndoSnapshot();
       imgInput.value = "";
     });
 
@@ -1217,6 +1317,7 @@ class AltFTetraApp {
       const mode = (document.getElementById("fp-apm-mode") as HTMLSelectElement)?.value ?? "per_attack";
       this.syncFreePlayGarbageRuleset(gType, mess, mode === "per_attack" || mode === "heavy_4");
       this.queueIncomingGarbage(lines);
+      this.pushFreePlayUndoSnapshot();
       this.showCallout(`+${lines}L ${gType.toUpperCase()} GARBAGE`);
     });
 
@@ -1286,6 +1387,9 @@ class AltFTetraApp {
       if (isDragging) paintAtPointer(ev);
     });
     window.addEventListener("mouseup", () => {
+      if (isDragging && this.isFreePlay) {
+        this.pushFreePlayUndoSnapshot();
+      }
       isDragging = false;
     });
   }
@@ -1438,6 +1542,7 @@ class AltFTetraApp {
       seedNum: Number((document.getElementById("puz-gen-seed") as HTMLInputElement).value) || 1,
       difficulty: Number((document.getElementById("puz-gen-diff") as HTMLInputElement).value) || 3,
       difficultyTier: ((document.getElementById("puz-gen-tier") as HTMLSelectElement | null)?.value ?? "any") as PuzzleDifficultyTier,
+      kickTable: (document.getElementById("puz-gen-rot") as HTMLSelectElement | null)?.value ?? "srs_plus",
       boardWidth: Number((document.getElementById("puz-gen-width") as HTMLInputElement).value) || 10,
       decoyPieces: Number((document.getElementById("puz-gen-decoys") as HTMLInputElement).value) || 0,
       overhangDepth: Number((document.getElementById("puz-gen-overhang") as HTMLInputElement).value) || 1,
@@ -1534,7 +1639,7 @@ class AltFTetraApp {
     let paintVal = true;
     const renderPainter = () => {
       painterEl.innerHTML = "";
-      for (let r = 0; r < 12; r++) {
+      for (let r = 0; r < 20; r++) {
         for (let c = 0; c < 10; c++) {
           const cell = document.createElement("div");
           cell.className = `painter-cell${this.painterRows[r][c] ? " filled" : ""}`;
@@ -1559,6 +1664,93 @@ class AltFTetraApp {
     });
     renderPainter();
 
+    // Opener Practice (1 compact row: Stickspin multi-branch + Memeopener, always buildable, misplace cancel)
+    const launchOpener = (op: OpenerDef) => {
+      this.clearAllModeFlags();
+      this.activeOpener = op;
+      this.openerStageIdx = 0;
+      this.openerPlacedInStage.clear();
+      this.openerPrevCells = null;
+      this.openerPrevActiveName = "";
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = `Opener: ${op.name}`;
+      rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
+      rs.win_condition = { type: "survival" };
+      this.returnTab = "training";
+      this.setChessTurnState(0, true);
+      this.resetMatch(
+        randomSeedHex(),
+        JSON.stringify(rs, null, 2),
+        { initial_board: [], fixed_queue: op.buildableQueue() },
+        null,
+        null,
+        null
+      );
+      this.switchTab("play");
+      this.showCallout(`OPENER: ${op.name.toUpperCase()}`);
+    };
+    const openerListEl = document.getElementById("opener-preset-list");
+    if (openerListEl) {
+      openerListEl.innerHTML = "";
+      for (const op of OPENER_DEFS) {
+        const btn = document.createElement("button");
+        btn.className = "btn primary btn-sm";
+        btn.textContent = op.name;
+        btn.title = op.subtitle;
+        btn.addEventListener("click", () => launchOpener(op));
+        openerListEl.appendChild(btn);
+      }
+    }
+
+    // Make Your Own Puzzle: Import Fumen & Import Image into the 20-tall painter grid!
+    document.getElementById("btn-painter-fumen")?.addEventListener("click", () => {
+      const raw = window.prompt("Paste a Fumen code (v115@...) to load into the 20-row puzzle editor:");
+      if (!raw?.trim()) return;
+      const pages = decodeFumen(raw.trim());
+      if (pages.length === 0) {
+        window.alert("Could not decode Fumen code.");
+        return;
+      }
+      const pg = pages[0];
+      this.painterRows = Array.from({ length: 20 }, (_, r) => {
+        const y = 19 - r;
+        return Array.from({ length: 10 }, (_, c) => pg.cellsBottomUp[y * 10 + c] !== 0);
+      });
+      renderPainter();
+    });
+    const painterImgInp = document.getElementById("painter-import-img") as HTMLInputElement | null;
+    painterImgInp?.addEventListener("change", async () => {
+      const file = painterImgInp.files?.[0];
+      if (!file) return;
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      try {
+        await new Promise<void>((res, rej) => {
+          img.onload = () => res();
+          img.onerror = () => rej();
+          img.src = url;
+        });
+        const cv = document.createElement("canvas");
+        cv.width = img.naturalWidth;
+        cv.height = img.naturalHeight;
+        const ctx = cv.getContext("2d")!;
+        ctx.drawImage(img, 0, 0);
+        const data = ctx.getImageData(0, 0, cv.width, cv.height).data;
+        this.painterRows = Array.from({ length: 20 }, (_, r) =>
+          Array.from({ length: 10 }, (_, c) => {
+            const sx = Math.floor(((c + 0.5) / 10) * cv.width);
+            const sy = Math.floor(((r + 0.5) / 20) * cv.height);
+            const i = (sy * cv.width + sx) * 4;
+            return 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] > 50;
+          })
+        );
+        renderPainter();
+      } finally {
+        URL.revokeObjectURL(url);
+        painterImgInp.value = "";
+      }
+    });
+
     const qDisplay = document.getElementById("puz-queue-display")!;
     const refreshQueue = () => {
       qDisplay.textContent = this.painterQueue.length > 0 ? this.painterQueue.join(" → ") : "(random)";
@@ -1576,7 +1768,7 @@ class AltFTetraApp {
       refreshQueue();
     });
     document.getElementById("btn-painter-clear")!.addEventListener("click", () => {
-      this.painterRows = Array.from({ length: 12 }, () => Array(10).fill(false));
+      this.painterRows = Array.from({ length: 20 }, () => Array(10).fill(false));
       renderPainter();
     });
 
@@ -1931,10 +2123,94 @@ class AltFTetraApp {
     }
   }
 
+  private refreshFreePlayPiecePickers(): void {
+    const qPicker = document.getElementById("fp-queue-picker");
+    const hPicker = document.getElementById("fp-hold-picker");
+    const qPreview = document.getElementById("fp-queue-preview");
+    if (!qPicker || !hPicker) return;
+    qPicker.innerHTML = "";
+    hPicker.innerHTML = "";
+    for (const p of this.ruleset.pieces) {
+      const qb = document.createElement("button");
+      qb.className = "btn btn-sm";
+      qb.textContent = p.name;
+      qb.addEventListener("click", () => {
+        this.freePlayQueueBuf.push(p.name);
+        if (qPreview) qPreview.textContent = this.freePlayQueueBuf.join(" ");
+      });
+      qPicker.appendChild(qb);
+
+      const hb = document.createElement("button");
+      hb.className = "btn btn-sm";
+      hb.textContent = p.name;
+      hb.addEventListener("click", () => {
+        this.game.set_hold_by_name(p.name);
+        this.pushFreePlayUndoSnapshot();
+        this.showCallout(`HOLD SET: ${p.name}`);
+      });
+      hPicker.appendChild(hb);
+    }
+    const clearH = document.createElement("button");
+    clearH.className = "btn btn-sm";
+    clearH.textContent = "∅";
+    clearH.title = "Clear Hold";
+    clearH.addEventListener("click", () => {
+      this.game.set_hold_by_name("");
+      this.pushFreePlayUndoSnapshot();
+      this.showCallout("HOLD CLEARED");
+    });
+    hPicker.appendChild(clearH);
+  }
+
+  private pushFreePlayUndoSnapshot(): void {
+    if (!this.isFreePlay) return;
+    const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+    const activeName =
+      snap.active !== null ? this.ruleset.pieces[snap.active.piece_idx]?.name ?? "" : "";
+    const qNames = snap.next_queue
+      .map((i) => this.ruleset.pieces[i]?.name)
+      .filter((n): n is string => Boolean(n));
+    const holdName = snap.hold_piece !== null ? this.ruleset.pieces[snap.hold_piece]?.name ?? "" : "";
+    this.fpUndoStack.push({ cells: snap.cells.slice(), active: activeName, queue: qNames, hold: holdName });
+    if (this.fpUndoStack.length > 80) this.fpUndoStack.shift();
+    this.fpRedoStack = [];
+  }
+
+  private applyFreePlaySnapshot(entry: { cells: number[]; active: string; queue: string[]; hold: string }): void {
+    this.game.clear_board();
+    const w = this.ruleset.board.width;
+    const h = this.ruleset.board.height;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const v = entry.cells[y * w + x] ?? 0;
+        if (v !== 0) this.game.set_board_cell(x, y, v > 65000 ? 65535 : v);
+      }
+    }
+    if (entry.queue.length > 0) this.game.set_queue_json(JSON.stringify(entry.queue));
+    this.game.set_hold_by_name(entry.hold);
+    if (entry.active) this.game.set_active_by_name(entry.active);
+    this.translator.on_piece_lock();
+    this.justSpawned = true;
+  }
+
   private undoLastPiece(): void {
-    if (!this.isFreePlay && !this.activeTraining && !this.activePuzzle) return;
+    if (!this.isFreePlay && !this.activeTraining && !this.activePuzzle && !this.activeOpener) return;
     if (this.activePuzzle?.noUndo || this.isPuzzleStreak) {
       this.showCallout("NO UNDO IN THIS PUZZLE");
+      return;
+    }
+    // Garbage-safe snapshot Undo in Free Play!
+    if (this.isFreePlay) {
+      if (this.fpUndoStack.length <= 1) {
+        this.game.clear_board();
+        this.showCallout("UNDO (EMPTY)");
+        return;
+      }
+      const cur = this.fpUndoStack.pop()!;
+      this.fpRedoStack.push(cur);
+      const prev = this.fpUndoStack[this.fpUndoStack.length - 1];
+      this.applyFreePlaySnapshot(prev);
+      this.showCallout("UNDO");
       return;
     }
     if (this.lockTickHistory.length <= 1) {
@@ -1950,6 +2226,14 @@ class AltFTetraApp {
 
   private redoLastPiece(): void {
     if (!this.isFreePlay && !this.activeTraining && !this.activePuzzle) return;
+    if (this.isFreePlay) {
+      const next = this.fpRedoStack.pop();
+      if (!next) return;
+      this.fpUndoStack.push(next);
+      this.applyFreePlaySnapshot(next);
+      this.showCallout("REDO");
+      return;
+    }
     const nextSnapshot = this.redoInputSnapshots.pop();
     if (!nextSnapshot) return;
     this.lockTickHistory.push(nextSnapshot.length);
@@ -2126,7 +2410,8 @@ class AltFTetraApp {
 
   private sampleRawInput(): RawInputState {
     const isDown = (action: KeyAction) =>
-      this.keybinds[action].some((code) => this.pressedKeys.has(code));
+      this.keybinds[action].some((code) => this.pressedKeys.has(code)) ||
+      Boolean(this.touchInput[action as keyof RawInputState]);
     return {
       left: isDown("left"),
       right: isDown("right"),
@@ -2214,6 +2499,7 @@ class AltFTetraApp {
     }
 
     (document.getElementById("ruleset-json") as HTMLTextAreaElement).value = this.rulesetJson;
+    this.rulesetStudio?.refreshAll();
   }
 
   private setupRulesetEditor(): void {
@@ -2222,13 +2508,15 @@ class AltFTetraApp {
     if (mechGrid && mechGrid.childElementCount === 0) {
       for (const def of MECHANIC_FIELDS) {
         const lbl = document.createElement("label");
-        lbl.className = def.kind === "bool" ? "field checkbox" : "field";
         if (def.kind === "bool") {
-          lbl.innerHTML = `<input type="checkbox" id="rs-mech-${def.key}" /><span>${def.label}</span>`;
+          lbl.className = "field checkbox mech-field";
+          lbl.innerHTML = `<input type="checkbox" id="rs-mech-${def.key}" data-mech-key="${def.key}" /><span>${def.label}</span>`;
         } else if (def.kind === "num" || def.kind === "opt_num") {
-          lbl.innerHTML = `<span>${def.label}</span><input type="number" id="rs-mech-${def.key}" min="${def.min ?? 0}" max="${def.max ?? 99999}" />`;
+          lbl.className = "field mech-field";
+          lbl.innerHTML = `<span>${def.label}</span><input type="number" id="rs-mech-${def.key}" data-mech-key="${def.key}" min="${def.min ?? 0}" max="${def.max ?? 99999}" />`;
         } else {
-          lbl.innerHTML = `<span>${def.label}</span><input type="text" id="rs-mech-${def.key}" />`;
+          lbl.className = "field mech-field";
+          lbl.innerHTML = `<span>${def.label}</span><input type="text" id="rs-mech-${def.key}" data-mech-key="${def.key}" />`;
         }
         mechGrid.appendChild(lbl);
       }
@@ -2237,6 +2525,29 @@ class AltFTetraApp {
     this.syncRulesetEditorFromState();
     const textarea = document.getElementById("ruleset-json") as HTMLTextAreaElement;
     const status = document.getElementById("ruleset-status")!;
+
+    this.rulesetStudio = new RulesetStudioController({
+      getRuleset: () => {
+        try {
+          return JSON.parse(textarea.value) as Ruleset;
+        } catch {
+          return this.ruleset;
+        }
+      },
+      applyRuleset: (rs, msg) => {
+        textarea.value = JSON.stringify(rs, null, 2);
+        this.ruleset = rs;
+        this.rulesetJson = textarea.value;
+        this.syncRulesetEditorFromState();
+        this.rulesetStudio?.refreshAll();
+        if (msg) {
+          status.textContent = msg;
+          uiToast.show(msg, "ok");
+        }
+      },
+      getShareUrl: () => `${window.location.origin}${window.location.pathname}${encodeRulesetUrlHash(textarea.value)}`,
+    });
+    this.rulesetStudio.init();
 
     const parseCsvNums = (s: string, fallback: number[]) => {
       const nums = s
@@ -2501,11 +2812,50 @@ class AltFTetraApp {
       localStorage.setItem("alt-f-tetra.palette", this.palette);
     });
 
+    const fxSel = document.getElementById("opt-fx-mode") as HTMLSelectElement | null;
+    if (fxSel) {
+      fxSel.value = gameplayFx.mode;
+      fxSel.addEventListener("change", () => {
+        gameplayFx.setMode(fxSel.value as FxMode);
+        uiToast.show(fxSel.value === "minimal" ? "Minimal Pro FX enabled" : "Arcade FX enabled", "info");
+      });
+    }
+
     const sfxCheck = document.getElementById("opt-sfx") as HTMLInputElement;
     sfxCheck.checked = this.sfx.enabled;
     sfxCheck.addEventListener("change", () => {
       this.sfx.enabled = sfxCheck.checked;
       localStorage.setItem("alt-f-tetra.sfx", this.sfx.enabled ? "on" : "off");
+    });
+
+    const hearOppCheck = document.getElementById("opt-hear-opp") as HTMLInputElement | null;
+    if (hearOppCheck) {
+      hearOppCheck.checked = this.sfx.hearOpponent1v1;
+      hearOppCheck.addEventListener("change", () => {
+        this.sfx.hearOpponent1v1 = hearOppCheck.checked;
+        localStorage.setItem("alt-f-tetra.hearOpp", hearOppCheck.checked ? "on" : "off");
+      });
+    }
+
+    const tcCheck = document.getElementById("opt-touch-controls") as HTMLInputElement | null;
+    if (tcCheck && this.touchControls) {
+      tcCheck.checked = this.touchControls.settings.enabled;
+      tcCheck.addEventListener("change", () => {
+        this.touchControls?.setEnabled(tcCheck.checked);
+        const nav = document.getElementById("menu-touch-nav");
+        if (nav) nav.style.display = tcCheck.checked ? "flex" : "none";
+      });
+    }
+    document.getElementById("btn-edit-touch-layout")?.addEventListener("click", () => {
+      if (!this.touchControls) return;
+      this.touchControls.setEnabled(true);
+      if (tcCheck) tcCheck.checked = true;
+      this.switchTab("play");
+      this.touchControls.setVisibleForPlay(true);
+      this.touchControls.setEditMode(true);
+    });
+    document.getElementById("btn-reset-touch-layout")?.addEventListener("click", () => {
+      this.touchControls?.resetLayout();
     });
 
     const rmCheck = document.getElementById("opt-reduced-motion") as HTMLInputElement;
@@ -3067,6 +3417,12 @@ class AltFTetraApp {
       this.playbackIndex = 0;
       this.fpPrevCells = null;
     this.fpApmAccMs = 0;
+    this.fpUndoStack = [];
+    this.fpRedoStack = [];
+    if (this.isFreePlay) {
+      this.refreshFreePlayPiecePickers();
+      this.pushFreePlayUndoSnapshot();
+    }
     this.updateBadges();
       this.switchTab("play");
     });
@@ -3108,7 +3464,14 @@ class AltFTetraApp {
         this.justSpawned = true;
         this.lockTickHistory.push(this.recordedInputs.length);
         this.redoInputSnapshots = [];
-        if (!this.reducedMotion) this.nudgeY = 3;
+        this.finesseGuide = null;
+        this.puzzleDidQuad = false;
+        this.showPuzzleSolutionGhost = false;
+        if (this.isFreePlay) this.pushFreePlayUndoSnapshot();
+        if (!this.reducedMotion) {
+          this.nudgeY = 3;
+          gameplayFx.onHardDrop(120, 40, 28, this.ruleset.board.height, 3, 6, this.ruleset.board.height - 2, 1, "#ffffff");
+        }
 
         // Chess-Turn 1v1 turn counter
         if (this.chessTurnLimit > 0 && this.isMyChessTurn) {
@@ -3119,7 +3482,11 @@ class AltFTetraApp {
           }
         }
       } else if (ev.type === "garbage_received") {
-        if (!this.reducedMotion) this.nudgeY = -5;
+        if (this.isFreePlay) this.pushFreePlayUndoSnapshot();
+        if (!this.reducedMotion) {
+          this.nudgeY = -5;
+          gameplayFx.onIncomingGarbage(ev.lines ?? 2);
+        }
       } else if (ev.type === "garbage_canceled") {
         if (this.isTowerRun && !this.playbackMode && (ev.lines ?? 0) >= 2 && this.towerFloor >= 3) {
           this.towerAltitude += 12;
@@ -3134,11 +3501,9 @@ class AltFTetraApp {
         const atk = ev.attack_sent ?? 0;
         this.showCallout(`ARRANGEMENT #${ev.complexity ?? 1} · +${atk} ATK!`);
         if (atk > 0 && !this.playbackMode) this.onLocalAttackSent?.(atk);
-      } else if (ev.type === "piece_locked") {
-        this.finesseGuide = null;
-    this.puzzleDidQuad = false;
-    this.showPuzzleSolutionGhost = false;
       } else if (ev.type === "finesse_fault_repeat") {
+        this.translator.on_piece_lock();
+        this.justSpawned = true;
         const pIdx = ev.piece_idx ?? 0;
         const tx = ev.target_x ?? 3;
         const ty = ev.target_y ?? 0;
@@ -3157,6 +3522,10 @@ class AltFTetraApp {
         };
         this.showCallout(`FINESSE: ${seq.join(" → ")}`);
       } else if (ev.type === "lines_cleared") {
+        if (!this.reducedMotion) {
+          gameplayFx.onLineClear(120, 40, 280, 560, ev.count ?? 1, ev.attack_sent ?? 0);
+          if (ev.spin && ev.spin !== "none") gameplayFx.onSpin(260, 460);
+        }
         const parts: string[] = [];
         if (ev.perfect_clear) parts.push("PERFECT CLEAR!");
         if (ev.spin && ev.spin !== "none") {
@@ -3175,7 +3544,10 @@ class AltFTetraApp {
         if ((ev.combo ?? 0) > 0) parts.push(`COMBO ${ev.combo}`);
         if ((ev.attack_sent ?? 0) > 0) {
           parts.push(`+${ev.attack_sent}`);
-          if (!this.playbackMode) this.onLocalAttackSent?.(ev.attack_sent!);
+          if (!this.playbackMode) {
+            if (this.inMultiplayerMatch) this.sfx.playVersusSfx("attack_send");
+            this.onLocalAttackSent?.(ev.attack_sent!);
+          }
         }
         this.showCallout(parts.join(" · "));
 
@@ -3283,6 +3655,7 @@ class AltFTetraApp {
     const frame = (now: number) => {
       const dt = Math.min(now - lastTime, 100);
       lastTime = now;
+      gameplayFx.update(dt);
 
       if (this.activeTab === "play") {
         if (this.escHoldStart !== null) {
@@ -3420,7 +3793,6 @@ class AltFTetraApp {
                     b.alive = true;
                     b.altitude = 0;
                     b.floor = 1;
-                    this.appendQuickplayChat(`${b.name} started a new climb!`);
                   }
                   continue;
                 }
@@ -3428,12 +3800,10 @@ class AltFTetraApp {
                 const nf = floorForAltitude(b.altitude).floor;
                 if (nf > b.floor) {
                   b.floor = nf;
-                  if (nf % 3 === 0) this.appendQuickplayChat(`${b.name} reached Floor ${nf}!`);
                 }
                 if (b.altitude > 400 && Math.random() < 0.004 * b.floor) {
                   b.alive = false;
                   b.respawnMs = 3500;
-                  this.appendQuickplayChat(`${b.name} topped out at ${b.altitude.toFixed(0)}m!`);
                 }
               }
             }
@@ -3451,12 +3821,84 @@ class AltFTetraApp {
           }
         }
 
+        // Opener Practice: Multi-branching Queue Lookahead + Misplace Cancellation
+        let openerGhostPayload:
+          | { branchLabel: string; activePieceName: string; targets: { piece: string; cells: [number, number][] }[] }
+          | undefined;
+        if (this.activeOpener && !this.playbackMode) {
+          const curStageBranches =
+            this.activeOpener.stages[Math.min(this.openerStageIdx, this.activeOpener.stages.length - 1)] ?? [];
+          const activeName =
+            snap.active !== null ? this.ruleset.pieces[snap.active.piece_idx]?.name ?? "" : "";
+          const holdName =
+            snap.hold_piece !== null ? this.ruleset.pieces[snap.hold_piece]?.name ?? "" : "";
+          const nextNames = snap.next_queue
+            .map((idx) => this.ruleset.pieces[idx]?.name ?? "")
+            .filter(Boolean);
+          const lookaheadPieces = [activeName, ...(holdName ? [holdName] : []), ...nextNames];
+          const selectedBranch =
+            curStageBranches.length > 0
+              ? selectBestOpenerBranch(curStageBranches, lookaheadPieces, this.openerPlacedInStage)
+              : null;
+
+          if (selectedBranch) {
+            const lockedEv = stepEvents.some((e) => e.type === "piece_locked");
+            if (lockedEv && this.openerPrevCells && this.openerPrevActiveName) {
+              const ok = checkOpenerPlacementMatch(
+                selectedBranch,
+                this.openerPrevActiveName,
+                this.openerPrevCells,
+                snap.cells,
+                snap.width,
+                snap.height
+              );
+              if (!ok) {
+                // Misplace detected -> Cancel placement and restore exact pre-lock state immediately!
+                if (this.lockTickHistory.length > 1) {
+                  this.lockTickHistory.pop();
+                }
+                const prevTick = this.lockTickHistory[this.lockTickHistory.length - 1] ?? 0;
+                this.restoreRecordedInputs(this.recordedInputs.slice(0, prevTick));
+                const reverted = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+                Object.assign(snap, reverted);
+                this.openerPrevCells = reverted.cells.slice();
+                this.openerPrevActiveName =
+                  reverted.active !== null ? this.ruleset.pieces[reverted.active.piece_idx]?.name ?? "" : "";
+                this.showCallout("MISPLACED! RETRY");
+              } else {
+                this.openerPlacedInStage.add(this.openerPrevActiveName);
+                this.openerPrevCells = snap.cells.slice();
+                if (this.openerPlacedInStage.size >= selectedBranch.targets.length) {
+                  this.openerPlacedInStage.clear();
+                  if (this.openerStageIdx + 1 < this.activeOpener.stages.length) {
+                    this.openerStageIdx++;
+                    this.showCallout(`NEXT STAGE: ${this.activeOpener.stages[this.openerStageIdx][0]?.label ?? ""}`);
+                  } else {
+                    this.showCallout("OPENER COMPLETE!");
+                  }
+                }
+              }
+            } else if (!this.openerPrevCells) {
+              this.openerPrevCells = snap.cells.slice();
+            }
+            const curActiveName =
+              snap.active !== null ? this.ruleset.pieces[snap.active.piece_idx]?.name ?? "" : "";
+            if (curActiveName) this.openerPrevActiveName = curActiveName;
+            openerGhostPayload = {
+              branchLabel: selectedBranch.label,
+              activePieceName: curActiveName,
+              targets: selectedBranch.targets.filter((t) => !this.openerPlacedInStage.has(t.piece)),
+            };
+          }
+        }
+
         renderGame(this.ctx, snap, this.ruleset, false, this.palette, this.nudgeY, {
           failRule: this.activeMission?.failureMode?.label,
           ftText: this.ftScoreText,
           clockText,
           waitingForOpponent: this.chessTurnLimit > 0 && !this.isMyChessTurn,
           finesseGuide: this.finesseGuide ?? undefined,
+          openerGhost: openerGhostPayload,
           solutionGhost:
             this.showPuzzleSolutionGhost && this.activePuzzle?.solutionSteps?.length
               ? {
@@ -3674,4 +4116,6 @@ class AltFTetraApp {
 export const app = new AltFTetraApp();
 const multiplayer = new MultiplayerController(app);
 app.onJoinQuickplayLive = () => multiplayer.joinQuickplayTower();
+app.onSendQuickplayChat = (text) => multiplayer.sendQuickplayChat(text);
+app.onGetLiveQuickplayPeers = () => multiplayer.getOnlineQuickplayPeerNames();
 app.start().then(() => multiplayer.init());

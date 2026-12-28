@@ -13,7 +13,13 @@ export class WasmGame {
   snapshot_json(): string;
   set_board_cell(x: number, y: number, val: number): void;
   set_queue_json(names_json: string): void;
+  set_hold_by_name(name: string): void;
   static new_with_scenario(ruleset_json: string, seed_hex: string, scenario_json: string): WasmGame;
+  set_active_by_name(name: string): void;
+  /**
+   * Zero-copy-friendly flat Uint16Array board cells view (avoids JSON encoding 400 cells per frame).
+   */
+  snapshot_cells_u16(): Uint16Array;
   constructor(ruleset_json: string, seed_hex: string);
   step(input_bits: number): string;
   tick(): bigint;
@@ -41,8 +47,11 @@ export interface InitOutput {
   readonly wasmgame_new_with_scenario: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
   readonly wasmgame_queue_garbage: (a: number, b: number) => [number, number, number, number];
   readonly wasmgame_ruleset_hash: (a: number) => [number, number, number, number];
+  readonly wasmgame_set_active_by_name: (a: number, b: number, c: number) => void;
   readonly wasmgame_set_board_cell: (a: number, b: number, c: number, d: number) => void;
+  readonly wasmgame_set_hold_by_name: (a: number, b: number, c: number) => void;
   readonly wasmgame_set_queue_json: (a: number, b: number, c: number) => [number, number];
+  readonly wasmgame_snapshot_cells_u16: (a: number) => [number, number];
   readonly wasmgame_snapshot_json: (a: number) => [number, number, number, number];
   readonly wasmgame_state_hash: (a: number) => [number, number];
   readonly wasmgame_step: (a: number, b: number) => [number, number, number, number];

@@ -1,4 +1,5 @@
 import { assetPacks } from "./packs";
+import { gameplayFx } from "./fxEngine";
 import { REVERSE_PIECE_SHAPES, type SolutionStep } from "./reversePuzzleEngine";
 import type { PaletteId, PieceDef, RenderSnapshot, Ruleset } from "./types";
 
@@ -173,6 +174,11 @@ export interface BoardOverlayInfo {
     steps: SolutionStep[];
     currentStepIdx: number;
   };
+  openerGhost?: {
+    branchLabel: string;
+    activePieceName: string;
+    targets: { piece: string; cells: [number, number][] }[];
+  };
 }
 
 const DEFAULT_HUD_STATS = ["time", "lines", "score", "pps", "b2b", "combo"];
@@ -218,8 +224,10 @@ export function renderGame(
   ctx.fillRect(0, 0, W, H);
 
   ctx.save();
-  if (nudgeY !== 0) {
-    ctx.translate(0, nudgeY);
+  const fxX = compact ? 0 : gameplayFx.springX + gameplayFx.shakeX;
+  const fxY = compact ? nudgeY : nudgeY + gameplayFx.springY + gameplayFx.shakeY;
+  if (fxX !== 0 || fxY !== 0) {
+    ctx.translate(fxX, fxY);
   }
 
   const sidePanelW = compact ? 0 : 104;
@@ -657,6 +665,47 @@ export function renderGame(
     }
   }
 
+  // Multi-Branch Opener Practice Ghost Outlines directly on the board!
+  if (overlayInfo?.openerGhost && snap.status === "playing") {
+    const og = overlayInfo.openerGhost;
+    const opColors: Record<string, string> = {
+      I: "#38bdf8",
+      O: "#facc15",
+      T: "#c084fc",
+      S: "#4ade80",
+      Z: "#f87171",
+      J: "#60a5fa",
+      L: "#fb923c",
+    };
+    ctx.save();
+    for (const t of og.targets) {
+      const isCur = t.piece === og.activePieceName;
+      const color = opColors[t.piece] ?? "#ffffff";
+      for (const [gx, gy] of t.cells) {
+        if (gy >= 0 && gy < snap.height && gx >= 0 && gx < snap.width) {
+          const px = boardX + gx * cellSize;
+          const py = boardY + (snap.height - 1 - gy) * cellSize;
+          ctx.fillStyle = isCur ? `${color}44` : `${color}16`;
+          ctx.fillRect(px + 1, py + 1, cellSize - 2, cellSize - 2);
+          ctx.strokeStyle = color;
+          ctx.globalAlpha = isCur ? 0.98 : 0.42;
+          ctx.lineWidth = isCur ? 2.4 : 1.1;
+          ctx.setLineDash(isCur ? [5, 2] : [2, 4]);
+          ctx.strokeRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
+        }
+      }
+    }
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 0.92;
+    ctx.fillStyle = "rgba(9, 12, 18, 0.86)";
+    ctx.fillRect(boardX + 4, boardY + 4, boardW - 8, 22);
+    ctx.fillStyle = "#fde047";
+    ctx.font = "700 11px 'JetBrains Mono', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(`OPENER BRANCH: ${og.branchLabel}`, boardX + boardW / 2, boardY + 19);
+    ctx.restore();
+  }
+
   // Puzzle Solution Ghost Outlines directly on the board (when Show Solution is toggled!)
   if (overlayInfo?.solutionGhost && snap.status === "playing") {
     const { steps, currentStepIdx } = overlayInfo.solutionGhost;
@@ -785,6 +834,37 @@ export function renderGame(
       boardY + boardH / 2
     );
     ctx.textAlign = "left";
+  }
+
+  // Gameplay FX Engine overlay (particles, trails, shockwaves, attack arcs, diegetic meters & danger vignette)
+  if (!compact) {
+    let highestRow = 0;
+    for (let y = snap.height - 1; y >= 0; y--) {
+      let occupied = false;
+      for (let x = 0; x < snap.width; x++) {
+        if ((snap.cells[y * snap.width + x] ?? 0) !== 0) {
+          occupied = true;
+          break;
+        }
+      }
+      if (occupied) {
+        highestRow = y + 1;
+        break;
+      }
+    }
+    const dangerStart = Math.max(1, snap.height - 5);
+    const dangerRatio =
+      highestRow > dangerStart ? Math.min(1, (highestRow - dangerStart) / 5) : 0;
+    gameplayFx.renderOverlay(
+      ctx,
+      boardX,
+      boardY,
+      boardW,
+      boardH,
+      snap.b2b_count,
+      Math.max(0, snap.combo),
+      dangerRatio
+    );
   }
 
   ctx.restore();

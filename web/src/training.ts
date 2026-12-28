@@ -33,6 +33,35 @@ function makeCheese(rows: number, seed: number): string[] {
   return out;
 }
 
+const THREE_RES_SHAPES: string[][] = [
+  ["#...", "##.."],
+  ["...#", "..##"],
+  ["..#.", ".##."],
+  [".#..", ".##."],
+  ["....", "###."],
+  ["....", ".###"],
+  ["#...", "#.#."],
+  ["...#", ".#.#"],
+];
+
+const FIVE_RES_SHAPES: string[][] = [
+  ["##..", "###."],
+  ["..##", ".###"],
+  [".##.", "###."],
+  [".##.", ".###"],
+  ["#.#.", "###."],
+  [".#.#", ".###"],
+  ["#...", "##..", "##.."],
+  ["...#", "..##", "..##"],
+];
+
+function makeRandom4wBoard(isFiveRes: boolean): string[] {
+  const pool = isFiveRes ? FIVE_RES_SHAPES : THREE_RES_SHAPES;
+  const shape = pool[Math.floor(Math.random() * pool.length)];
+  const padRows = Array(20 - shape.length).fill("DDD....DDD");
+  return [...padRows, ...shape.map((r) => `DDD${r}DDD`)];
+}
+
 export const TRAINING_MODES: TrainingPreset[] = [
   {
     id: "finesse",
@@ -67,39 +96,33 @@ export const TRAINING_MODES: TrainingPreset[] = [
   },
   {
     id: "four-wide-3",
-    title: "4-Wide Center (3-Residue · Infinite Wall)",
-    description: "Indestructible infinite 3-column walls with classic 3-cell bottom residue.",
-    tips: "Walls never break on line clear! Keep a 3-cell residue at the bottom of the 4-wide center well to chain 15+ combos.",
+    title: "4-Wide Center (Random 3-Residue · Infinite Wall)",
+    description: "Indestructible infinite 3-column walls with randomly generated 3-cell bottom residues.",
+    tips: "Walls never break on line clear! Each start/restart generates a fresh random 3-residue shape.",
     build() {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
       rs.name = "Training: 4-Wide (3-Residue)";
       rs.gravity.curve = [{ at: 0, rows_per_tick: 546 }];
       rs.win_condition = { type: "survival" };
-      const wallRows = Array(18).fill("DDD....DDD");
-      wallRows.push("DDD#...DDD");
-      wallRows.push("DDD##..DDD");
       return {
         ruleset: rs,
-        scenario: { initial_board: wallRows },
+        scenario: { initial_board: makeRandom4wBoard(false) },
       };
     },
   },
   {
     id: "four-wide-5",
-    title: "4-Wide Center (5-Residue · Infinite Wall)",
-    description: "Indestructible infinite 3-column walls with 5-cell bottom residue for combo continuity.",
-    tips: "Walls stay indestructible forever! Practice 5-residue 4-wide shapes for ultra-consistent combo chains.",
+    title: "4-Wide Center (Random 5-Residue · Infinite Wall)",
+    description: "Indestructible infinite 3-column walls with randomly generated 5-cell bottom residues.",
+    tips: "Walls stay indestructible forever! Each start/restart generates a fresh random 5-residue shape.",
     build() {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
       rs.name = "Training: 4-Wide (5-Residue)";
       rs.gravity.curve = [{ at: 0, rows_per_tick: 546 }];
       rs.win_condition = { type: "survival" };
-      const wallRows = Array(18).fill("DDD....DDD");
-      wallRows.push("DDD##..DDD");
-      wallRows.push("DDD###.DDD");
       return {
         ruleset: rs,
-        scenario: { initial_board: wallRows },
+        scenario: { initial_board: makeRandom4wBoard(true) },
       };
     },
   },
