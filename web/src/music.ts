@@ -259,16 +259,54 @@ export const KEVIN_MACLEOD_TRACKS: MusicTrack[] = [
   },
 ];
 
+export type MusicFrequency =
+  | "disable"
+  | "less_frequent"
+  | "regular"
+  | "frequent"
+  | "very_frequent";
+
+const FREQ_GAP_MS: Record<MusicFrequency, number> = {
+  disable: -1,
+  less_frequent: 18000,
+  regular: 7000,
+  frequent: 2000,
+  very_frequent: 0,
+};
+
+const TRACK_FREQ_WEIGHT: Record<MusicFrequency, number> = {
+  disable: 0,
+  less_frequent: 1,
+  regular: 3,
+  frequent: 6,
+  very_frequent: 10,
+};
+
+function loadTrackFrequencies(): Record<string, MusicFrequency> {
+  try {
+    const raw = localStorage.getItem("alt-f-tetra.bgmTrackFreqs");
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, MusicFrequency>;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export class MusicPlayer {
   public tracks: MusicTrack[] = [...KEVIN_MACLEOD_TRACKS];
   public currentIndex = 0;
   public playing = false;
   public enabledByUser = localStorage.getItem("alt-f-tetra.bgmEnabled") !== "off";
+  public frequency: MusicFrequency =
+    (localStorage.getItem("alt-f-tetra.bgmFreq") as MusicFrequency) || "regular";
+  public trackFrequencies: Record<string, MusicFrequency> = loadTrackFrequencies();
   public volume = Number(localStorage.getItem("alt-f-tetra.bgmVol") ?? "0.35");
   public fallbackActive = false;
 
   private currentContext: "menu" | "victory" | "gameplay" | null = null;
   private audio = new Audio();
+  private gapTimer: number | null = null;
   private synthCtx: AudioContext | null = null;
   private synthTimer: number | null = null;
   private synthStep = 0;
@@ -278,7 +316,24 @@ export class MusicPlayer {
   constructor() {
     this.audio.loop = false;
     this.audio.volume = this.volume;
-    this.audio.addEventListener("ended", () => this.nextInContext());
+    this.audio.addEventListener("ended", () => {
+      const gap = FREQ_GAP_MS[this.frequency] ?? 7000;
+      if (gap < 0 || !this.enabledByUser) {
+        this.playing = false;
+        return;
+      }
+      if (this.gapTimer !== null) window.clearTimeout(this.gapTimer);
+      if (gap === 0) {
+        this.nextInContext();
+      } else {
+        this.gapTimer = window.setTimeout(() => {
+          this.gapTimer = null;
+          if (this.enabledByUser && this.frequency !== "disable") {
+            this.nextInContext();
+          }
+        }, gap);
+      }
+    });
     this.audio.addEventListener("error", () => {
       if (this.playing) this.startSynthFallback();
     });
@@ -337,9 +392,47 @@ export class MusicPlayer {
     return track;
   }
 
+  public getTrackFrequency(trackId: string): MusicFrequency {
+    return this.trackFrequencies[trackId] ?? "regular";
+  }
+
+  public setTrackFrequency(trackId: string, freq: MusicFrequency): void {
+    this.trackFrequencies[trackId] = freq;
+    try {
+      localStorage.setItem("alt-f-tetra.bgmTrackFreqs", JSON.stringify(this.trackFrequencies));
+    } catch {
+      // ignore storage quota errors
+    }
+    const cur = this.currentTrack();
+    if (freq === "disable" && cur && cur.id === trackId && this.playing) {
+      this.nextInContext();
+    }
+  }
+
+  private pickWeightedTrack(candidates: { t: MusicTrack; i: number }[], avoidIndex = -1): { t: MusicTrack; i: number } | null {
+    const weighted = candidates
+      .map((c) => ({ ...c, w: TRACK_FREQ_WEIGHT[this.getTrackFrequency(c.t.id)] ?? 3 }))
+      .filter((c) => c.w > 0);
+    if (weighted.length === 0) return null;
+    const pool = weighted.length > 1 && avoidIndex >= 0
+      ? weighted.filter((c) => c.i !== avoidIndex)
+      : weighted;
+    const finalPool = pool.length > 0 ? pool : weighted;
+    let total = 0;
+    for (const c of finalPool) total += c.w;
+    let r = Math.random() * total;
+    for (const c of finalPool) {
+      r -= c.w;
+      if (r <= 0) return c;
+    }
+    return finalPool[finalPool.length - 1];
+  }
+
   /** Switches music to match the current screen/state (menu, victory, gameplay). */
   public playContext(ctx: "menu" | "victory" | "gameplay"): void {
-    const alreadyInCtx = this.currentContext === ctx && this.playing;
+    const curTrack = this.currentTrack();
+    const curDisabled = curTrack ? this.getTrackFrequency(curTrack.id) === "disable" : false;
+    const alreadyInCtx = this.currentContext === ctx && this.playing && !curDisabled;
     this.currentContext = ctx;
     if (!this.enabledByUser || alreadyInCtx) return;
 
@@ -348,7 +441,11 @@ export class MusicPlayer {
       .filter(({ t }) => t.context === ctx);
     if (matching.length === 0) return;
 
-    const pick = matching[Math.floor(Math.random() * matching.length)];
+    const pick = this.pickWeightedTrack(matching);
+    if (!pick) {
+      this.pause();
+      return;
+    }
     this.play(pick.i);
   }
 
@@ -357,17 +454,40 @@ export class MusicPlayer {
       const matching = this.tracks
         .map((t, i) => ({ t, i }))
         .filter(({ t }) => t.context === this.currentContext);
-      if (matching.length > 0) {
-        const pos = matching.findIndex((m) => m.i === this.currentIndex);
-        const next = matching[(pos + 1) % matching.length];
-        this.play(next.i);
+      const pick = this.pickWeightedTrack(matching, this.currentIndex);
+      if (pick) {
+        this.play(pick.i);
         return;
       }
+      this.pause();
+      return;
     }
     this.next();
   }
 
+  public setFrequency(freq: MusicFrequency): void {
+    this.frequency = freq;
+    localStorage.setItem("alt-f-tetra.bgmFreq", freq);
+    if (this.gapTimer !== null) {
+      window.clearTimeout(this.gapTimer);
+      this.gapTimer = null;
+    }
+    if (freq === "disable") {
+      this.pause();
+    } else if (!this.playing) {
+      this.play();
+    }
+  }
+
   public play(index?: number): void {
+    if (this.frequency === "disable") {
+      this.pause();
+      return;
+    }
+    if (this.gapTimer !== null) {
+      window.clearTimeout(this.gapTimer);
+      this.gapTimer = null;
+    }
     if (index !== undefined && index >= 0 && index < this.tracks.length) {
       this.currentIndex = index;
     }

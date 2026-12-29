@@ -6,6 +6,7 @@ import type { RenderSnapshot, Ruleset, SimEvent } from "./types";
 
 const INPUT_MOVE_LEFT = 1 << 0;
 const INPUT_MOVE_RIGHT = 1 << 1;
+const INPUT_SOFT_DROP = 1 << 2;
 const INPUT_HARD_DROP = 1 << 6;
 const INPUT_ROTATE_CW = 1 << 7;
 const INPUT_ROTATE_CCW = 1 << 8;
@@ -49,7 +50,7 @@ async function createEphemeralBotIdentity(): Promise<BotIdentity> {
   }
 }
 
-export type BotStyle = "quad" | "infds" | "allspin" | "copycat" | "xgboost";
+export type BotStyle = "quad" | "infds" | "allspin" | "copycat" | "bestbot" | "xgboost";
 
 /**
  * Multi-Style AI Bot that connects as a real WebSocket peer in the lobby:
@@ -72,6 +73,9 @@ export class QuadBotClient {
   private tickTimer: number | null = null;
   private pendingGarbageThisTick = 0;
   private ticksUntilNextPiece = 0;
+  private bestbotTimedSpike = false;
+  private lastPlannedCleared = 0;
+  private lastPlannedPending = 0;
   private planQueue: number[] = [];
   private copycatQueue: number[] = [];
 
@@ -312,7 +316,13 @@ export class QuadBotClient {
     if (locked) {
       const hz = Math.max(30, this.ruleset.tick_rate_hz);
       const ticksPerPiece = Math.max(1, Math.round(hz / Math.max(0.2, this.pps)));
-      this.ticksUntilNextPiece = Math.max(0, ticksPerPiece - 4);
+      // BestBot garbage timing: fast burst cancel under heavy spikes, brief tank/timing hold on small clean spikes!
+      if ((this.style === "bestbot" || this.style === "xgboost") && this.lastPlannedPending >= 4 && this.lastPlannedCleared > 0) {
+        this.ticksUntilNextPiece = Math.max(0, Math.round(ticksPerPiece * 0.65) - 4);
+      } else {
+        this.ticksUntilNextPiece = Math.max(0, ticksPerPiece - 4);
+      }
+      this.bestbotTimedSpike = false;
       this.planQueue = [];
     }
 
@@ -325,7 +335,7 @@ export class QuadBotClient {
     }
   }
 
-  /** Delegates ALL multiplayer bot styles to the unified Bitboard + BFS + Beam-Search Bot Engine! */
+  /** Delegates ALL multiplayer bot styles to the unified Full-Queue Beam-Search Bot Engine (with real soft-drop spin/tuck execution & BestBot garbage timing)! */
   private planBestQuadMove(): void {
     if (!this.game) return;
     const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
@@ -335,6 +345,39 @@ export class QuadBotClient {
     const chosen = findBestEngineMove(snap, this.ruleset, this.style);
     if (!chosen) return;
 
+    this.lastPlannedCleared = chosen.clearedLines;
+    this.lastPlannedPending = snap.pending_garbage ?? 0;
+
+    // BestBot garbage timing: when holding a big counter-spike (Quad/Spin 2+) with small clean garbage incoming & safe stack,
+    // wait briefly so incoming garbage arrives cleanly before releasing the counter-spike!
+    if (
+      (this.style === "bestbot" || this.style === "xgboost") &&
+      !this.bestbotTimedSpike &&
+      snap.pending_garbage >= 1 &&
+      snap.pending_garbage <= 3 &&
+      (chosen.clearedLines >= 4 || (chosen.isTuckOrSpin && chosen.clearedLines >= 2))
+    ) {
+      let maxH = 0;
+      for (let y = snap.height - 1; y >= 0; y--) {
+        let occ = false;
+        for (let x = 0; x < snap.width; x++) {
+          if (snap.cells[y * snap.width + x] !== 0) {
+            occ = true;
+            break;
+          }
+        }
+        if (occ) {
+          maxH = y + 1;
+          break;
+        }
+      }
+      if (maxH <= 10) {
+        this.bestbotTimedSpike = true;
+        this.ticksUntilNextPiece = 14;
+        return;
+      }
+    }
+
     const seq: number[] = [];
     if (chosen.useHold) seq.push(INPUT_HOLD);
     const chosenPiece = this.ruleset.pieces[chosen.pieceIdx];
@@ -343,17 +386,50 @@ export class QuadBotClient {
       : active.x;
     const startRot = chosen.useHold ? 0 : active.rotation;
 
-    const rotDiff = (chosen.rot - startRot + 4) % 4;
-    if (rotDiff === 1) seq.push(INPUT_ROTATE_CW);
-    else if (rotDiff === 2) seq.push(INPUT_ROTATE_180);
-    else if (rotDiff === 3) seq.push(INPUT_ROTATE_CCW);
+    const entry = chosen.entry;
+    if (entry && entry.action !== "drop") {
+      // Physical soft-drop + tuck / SRS+ spin-kick sequence!
+      const preRotDiff = (entry.preRot - startRot + 4) % 4;
+      if (preRotDiff === 1) seq.push(INPUT_ROTATE_CW);
+      else if (preRotDiff === 2) seq.push(INPUT_ROTATE_180);
+      else if (preRotDiff === 3) seq.push(INPUT_ROTATE_CCW);
 
-    const dx = chosen.x - startX;
-    const stepBit = dx < 0 ? INPUT_MOVE_LEFT : INPUT_MOVE_RIGHT;
-    for (let i = 0; i < Math.abs(dx); i++) {
-      seq.push(stepBit);
+      const preDx = entry.preX - startX;
+      const preStep = preDx < 0 ? INPUT_MOVE_LEFT : INPUT_MOVE_RIGHT;
+      for (let i = 0; i < Math.abs(preDx); i++) {
+        seq.push(preStep);
+      }
+      // Soft-drop down to the overhang pocket
+      const dropTicks = Math.max(4, Math.min(22, snap.height - chosen.y));
+      for (let i = 0; i < dropTicks; i++) {
+        seq.push(INPUT_SOFT_DROP);
+      }
+      // Execute the final tuck slide or SRS+ spin kick!
+      if (entry.action === "slide_left") {
+        for (let i = 0; i < (entry.slides ?? 1); i++) seq.push(INPUT_MOVE_LEFT);
+      } else if (entry.action === "slide_right") {
+        for (let i = 0; i < (entry.slides ?? 1); i++) seq.push(INPUT_MOVE_RIGHT);
+      } else if (entry.action === "rot_cw") {
+        seq.push(INPUT_ROTATE_CW);
+      } else if (entry.action === "rot_ccw") {
+        seq.push(INPUT_ROTATE_CCW);
+      } else if (entry.action === "rot_180") {
+        seq.push(INPUT_ROTATE_180);
+      }
+      seq.push(INPUT_HARD_DROP);
+    } else {
+      const rotDiff = (chosen.rot - startRot + 4) % 4;
+      if (rotDiff === 1) seq.push(INPUT_ROTATE_CW);
+      else if (rotDiff === 2) seq.push(INPUT_ROTATE_180);
+      else if (rotDiff === 3) seq.push(INPUT_ROTATE_CCW);
+
+      const dx = chosen.x - startX;
+      const stepBit = dx < 0 ? INPUT_MOVE_LEFT : INPUT_MOVE_RIGHT;
+      for (let i = 0; i < Math.abs(dx); i++) {
+        seq.push(stepBit);
+      }
+      seq.push(INPUT_HARD_DROP);
     }
-    seq.push(INPUT_HARD_DROP);
     this.planQueue = seq;
   }
 }
@@ -383,7 +459,8 @@ export class BotSwarmManager {
       infds: "InfDSBot",
       allspin: "AllSpinBot",
       copycat: "CopycatBot",
-      xgboost: "XGBoostBot",
+      bestbot: "BestBot",
+      xgboost: "BestBot",
     };
     for (let i = 0; i < clamped; i++) {
       this.counter += 1;

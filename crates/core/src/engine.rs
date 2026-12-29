@@ -1689,6 +1689,60 @@ impl GameState {
             SpinKind::None
         };
 
+        // Colored Premade Piece Setups (Blueprint Forge) PRIORITIZED OVER regular line clears!
+        if self.ruleset.mechanics.colored_setup_mode && !self.colored_setup_cells.is_empty() {
+            let max_dx = self.colored_setup_cells.iter().map(|c| c.0).max().unwrap_or(0);
+            let max_dy = self.colored_setup_cells.iter().map(|c| c.1).max().unwrap_or(0);
+            let w = self.board.width;
+            let h = self.board.height;
+            let mut found_origin: Option<(usize, usize)> = None;
+            if w > max_dx && h > max_dy {
+                'search: for oy in 0..=(h - 1 - max_dy) {
+                    for ox in 0..=(w - 1 - max_dx) {
+                        let matched = self.colored_setup_cells.iter().all(|&(dx, dy, p_idx)| {
+                            matches!(
+                                self.board.get((ox + dx) as i32, (oy + dy) as i32),
+                                Some(Cell::Piece(id)) if id == p_idx
+                            )
+                        });
+                        if matched {
+                            found_origin = Some((ox, oy));
+                            break 'search;
+                        }
+                    }
+                }
+            }
+            if let Some((ox, oy)) = found_origin {
+                for &(dx, dy, _) in &self.colored_setup_cells {
+                    self.board.set((ox + dx) as i32, (oy + dy) as i32, Cell::Empty);
+                }
+                self.colored_setups_completed = self.colored_setups_completed.saturating_add(1);
+                let complexity = self.colored_setups_completed;
+                let raw_atk = 3u32.saturating_add(complexity.saturating_mul(2));
+                let atk_sent = if self.ruleset.combat.canceling && raw_atk > 0 {
+                    let (canceled, remaining) = self.cancel_pending_garbage(raw_atk);
+                    if canceled > 0 {
+                        self.stats.garbage_canceled =
+                            self.stats.garbage_canceled.saturating_add(canceled as u64);
+                        events.push(SimEvent::GarbageCanceled { lines: canceled });
+                    }
+                    remaining
+                } else {
+                    raw_atk
+                };
+                self.stats.attack_sent = self.stats.attack_sent.saturating_add(atk_sent as u64);
+                self.stats.score = self
+                    .stats
+                    .score
+                    .saturating_add((complexity as u64).saturating_mul(1800));
+                events.push(SimEvent::ArrangementCompleted {
+                    complexity,
+                    attack_sent: atk_sent,
+                });
+                self.generate_next_colored_setup();
+            }
+        }
+
         let (mut cleared_rows, mut garbage_cleared, mut color_matches) =
             self.board.clear_full_lines_ex();
         let mut cascade_chains = 0u32;
@@ -2140,60 +2194,6 @@ impl GameState {
                     attack_sent: atk_sent,
                 });
                 self.generate_next_arrangement();
-            }
-        }
-
-        // Colored Premade Piece Setups (Blueprint Forge): search ANYWHERE on the board per piece lock; remove matched cells & send escalating attack!
-        if self.ruleset.mechanics.colored_setup_mode && !self.colored_setup_cells.is_empty() {
-            let max_dx = self.colored_setup_cells.iter().map(|c| c.0).max().unwrap_or(0);
-            let max_dy = self.colored_setup_cells.iter().map(|c| c.1).max().unwrap_or(0);
-            let w = self.board.width;
-            let h = self.board.height;
-            let mut found_origin: Option<(usize, usize)> = None;
-            if w > max_dx && h > max_dy {
-                'search: for oy in 0..=(h - 1 - max_dy) {
-                    for ox in 0..=(w - 1 - max_dx) {
-                        let matched = self.colored_setup_cells.iter().all(|&(dx, dy, p_idx)| {
-                            matches!(
-                                self.board.get((ox + dx) as i32, (oy + dy) as i32),
-                                Some(Cell::Piece(id)) if id == p_idx
-                            )
-                        });
-                        if matched {
-                            found_origin = Some((ox, oy));
-                            break 'search;
-                        }
-                    }
-                }
-            }
-            if let Some((ox, oy)) = found_origin {
-                for &(dx, dy, _) in &self.colored_setup_cells {
-                    self.board.set((ox + dx) as i32, (oy + dy) as i32, Cell::Empty);
-                }
-                self.colored_setups_completed = self.colored_setups_completed.saturating_add(1);
-                let complexity = self.colored_setups_completed;
-                let raw_atk = 3u32.saturating_add(complexity.saturating_mul(2));
-                let atk_sent = if self.ruleset.combat.canceling && raw_atk > 0 {
-                    let (canceled, remaining) = self.cancel_pending_garbage(raw_atk);
-                    if canceled > 0 {
-                        self.stats.garbage_canceled =
-                            self.stats.garbage_canceled.saturating_add(canceled as u64);
-                        events.push(SimEvent::GarbageCanceled { lines: canceled });
-                    }
-                    remaining
-                } else {
-                    raw_atk
-                };
-                self.stats.attack_sent = self.stats.attack_sent.saturating_add(atk_sent as u64);
-                self.stats.score = self
-                    .stats
-                    .score
-                    .saturating_add((complexity as u64).saturating_mul(1800));
-                events.push(SimEvent::ArrangementCompleted {
-                    complexity,
-                    attack_sent: atk_sent,
-                });
-                self.generate_next_colored_setup();
             }
         }
 

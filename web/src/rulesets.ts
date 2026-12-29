@@ -264,6 +264,10 @@ export async function buildSoloModeConfig(mode: SoloModeId): Promise<{
 }> {
   if (BUILTIN_RULESETS[mode]) {
     const rs = structuredClone(BUILTIN_RULESETS[mode]);
+    // Enforced handling is multiplayer-only (not enforced in Singleplayer Guideline Classic!)
+    if (mode === "guideline-classic" && rs.mechanics) {
+      rs.mechanics.enforce_handling = false;
+    }
     return { ruleset: rs, label: rs.name };
   }
 

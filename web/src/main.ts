@@ -16,10 +16,12 @@ import {
   checkMissionFailure,
   countConqueredRegionsOnPlanet,
   evaluateMissionStars,
+  isCampaignUnlockAll,
   isMissionUnlocked,
   isPlanetConquered,
   loadCampaignProgress,
   saveCampaignProgress,
+  setCampaignUnlockAll,
   totalConqueredPlanetsInPack,
   totalEarnedStars,
   totalStarsInPack,
@@ -29,10 +31,10 @@ import { renderPlanetSvg } from "./planetGraphics";
 import { Galaxy3DView } from "./galaxy3d";
 import { MECHANIC_FIELDS } from "./mechanicsSchema";
 import { MultiplayerController } from "./multiplayer";
-import { musicPlayer } from "./music";
+import { musicPlayer, type MusicFrequency } from "./music";
 import { assetPacks } from "./packs";
 import { decodeFumen } from "./fumen";
-import { evaluateMoveWithEngineCoach } from "./botEngine";
+import { evaluateMoveWithEngineCoach, findBestEngineMove, type EngineBotProfile } from "./botEngine";
 import { gameplayFx, type FxMode } from "./fxEngine";
 import {
   OPENER_DEFS,
@@ -42,7 +44,14 @@ import {
 } from "./openers";
 import { RulesetStudioController } from "./rulesetStudio";
 import { decodeAltftReplayFile, encodeAltftReplay } from "./replayCodec";
-import { computeAdvancedReplayStats } from "./replayStats";
+import { convertTtrmToReplaySet, isTtrmJson } from "./ttrmParser";
+import { computeAdvancedReplayStats, computeVersusAdvancedStats } from "./replayStats";
+import {
+  computeVersusWinProb,
+  evaluateSingleReplayMove,
+  type LiveMoveReview,
+  type ReviewGradeKey,
+} from "./replayReview";
 import {
   deleteReplayFromCollection,
   listSavedReplays,
@@ -74,7 +83,15 @@ import {
   type PuzzleGeneratorOptions,
   type PuzzleStats,
 } from "./puzzles";
-import { boardGraphics, renderGame, type FinesseGuide } from "./renderer";
+import {
+  boardGraphics,
+  computeBoardLayout,
+  renderGame,
+  setBoardBgImage,
+  type BotGhostGuide,
+  type FinesseGuide,
+  type HighlighterStroke,
+} from "./renderer";
 import { pickDraftChoices } from "./roguelike";
 import {
   BUILTIN_RULESETS,
@@ -227,7 +244,45 @@ class AltFTetraApp {
   private streakReplayLevels: { level: number; title: string; replay_json: string }[] = [];
   private fpApmSimEnabled = false;
   private fpApmAccMs = 0;
+  private fpDirectorElapsedMs = 0;
+  private fpDirectorSentLines = 0;
+  private fpDirectorCooldownMs = 0;
   private fpAiCriticEnabled = false;
+  private fpBotGhostEnabled = false;
+  private fpBotGhostStyle: EngineBotProfile = "bestbot";
+  private fpBotGhostCache: BotGhostGuide | null = null;
+  private fpBotGhostCacheKey = "";
+  private replayReviewBots: Set<"bestbot" | "infds" | "allspin"> = new Set(["bestbot"]);
+  private replayBotGhostsCache: BotGhostGuide[] = [];
+  private replayBotCacheKey = "";
+  private playbackPaused = false;
+  private replayLockTicks: number[] = [];
+  private replayGradeCounts: Record<ReviewGradeKey, number> = {
+    brilliant: 0,
+    great: 0,
+    tricky: 0,
+    best: 0,
+    good: 0,
+    inacc: 0,
+    mistake: 0,
+    blunder: 0,
+  };
+  private replayAccuracySum = 0;
+  private replayReviewedCount = 0;
+  private replayEvaluatedMoves: Map<number, LiveMoveReview> = new Map();
+  private replayPrevSnap: RenderSnapshot | null = null;
+  private replayPrevPieceIdx = 0;
+  private replayPeerGames: Array<{
+    name: string;
+    game: WasmGame;
+    frames: number[];
+    scenario?: ScenarioConfig | null;
+    garbageByTick?: Record<number, number>;
+    canvas: HTMLCanvasElement;
+    ctx: CanvasRenderingContext2D;
+  }> = [];
+  private fpHighlightMode = false;
+  private fpHighlightStrokes: HighlighterStroke[] = [];
   private fpPrevCells: number[] | null = null;
   private fpLastGarbageKey = "standard";
   private autoContinueCampaign = localStorage.getItem("alt-f-tetra.campaign.autocontinue") === "1";
@@ -289,6 +344,14 @@ class AltFTetraApp {
   private fpPrevPieceIdx = 0;
   private puzzleHintTier = 0;
   private campaignFilter: "all" | "unconquered" | "boss" | "missing3" = "all";
+  private towerReplayFloors: Array<{
+    floor: number;
+    name: string;
+    ruleset_json: string;
+    seed: string;
+    scenario: ScenarioConfig | null;
+    inputs: number[];
+  }> = [];
 
   // Custom puzzle painter & streak state
   private painterRows: boolean[][] = Array.from({ length: 20 }, () => Array(10).fill(false));
@@ -320,6 +383,13 @@ class AltFTetraApp {
     seed: string;
     frames: number[];
     total_ticks: number;
+    garbageByTick?: Record<number, number>;
+    peerStreams?: Array<{
+      name: string;
+      frames: number[];
+      scenario?: ScenarioConfig | null;
+      garbageByTick?: Record<number, number>;
+    }>;
   } | null = null;
   private playbackMode = false;
   private playbackIndex = 0;
@@ -607,6 +677,7 @@ class AltFTetraApp {
     // Contextual Ruleset Studio Back Button + Multiplayer Edit/Import Ruleset
     document.getElementById("btn-ruleset-back")?.addEventListener("click", () => {
       if (this.rulesetReturnTab === "play") {
+        this.isFreePlay = true;
         const ta = document.getElementById("ruleset-json") as HTMLTextAreaElement | null;
         if (ta?.value?.trim()) {
           try {
@@ -692,6 +763,12 @@ class AltFTetraApp {
 
   private clearAllModeFlags(): void {
     this.isFreePlay = false;
+    this.fpHighlightMode = false;
+    this.fpHighlightStrokes = [];
+    this.fpBotGhostCache = null;
+    this.fpBotGhostCacheKey = "";
+    this.freePlayPaintMode = false;
+    document.getElementById("board-stage")?.classList.remove("paint-active", "highlight-active");
     this.isGridRun = false;
     this.isTowerRun = false;
     this.isPuzzleStreak = false;
@@ -706,6 +783,19 @@ class AltFTetraApp {
     this.updateTowerHud();
     const fp = document.getElementById("freeplay-tools");
     if (fp) fp.style.display = "none";
+    const rr = document.getElementById("replay-review-panel");
+    if (rr) rr.style.display = "none";
+    const rc = document.getElementById("replay-controls-bar");
+    if (rc) rc.style.display = "none";
+    if (this.replayPeerGames.length > 0) {
+      this.replayPeerGames = [];
+      const oppWrap = document.getElementById("opp-ingame-wrap");
+      if (oppWrap && !this.inMultiplayerMatch) oppWrap.style.display = "none";
+      const chatBox = document.querySelector<HTMLElement>("#opp-ingame-wrap .ingame-chat-box");
+      if (chatBox) chatBox.style.display = "";
+    }
+    this.playbackMode = false;
+    this.playbackPaused = false;
     const campObj = document.getElementById("campaign-objective-panel");
     if (campObj) campObj.style.display = "none";
     const towerSide = document.getElementById("tower-side-panel");
@@ -726,6 +816,8 @@ class AltFTetraApp {
     this.towerFloor = 1;
     this.towerHype = 0;
     this.towerHypersurgeMs = 0;
+    this.towerHypeGraceMs = 0;
+    this.towerReplayFloors = [];
     this.towerGuardianMs = 18000;
     this.quickplayBotTickMs = 0;
     if (isLiveRoom) {
@@ -928,6 +1020,13 @@ class AltFTetraApp {
 
     if (target === "play") {
       this.paused = false;
+      const fp = document.getElementById("freeplay-tools");
+      if (fp) fp.style.display = this.isFreePlay ? "flex" : "none";
+      const rr = document.getElementById("replay-review-panel");
+      if (rr) rr.style.display = this.playbackMode ? "flex" : "none";
+      const rc = document.getElementById("replay-controls-bar");
+      if (rc) rc.style.display = this.playbackMode ? "flex" : "none";
+      this.applyBoardSize();
       if (!this.isTowerRun && !this.activeMission) {
         musicPlayer.playContext("gameplay");
       }
@@ -1013,6 +1112,11 @@ class AltFTetraApp {
     this.justSpawned = true;
     this.fpPrevCells = null;
     this.fpApmAccMs = 0;
+    this.fpDirectorElapsedMs = 0;
+    this.fpDirectorSentLines = 0;
+    this.fpDirectorCooldownMs = 0;
+    this.fpBotGhostCache = null;
+    this.fpBotGhostCacheKey = "";
     this.fpUndoStack = [];
     this.fpRedoStack = [];
     if (this.isFreePlay) {
@@ -1338,13 +1442,52 @@ class AltFTetraApp {
     document.getElementById("btn-fp-redo")!.addEventListener("click", () => this.redoLastPiece());
     document.getElementById("btn-fp-clear")!.addEventListener("click", () => {
       this.game.clear_board();
+      this.fpHighlightStrokes = [];
       this.pushFreePlayUndoSnapshot();
       this.showCallout("BOARD CLEARED");
     });
+    const highlightBtn = document.getElementById("btn-fp-highlight");
     paintBtn.addEventListener("click", () => {
       this.freePlayPaintMode = !this.freePlayPaintMode;
-      paintBtn.textContent = `Paint Board: ${this.freePlayPaintMode ? "ON" : "OFF"}`;
+      if (this.freePlayPaintMode && this.fpHighlightMode) {
+        this.fpHighlightMode = false;
+        if (highlightBtn) highlightBtn.textContent = "Highlight: OFF";
+        stage.classList.remove("highlight-active");
+      }
+      paintBtn.textContent = `Paint: ${this.freePlayPaintMode ? "ON" : "OFF"}`;
       stage.classList.toggle("paint-active", this.freePlayPaintMode);
+    });
+    highlightBtn?.addEventListener("click", () => {
+      this.fpHighlightMode = !this.fpHighlightMode;
+      if (this.fpHighlightMode && this.freePlayPaintMode) {
+        this.freePlayPaintMode = false;
+        paintBtn.textContent = "Paint: OFF";
+        stage.classList.remove("paint-active");
+      }
+      highlightBtn.textContent = `Highlight: ${this.fpHighlightMode ? "ON" : "OFF"}`;
+      stage.classList.toggle("highlight-active", this.fpHighlightMode);
+    });
+    document.getElementById("btn-fp-highlight-clear")?.addEventListener("click", () => {
+      this.fpHighlightStrokes = [];
+    });
+    document.getElementById("btn-fp-save-replay")?.addEventListener("click", () => {
+      this.downloadCurrentReplay();
+    });
+    document.getElementById("btn-fp-sicnorp")?.addEventListener("click", () => {
+      if (!this.isFreePlay) return;
+      const rs = this.buildSicnorpRandomRuleset();
+      const json = JSON.stringify(rs, null, 2);
+      try {
+        validate_ruleset(json);
+        this.isFreePlay = true;
+        this.fpHighlightStrokes = [];
+        this.freePlayQueueBuf = [];
+        refreshQ();
+        this.resetMatch(randomSeedHex(), json, null, null, null, null);
+        this.showCallout(`SICNORP! ${rs.board.width}×${rs.board.height} · ${rs.rotation.kick_table.type.toUpperCase()}`);
+      } catch (err) {
+        uiToast.show(`sicnorp failed: ${String(err)}`, "warn");
+      }
     });
     document.getElementById("btn-fp-rules")!.addEventListener("click", () => {
       this.openRulesetStudioFrom("play");
@@ -1423,13 +1566,32 @@ class AltFTetraApp {
       imgInput.value = "";
     });
 
+    // Duplicate Free Play button inside Practice Modes
+    document.getElementById("btn-practice-freeplay")?.addEventListener("click", async () => {
+      const cfg = await buildSoloModeConfig("free-play");
+      this.clearAllModeFlags();
+      this.returnTab = "training";
+      this.isFreePlay = true;
+      this.setChessTurnState(0, true);
+      this.resetMatch(
+        cfg.seedHex ?? randomSeedHex(),
+        JSON.stringify(cfg.ruleset, null, 2),
+        cfg.scenario ?? null,
+        null,
+        null,
+        null
+      );
+      this.switchTab("play");
+      this.showCallout("FREE PLAY");
+    });
+
     // 2. Spawn Garbage Button (All 28 Garbage Types)
     document.getElementById("btn-fp-spawn-garbage")?.addEventListener("click", () => {
       if (!this.isFreePlay) return;
       const gType = (document.getElementById("fp-garbage-type") as HTMLSelectElement)?.value ?? "standard";
       const lines = Math.max(1, Math.min(12, Number((document.getElementById("fp-garbage-lines") as HTMLInputElement)?.value) || 4));
       const mess = Math.max(0, Math.min(100, Number((document.getElementById("fp-apm-mess") as HTMLInputElement)?.value) || 30));
-      const mode = (document.getElementById("fp-apm-mode") as HTMLSelectElement)?.value ?? "per_attack";
+      const mode = (document.getElementById("fp-apm-mode") as HTMLSelectElement)?.value ?? "ai_director";
       this.syncFreePlayGarbageRuleset(gType, mess, mode === "per_attack" || mode === "heavy_4");
       this.queueIncomingGarbage(lines);
       this.pushFreePlayUndoSnapshot();
@@ -1441,15 +1603,32 @@ class AltFTetraApp {
     apmCb?.addEventListener("change", () => {
       this.fpApmSimEnabled = apmCb.checked;
       this.fpApmAccMs = 0;
+      this.fpDirectorElapsedMs = 0;
+      this.fpDirectorSentLines = 0;
+      this.fpDirectorCooldownMs = 0;
       if (this.fpApmSimEnabled) {
         const gType = (document.getElementById("fp-garbage-type") as HTMLSelectElement)?.value ?? "standard";
         const mess = Math.max(0, Math.min(100, Number((document.getElementById("fp-apm-mess") as HTMLInputElement)?.value) || 30));
-        const mode = (document.getElementById("fp-apm-mode") as HTMLSelectElement)?.value ?? "per_attack";
+        const mode = (document.getElementById("fp-apm-mode") as HTMLSelectElement)?.value ?? "ai_director";
         this.syncFreePlayGarbageRuleset(gType, mess, mode === "per_attack" || mode === "heavy_4");
       }
     });
 
-    // 4. Togglable XGBoost AI Critic Coach
+    // 4. Bot Ghost Helper Toggle + Style Selector
+    const botGhostCb = document.getElementById("fp-bot-ghost-toggle") as HTMLInputElement | null;
+    const botGhostSel = document.getElementById("fp-bot-ghost-style") as HTMLSelectElement | null;
+    botGhostCb?.addEventListener("change", () => {
+      this.fpBotGhostEnabled = botGhostCb.checked;
+      this.fpBotGhostCache = null;
+      this.fpBotGhostCacheKey = "";
+    });
+    botGhostSel?.addEventListener("change", () => {
+      this.fpBotGhostStyle = (botGhostSel.value as EngineBotProfile) || "bestbot";
+      this.fpBotGhostCache = null;
+      this.fpBotGhostCacheKey = "";
+    });
+
+    // 5. Togglable Engine Live Coach
     const criticCb = document.getElementById("fp-ai-critic-toggle") as HTMLInputElement | null;
     const criticBox = document.getElementById("fp-ai-critic-box");
     criticCb?.addEventListener("change", () => {
@@ -1460,27 +1639,26 @@ class AltFTetraApp {
       this.fpPrevCells = null;
     });
 
-    // Direct canvas click/drag cell painting in Free Play Paint Mode
+    // Direct canvas click/drag cell painting & temporary freeform highlighter in Free Play
     let isDragging = false;
+    let isHighlighting = false;
     let paintVal = 65535;
+    const canvasCoordsFromEvent = (ev: MouseEvent): [number, number] => {
+      const rect = this.canvas.getBoundingClientRect();
+      const scaleX = this.canvas.width / Math.max(1, rect.width);
+      const scaleY = this.canvas.height / Math.max(1, rect.height);
+      return [(ev.clientX - rect.left) * scaleX, (ev.clientY - rect.top) * scaleY];
+    };
     const paintAtPointer = (ev: MouseEvent) => {
       if (!this.isFreePlay || !this.freePlayPaintMode || this.activeTab !== "play") return;
-      const rect = this.canvas.getBoundingClientRect();
-      const scaleX = this.canvas.width / rect.width;
-      const scaleY = this.canvas.height / rect.height;
-      const cx = (ev.clientX - rect.left) * scaleX;
-      const cy = (ev.clientY - rect.top) * scaleY;
-
-      const W = this.canvas.width;
-      const H = this.canvas.height;
-      const availW = W - 104 * 2 - 12 - 28;
-      const availH = H - 28;
-      const cellSize = Math.max(8, Math.floor(Math.min(availW / this.ruleset.board.width, availH / this.ruleset.board.height)));
-      const boardW = cellSize * this.ruleset.board.width;
-      const boardH = cellSize * this.ruleset.board.height;
-      const boardX = Math.floor((W - boardW) / 2);
-      const boardY = Math.floor((H - boardH) / 2);
-
+      const [cx, cy] = canvasCoordsFromEvent(ev);
+      const { cellSize, boardX, boardY } = computeBoardLayout(
+        this.canvas.width,
+        this.canvas.height,
+        this.ruleset.board.width,
+        this.ruleset.board.height,
+        false
+      );
       const gx = Math.floor((cx - boardX) / cellSize);
       const gyFromTop = Math.floor((cy - boardY) / cellSize);
       const gy = this.ruleset.board.height - 1 - gyFromTop;
@@ -1490,18 +1668,39 @@ class AltFTetraApp {
     };
 
     this.canvas.addEventListener("mousedown", (ev) => {
-      if (!this.isFreePlay || !this.freePlayPaintMode) return;
+      if (!this.isFreePlay || this.activeTab !== "play") return;
+      if (this.fpHighlightMode) {
+        isHighlighting = true;
+        const color = (document.getElementById("fp-highlight-color") as HTMLInputElement)?.value || "#fde047";
+        const pt = canvasCoordsFromEvent(ev);
+        this.fpHighlightStrokes.push({ color, points: [pt] });
+        if (this.fpHighlightStrokes.length > 60) this.fpHighlightStrokes.shift();
+        return;
+      }
+      if (!this.freePlayPaintMode) return;
       isDragging = true;
       paintVal = ev.button === 2 || ev.shiftKey ? 0 : 65535;
       paintAtPointer(ev);
     });
     this.canvas.addEventListener("contextmenu", (ev) => {
-      if (this.isFreePlay && this.freePlayPaintMode) ev.preventDefault();
+      if (this.isFreePlay && (this.freePlayPaintMode || this.fpHighlightMode)) ev.preventDefault();
     });
     window.addEventListener("mousemove", (ev) => {
+      if (isHighlighting && this.isFreePlay && this.fpHighlightMode) {
+        const cur = this.fpHighlightStrokes[this.fpHighlightStrokes.length - 1];
+        if (cur) {
+          const pt = canvasCoordsFromEvent(ev);
+          const last = cur.points[cur.points.length - 1];
+          if (!last || Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= 2.5) {
+            cur.points.push(pt);
+          }
+        }
+        return;
+      }
       if (isDragging) paintAtPointer(ev);
     });
     window.addEventListener("mouseup", () => {
+      isHighlighting = false;
       if (isDragging && this.isFreePlay) {
         this.pushFreePlayUndoSnapshot();
       }
@@ -1509,24 +1708,143 @@ class AltFTetraApp {
     });
   }
 
+  private buildSicnorpRandomRuleset(): Ruleset {
+    const usePento = Math.random() < 0.28;
+    const rs = structuredClone(
+      BUILTIN_RULESETS[usePento ? "pentomino-chaos" : "standard-modern"]
+    );
+    const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
+    const randInt = (lo: number, hi: number) => lo + Math.floor(Math.random() * (hi - lo + 1));
+
+    rs.name = `SICNORP #${randInt(1000, 9999)}`;
+    rs.board.width = randInt(usePento ? 8 : 6, 14);
+    rs.board.height = randInt(14, 24);
+    rs.next_queue_size = randInt(1, 7);
+
+    const randTypes = [
+      "7-bag", "n-bag", "14-bag", "7+1-bag", "7+2-bag", "7+x-bag",
+      "pairs", "triples", "no_repeat", "no_szo_start", "drought_i",
+      "flood_t", "flood_i", "mirror_bag", "tgm_strict", "nes_classic",
+      "chaos_weights", "memoryless", "history_reroll",
+    ] as const;
+    const chosenBag = pick([...randTypes]);
+    if (chosenBag === "n-bag") {
+      rs.randomizer = { type: "n-bag", n: randInt(1, 3) };
+    } else if (chosenBag === "history_reroll") {
+      rs.randomizer = { type: "history_reroll", history_len: 4, max_rerolls: 4 };
+    } else {
+      rs.randomizer = { type: chosenBag } as Ruleset["randomizer"];
+    }
+
+    const kicks = [
+      "srs", "srs_plus", "altrs", "ars", "srs_x", "asc", "dtet", "tgm3_ars",
+      "nintendo", "sega", "cultris2", "guideline_180", "tengen", "akira",
+      "quantum_kick", "gravity_snap",
+    ] as const;
+    rs.rotation.kick_table = { type: pick([...kicks]) };
+    rs.rotation.allow_180 = Math.random() < 0.75;
+    rs.rotation.spin_detection = pick([
+      "t_spin_plus_all_spin",
+      "all_mini",
+      "t_spin_3_corner",
+      "immobile_all_pieces",
+      "none",
+    ]);
+
+    rs.hold.enabled = Math.random() < 0.85;
+    rs.hold.allow_infinite = Math.random() < 0.25;
+
+    const gravChoices = [0, 0, 512, 1024, 2048, 8192, 32768, 65536, 1310720];
+    rs.gravity.curve = [{ at: 0, rows_per_tick: pick(gravChoices) }];
+    rs.lock.lock_delay_ticks = randInt(15, 60);
+    rs.lock.reset_mode = pick(["move_reset", "step_reset", "none"]);
+    rs.lock.max_lock_resets = randInt(5, 25);
+
+    rs.combat.garbage_messiness = randInt(0, 100);
+    rs.combat.b2b_chaining = Math.random() < 0.6;
+    rs.combat.canceling = Math.random() < 0.85;
+    rs.combat.attack_table.perfect_clear_bonus = randInt(4, 15);
+    rs.combat.attack_table.normal_clears = [0, randInt(0, 1), randInt(1, 2), randInt(2, 4), randInt(4, 7)];
+    rs.combat.attack_table.spin_clears = [0, randInt(1, 3), randInt(3, 6), randInt(5, 9), randInt(6, 10)];
+
+    const skipKeys = new Set([
+      "sculptor_target_rows",
+      "enforce_handling",
+      "enforced_das_ticks",
+      "enforced_arr_ticks",
+      "enforced_sdf",
+      "no_hard_drop",
+      "split_column",
+      "piece_gravity_weights",
+      "lock_on_ground_instant",
+      "rotation_disabled",
+    ]);
+    const pool = MECHANIC_FIELDS.filter((f) => !skipKeys.has(f.key));
+    const mech: Record<string, unknown> = { ...(rs.mechanics ?? {}) };
+    const count = randInt(4, 8);
+    for (let i = 0; i < count; i++) {
+      const f = pick(pool);
+      if (f.kind === "bool") {
+        mech[f.key] = true;
+      } else if (f.kind === "num") {
+        const lo = f.min ?? 1;
+        const hi = Math.min(f.max ?? 100, lo + 40);
+        mech[f.key] = randInt(Math.max(1, lo), Math.max(1, hi));
+      }
+    }
+    rs.mechanics = mech as Ruleset["mechanics"];
+    return rs;
+  }
+
   private setupMusicUI(): void {
     const toggleBtn = document.getElementById("bgm-toggle")!;
     const titleEl = document.getElementById("bgm-now-playing")!;
     const volSlider = document.getElementById("bgm-vol") as HTMLInputElement;
     volSlider.value = String(Math.round(musicPlayer.volume * 100));
+    const freqSel = document.getElementById("bgm-frequency") as HTMLSelectElement | null;
+    if (freqSel) {
+      freqSel.value = musicPlayer.frequency;
+      freqSel.addEventListener("change", () => {
+        musicPlayer.setFrequency(freqSel.value as MusicFrequency);
+      });
+    }
 
     const renderPlaylist = () => {
       const list = document.getElementById("music-playlist")!;
       list.innerHTML = "";
+      const freqOpts: [MusicFrequency, string][] = [
+        ["disable", "Disable"],
+        ["less_frequent", "Less Frequent"],
+        ["regular", "Regular"],
+        ["frequent", "Frequent"],
+        ["very_frequent", "Very Frequent"],
+      ];
       musicPlayer.tracks.forEach((track, idx) => {
         const row = document.createElement("div");
         row.className = `list-item-card${idx === musicPlayer.currentIndex ? " active-track" : ""}`;
+        row.style.gap = "6px";
         row.innerHTML = `
-          <div>
+          <div style="flex:1;min-width:0">
             <strong>${track.title}</strong>
             <div class="status-msg" style="margin:0">${track.artist} · ${track.mood}</div>
           </div>
         `;
+        const sel = document.createElement("select");
+        sel.className = "music-freq-sel";
+        sel.title = `Play frequency for ${track.title}`;
+        const curFreq = musicPlayer.getTrackFrequency(track.id);
+        for (const [val, label] of freqOpts) {
+          const opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = label;
+          if (val === curFreq) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        sel.addEventListener("change", () => {
+          musicPlayer.setTrackFrequency(track.id, sel.value as MusicFrequency);
+        });
+        row.appendChild(sel);
+
         const btn = document.createElement("button");
         btn.className = "btn btn-sm";
         btn.textContent = idx === musicPlayer.currentIndex && musicPlayer.playing ? "Playing" : "Play";
@@ -2225,6 +2543,19 @@ class AltFTetraApp {
         this.renderCampaignTree();
       };
     });
+    const unlockAllCampBtn = document.getElementById("btn-camp-unlock-all") as HTMLButtonElement | null;
+    if (unlockAllCampBtn) {
+      const unlockedAll = isCampaignUnlockAll();
+      unlockAllCampBtn.textContent = unlockedAll ? "All Unlocked ✓" : "Unlock All";
+      unlockAllCampBtn.classList.toggle("primary", unlockedAll);
+      unlockAllCampBtn.onclick = () => {
+        const next = !isCampaignUnlockAll();
+        setCampaignUnlockAll(next);
+        uiToast.show(next ? "All Campaign worlds unlocked!" : "Campaign progression restored", "info");
+        this.renderCampaignTree();
+      };
+    }
+
     const nextUnconqBtn = document.getElementById("btn-camp-next-unconquered") as HTMLButtonElement | null;
     if (nextUnconqBtn) {
       nextUnconqBtn.onclick = () => {
@@ -2475,6 +2806,11 @@ class AltFTetraApp {
     // Prevent restart exploit/desync during active multiplayer matches
     if (this.inMultiplayerMatch) {
       this.showCallout("NO RESTART IN MP (HOST: /ABORT)");
+      return;
+    }
+    // Free Play has no restart cooldown — restart instantaneously!
+    if (this.isFreePlay) {
+      this.performImmediateRestart();
       return;
     }
     const now = performance.now();
@@ -2935,8 +3271,10 @@ class AltFTetraApp {
     document.getElementById("btn-apply-ruleset")!.addEventListener("click", () => {
       try {
         validate_ruleset(textarea.value);
+        const keepFreePlay = this.rulesetReturnTab === "play";
         this.clearAllModeFlags();
-        this.returnTab = "ruleset";
+        this.isFreePlay = keepFreePlay;
+        this.returnTab = keepFreePlay ? "modes" : "ruleset";
         this.setChessTurnState(0, true);
         this.resetMatch(randomSeedHex(), textarea.value, null, null, null, null);
         this.switchTab("play");
@@ -2979,7 +3317,7 @@ class AltFTetraApp {
     const baseH = 680;
     if (autoSize) {
       const maxH = Math.max(360, window.innerHeight - 96);
-      const maxW = Math.max(300, window.innerWidth - 40);
+      const maxW = Math.max(300, window.innerWidth - (this.isFreePlay ? 276 : 40));
       const fit = Math.min(maxW / baseW, maxH / baseH) * (scalePct / 100);
       this.canvas.style.width = `${Math.round(baseW * fit)}px`;
       this.canvas.style.height = `${Math.round(baseH * fit)}px`;
@@ -3097,6 +3435,41 @@ class AltFTetraApp {
     bindOpacitySlider("opt-board-opacity", "val-board-opacity", "boardOpacity", "alt-f-tetra.boardOpacity");
     bindOpacitySlider("opt-bg-opacity", "val-bg-opacity", "boardBgOpacity", "alt-f-tetra.bgOpacity");
 
+    const gridColorInp = document.getElementById("opt-grid-color") as HTMLInputElement | null;
+    if (gridColorInp) {
+      gridColorInp.value = boardGraphics.gridColor;
+      gridColorInp.addEventListener("input", () => {
+        boardGraphics.gridColor = gridColorInp.value;
+        localStorage.setItem("alt-f-tetra.gridColor", gridColorInp.value);
+      });
+    }
+    const boardBgColorInp = document.getElementById("opt-board-bg-color") as HTMLInputElement | null;
+    if (boardBgColorInp) {
+      boardBgColorInp.value = boardGraphics.boardBgColor;
+      boardBgColorInp.addEventListener("input", () => {
+        boardGraphics.boardBgColor = boardBgColorInp.value;
+        localStorage.setItem("alt-f-tetra.boardBgColor", boardBgColorInp.value);
+      });
+    }
+    const boardBgImgInp = document.getElementById("opt-board-bg-img") as HTMLInputElement | null;
+    boardBgImgInp?.addEventListener("change", () => {
+      const file = boardBgImgInp.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string") {
+          setBoardBgImage(reader.result);
+          uiToast.show("Custom board background image applied!", "ok");
+        }
+      };
+      reader.readAsDataURL(file);
+      boardBgImgInp.value = "";
+    });
+    document.getElementById("btn-board-bg-img-clear")?.addEventListener("click", () => {
+      setBoardBgImage(null);
+      uiToast.show("Board background image cleared", "info");
+    });
+
     const scaleInp = document.getElementById("opt-board-scale") as HTMLInputElement | null;
     const scaleLbl = document.getElementById("val-board-scale");
     const autoCb = document.getElementById("opt-board-autosize") as HTMLInputElement | null;
@@ -3125,6 +3498,58 @@ class AltFTetraApp {
         uiToast.show(autosaveCb.checked ? "Autosave All Replays enabled" : "Autosave All Replays off", "info");
       });
     }
+
+    // Export / Import Settings (.altftconf)
+    document.getElementById("btn-export-conf")?.addEventListener("click", () => {
+      const conf: Record<string, string> = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith("alt-f-tetra.")) {
+          const v = localStorage.getItem(k);
+          if (v !== null) conf[k] = v;
+        }
+      }
+      const payload = JSON.stringify({ format: "altftconf", version: 1, exported_at: new Date().toISOString(), settings: conf }, null, 2);
+      const blob = new Blob([payload], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `alt-f-tetra-settings-${Date.now()}.altftconf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      uiToast.show("Exported settings (.altftconf)!", "ok");
+    });
+    const confInp = document.getElementById("import-conf-input") as HTMLInputElement | null;
+    confInp?.addEventListener("change", async () => {
+      const f = confInp.files?.[0];
+      if (!f) return;
+      try {
+        const parsed = JSON.parse(await f.text()) as { settings?: Record<string, string> };
+        const settings = parsed.settings ?? (parsed as unknown as Record<string, string>);
+        let cnt = 0;
+        for (const [k, v] of Object.entries(settings)) {
+          if (k.startsWith("alt-f-tetra.") && typeof v === "string") {
+            localStorage.setItem(k, v);
+            cnt++;
+          }
+        }
+        uiToast.show(`Imported ${cnt} settings! Reloading...`, "ok");
+        window.setTimeout(() => window.location.reload(), 650);
+      } catch {
+        uiToast.show("Invalid .altftconf file.", "danger");
+      }
+      confInp.value = "";
+    });
+
+    // Subtle tactile keycap micro-audio on button click
+    document.addEventListener("click", (ev) => {
+      const t = ev.target as HTMLElement | null;
+      if (t?.closest("button.btn, button.menu-card, button.mode-card, button.tower-mod-btn")) {
+        this.sfx.playUiTick();
+      }
+    });
     window.addEventListener("resize", () => this.applyBoardSize());
     this.applyBoardSize();
 
@@ -3384,6 +3809,35 @@ class AltFTetraApp {
   }
 
   private buildCurrentReplayJson(): { finalJson: string; filename: string } {
+    if (this.isTowerRun && (this.towerReplayFloors.length > 0 || this.recordedInputs.length > 0)) {
+      const allFloors = [
+        ...this.towerReplayFloors,
+        ...(this.recordedInputs.length > 0
+          ? [
+              {
+                floor: this.towerFloor,
+                name: this.ruleset.name,
+                ruleset_json: this.rulesetJson,
+                seed: this.seedHex,
+                scenario: this.currentScenario,
+                inputs: this.recordedInputs.slice(),
+              },
+            ]
+          : []),
+      ];
+      const payload = {
+        schema_version: 2,
+        kind: "tower_climb",
+        altitude: Number(this.towerAltitude.toFixed(1)),
+        highest_floor: this.towerFloor,
+        floors: allFloors,
+      };
+      return {
+        finalJson: JSON.stringify(payload),
+        filename: `alt-f-tetra-tower-F${this.towerFloor}-${Math.round(this.towerAltitude)}m-${Date.now()}.altftreplay`,
+      };
+    }
+
     const u16 = new Uint16Array(this.recordedInputs);
     const pubkey = localStorage.getItem("alt-f-tetra.pubkey") ?? "local-player";
     const scenarioStr = this.currentScenario ? JSON.stringify(this.currentScenario) : "";
@@ -3689,40 +4143,76 @@ class AltFTetraApp {
     const playerSel = document.getElementById("replay-player-select") as HTMLSelectElement | null;
     const advToggle = document.getElementById("replay-toggle-adv-stats") as HTMLInputElement | null;
     const advGrid = document.getElementById("replay-adv-stats-grid");
+    const vsToggle = document.getElementById("replay-toggle-vs-stats") as HTMLInputElement | null;
+    const vsGrid = document.getElementById("replay-vs-stats-grid");
 
     let multiRounds: Array<{
       round: number;
       seed: string;
       ruleset_json: string;
       winner?: string;
-      players: Array<{ pubkey: string; callsign: string; inputs: number[] }>;
+      scenario?: ScenarioConfig | null;
+      players: Array<{
+        pubkey: string;
+        callsign: string;
+        inputs: number[];
+        scenario?: ScenarioConfig | null;
+        garbageByTick?: Record<number, number>;
+      }>;
     }> | null = null;
 
     const renderAdvStats = () => {
-      if (!advGrid) return;
-      if (!advToggle?.checked || !this.loadedReplay) {
-        advGrid.style.display = "none";
-        return;
+      if (advGrid) {
+        if (!advToggle?.checked || !this.loadedReplay) {
+          advGrid.style.display = "none";
+        } else {
+          const cats = computeAdvancedReplayStats(
+            this.loadedReplay.ruleset_json,
+            this.loadedReplay.seed,
+            this.loadedReplay.frames,
+            this.loadedReplay.scenario,
+            this.loadedReplay.garbageByTick
+          );
+          advGrid.innerHTML = cats
+            .map(
+              (cat) => `
+              <div class="replay-stat-cat">
+                <h4>${cat.title}</h4>
+                ${cat.items.map(([k, v]) => `<div class="replay-stat-row"><span>${k}</span><span>${v}</span></div>`).join("")}
+              </div>`
+            )
+            .join("");
+          advGrid.style.display = "grid";
+        }
       }
-      const cats = computeAdvancedReplayStats(
-        this.loadedReplay.ruleset_json,
-        this.loadedReplay.seed,
-        this.loadedReplay.frames,
-        this.loadedReplay.scenario
-      );
-      advGrid.innerHTML = cats
-        .map(
-          (cat) => `
-          <div class="replay-stat-cat">
-            <h4>${cat.title}</h4>
-            ${cat.items.map(([k, v]) => `<div class="replay-stat-row"><span>${k}</span><span>${v}</span></div>`).join("")}
-          </div>`
-        )
-        .join("");
-      advGrid.style.display = "grid";
+      if (vsGrid) {
+        if (!vsToggle?.checked || !this.loadedReplay) {
+          vsGrid.style.display = "none";
+        } else {
+          const cats = computeVersusAdvancedStats(
+            this.loadedReplay.ruleset_json,
+            this.loadedReplay.seed,
+            this.loadedReplay.frames,
+            this.loadedReplay.scenario,
+            this.loadedReplay.garbageByTick,
+            null
+          );
+          vsGrid.innerHTML = cats
+            .map(
+              (cat) => `
+              <div class="replay-stat-cat">
+                <h4>${cat.title}</h4>
+                ${cat.items.map(([k, v]) => `<div class="replay-stat-row"><span>${k}</span><span>${v}</span></div>`).join("")}
+              </div>`
+            )
+            .join("");
+          vsGrid.style.display = "grid";
+        }
+      }
     };
 
     advToggle?.addEventListener("change", renderAdvStats);
+    vsToggle?.addEventListener("change", renderAdvStats);
 
     const selectMultiRoundAndPlayer = () => {
       if (!multiRounds || !roundSel || !playerSel) return;
@@ -3737,17 +4227,28 @@ class AltFTetraApp {
       playerSel.value = String(pIdx);
       const pl = r.players[pIdx];
       if (!pl) return;
+      const peers = r.players
+        .filter((_, i) => i !== pIdx)
+        .map((op) => ({
+          name: op.callsign,
+          frames: op.inputs,
+          scenario: op.scenario ?? r.scenario ?? null,
+          garbageByTick: op.garbageByTick,
+        }));
       this.loadedReplay = {
         ruleset_json: r.ruleset_json,
-        scenario: null,
+        scenario: pl.scenario ?? r.scenario ?? null,
         seed: r.seed,
         frames: pl.inputs,
         total_ticks: pl.inputs.length,
+        garbageByTick: pl.garbageByTick,
+        peerStreams: peers,
       };
       report.textContent =
-        `VERSUS SET REPLAY · Round ${r.round}/${multiRounds.length} · Player: ${pl.callsign}` +
+        `MULTI-PLAYER REPLAY · Round ${r.round}/${multiRounds.length} · Player: ${pl.callsign}` +
         (r.winner ? ` · Round Winner: ${r.winner}` : "") +
-        `\nPlayers in Round (${r.players.length}): ${r.players.map((p) => p.callsign).join(", ")}\nTicks: ${pl.inputs.length}`;
+        `\nPlayers in Round (${r.players.length}): ${r.players.map((p) => p.callsign).join(", ")}\nTicks: ${pl.inputs.length}` +
+        (pl.garbageByTick ? ` · Incoming IGE Events: ${Object.keys(pl.garbageByTick).length}` : "");
       watchBtn.disabled = false;
       renderAdvStats();
     };
@@ -3762,6 +4263,91 @@ class AltFTetraApp {
     const loadReplayText = (text: string) => {
       try {
         const parsed = JSON.parse(text);
+        if (isTtrmJson(parsed)) {
+          const conv = convertTtrmToReplaySet(parsed);
+          multiRounds = conv.rounds.map((r) => ({
+            round: r.round,
+            seed: r.seed,
+            ruleset_json: conv.ruleset_json,
+            winner: r.winner ? `${r.winner} (.ttrm)` : "TETR.IO .ttrm (UNSTABLE)",
+            scenario: null,
+            players: r.players.map((p) => ({
+              pubkey: p.pubkey,
+              callsign: p.name,
+              inputs: p.frames,
+              scenario: p.scenario,
+              garbageByTick: p.garbageByTick,
+            })),
+          }));
+          if (roundWrap) roundWrap.style.display = "inline-flex";
+          if (playerWrap) playerWrap.style.display = "inline-flex";
+          if (roundSel) {
+            roundSel.innerHTML = multiRounds
+              .map((r, i) => `<option value="${i}">Round ${r.round}${r.winner ? ` · ${r.winner}` : ""}</option>`)
+              .join("");
+            roundSel.value = "0";
+          }
+          selectMultiRoundAndPlayer();
+          report.textContent = `[UNSTABLE] ${conv.warning}\n` + report.textContent;
+          uiToast.show(`Loaded .ttrm (${conv.rounds.length} rounds · ${conv.rounds[0].players.length} players)`, "warn");
+          return;
+        }
+        // Generic multi-player replay support (2-3+ players in players[] array!)
+        if (Array.isArray(parsed.players) && parsed.players.length >= 2 && parsed.ruleset_json) {
+          const decodedPlayers = parsed.players.map(
+            (p: { pubkey?: string; callsign?: string; total_ticks?: number; inputs?: Array<{ dt: number; bits: number }> }, i: number) => {
+              const tot = Number(p.total_ticks ?? 0);
+              const frames = new Array<number>(tot).fill(0);
+              let t = 0;
+              for (const entry of p.inputs ?? []) {
+                t += entry.dt;
+                if (t >= 1 && t <= tot) frames[t - 1] = entry.bits;
+              }
+              return {
+                pubkey: String(p.pubkey ?? `p${i}`),
+                callsign: String(p.callsign ?? `Player ${i + 1}`),
+                inputs: frames,
+              };
+            }
+          );
+          multiRounds = [
+            {
+              round: 1,
+              seed: String(parsed.seed ?? ""),
+              ruleset_json: String(parsed.ruleset_json),
+              scenario: parsed.scenario ?? null,
+              players: decodedPlayers,
+            },
+          ];
+          if (roundWrap) roundWrap.style.display = "none";
+          if (playerWrap) playerWrap.style.display = "inline-flex";
+          if (roundSel) {
+            roundSel.innerHTML = `<option value="0">Round 1</option>`;
+            roundSel.value = "0";
+          }
+          selectMultiRoundAndPlayer();
+          return;
+        }
+        if (parsed.kind === "tower_climb" && Array.isArray(parsed.floors) && parsed.floors.length > 0) {
+          multiRounds = parsed.floors.map((fl: { floor: number; name: string; ruleset_json: string; seed: string; scenario?: ScenarioConfig | null; inputs: number[] }) => ({
+            round: fl.floor,
+            seed: fl.seed,
+            ruleset_json: fl.ruleset_json,
+            winner: fl.name,
+            scenario: fl.scenario ?? null,
+            players: [{ pubkey: "local", callsign: `Floor ${fl.floor}`, inputs: fl.inputs ?? [] }],
+          }));
+          if (roundWrap) roundWrap.style.display = "inline-flex";
+          if (playerWrap) playerWrap.style.display = "none";
+          if (roundSel) {
+            roundSel.innerHTML = multiRounds!
+              .map((r, i) => `<option value="${i}">Floor ${r.round}${r.winner ? ` · ${r.winner}` : ""}</option>`)
+              .join("");
+            roundSel.value = "0";
+          }
+          selectMultiRoundAndPlayer();
+          return;
+        }
         if (parsed.kind === "versus_set" && Array.isArray(parsed.rounds) && parsed.rounds.length > 0) {
           multiRounds = parsed.rounds;
           if (roundWrap) roundWrap.style.display = "inline-flex";
@@ -3820,6 +4406,14 @@ class AltFTetraApp {
     fileInput.addEventListener("change", async () => {
       const f = fileInput.files?.[0];
       if (f) loadReplayText(await decodeAltftReplayFile(f));
+    });
+    const ttrmInput = document.getElementById("ttrm-file-input") as HTMLInputElement | null;
+    ttrmInput?.addEventListener("change", async () => {
+      const f = ttrmInput.files?.[0];
+      if (f) {
+        loadReplayText(await f.text());
+        ttrmInput.value = "";
+      }
     });
 
     // Persistent Replay Collection list (IndexedDB)
@@ -3893,8 +4487,101 @@ class AltFTetraApp {
       this.playbackSpeed = Number(speedSel.value);
     });
 
+    const syncReviewBotChecks = (bot: "bestbot" | "infds" | "allspin", checked: boolean) => {
+      if (checked) this.replayReviewBots.add(bot);
+      else this.replayReviewBots.delete(bot);
+      this.replayBotGhostsCache = [];
+      this.replayBotCacheKey = "";
+      const mCb = document.getElementById(`menu-rep-bot-${bot}`) as HTMLInputElement | null;
+      const iCb = document.getElementById(`rep-bot-${bot}`) as HTMLInputElement | null;
+      if (mCb) mCb.checked = checked;
+      if (iCb) iCb.checked = checked;
+      if (this.replayReviewBots.size === 0) {
+        const box = document.getElementById("replay-review-box");
+        if (box) box.textContent = "Enable one or more bots above to review moves live.";
+      }
+    };
+    for (const b of ["bestbot", "infds", "allspin"] as const) {
+      document.getElementById(`menu-rep-bot-${b}`)?.addEventListener("change", (e) => {
+        syncReviewBotChecks(b, (e.target as HTMLInputElement).checked);
+      });
+      document.getElementById(`rep-bot-${b}`)?.addEventListener("change", (e) => {
+        syncReviewBotChecks(b, (e.target as HTMLInputElement).checked);
+      });
+    }
+
+    const updatePlayPauseBtn = () => {
+      const btn = document.getElementById("btn-rep-playpause");
+      if (btn) btn.textContent = this.playbackPaused ? "▶ Play" : "⏸ Pause";
+    };
+    document.getElementById("btn-rep-playpause")?.addEventListener("click", () => {
+      if (!this.playbackMode) return;
+      this.playbackPaused = !this.playbackPaused;
+      updatePlayPauseBtn();
+    });
+    document.getElementById("btn-rep-prev-frame")?.addEventListener("click", () => {
+      if (!this.playbackMode || !this.loadedReplay) return;
+      this.playbackPaused = true;
+      updatePlayPauseBtn();
+      this.seekReplayToTick(Math.max(0, this.playbackIndex - 1));
+    });
+    document.getElementById("btn-rep-next-frame")?.addEventListener("click", () => {
+      if (!this.playbackMode || !this.loadedReplay) return;
+      this.playbackPaused = true;
+      updatePlayPauseBtn();
+      if (this.playbackIndex < this.loadedReplay.total_ticks) {
+        this.stepSingleReplayFrame(true);
+      }
+    });
+    document.getElementById("btn-rep-prev-piece")?.addEventListener("click", () => {
+      if (!this.playbackMode || !this.loadedReplay) return;
+      this.playbackPaused = true;
+      updatePlayPauseBtn();
+      let target = 0;
+      for (let i = this.replayLockTicks.length - 1; i >= 0; i--) {
+        if (this.replayLockTicks[i] < this.playbackIndex - 1) {
+          target = this.replayLockTicks[i];
+          break;
+        }
+      }
+      this.seekReplayToTick(target);
+    });
+    document.getElementById("btn-rep-next-piece")?.addEventListener("click", () => {
+      if (!this.playbackMode || !this.loadedReplay) return;
+      this.playbackPaused = true;
+      updatePlayPauseBtn();
+      let guard = 0;
+      while (this.playbackIndex < this.loadedReplay.total_ticks && guard < 1800) {
+        guard++;
+        const evs = this.stepSingleReplayFrame(true);
+        if (evs.some((e) => e.type === "piece_locked")) break;
+      }
+    });
+
+    // YouTube-style red scrubber click & drag seeking
+    const scrubWrap = document.getElementById("replay-scrubber-wrap");
+    let scrubbing = false;
+    const seekFromPointer = (ev: MouseEvent) => {
+      if (!scrubWrap || !this.playbackMode || !this.loadedReplay) return;
+      const rect = scrubWrap.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+      const target = Math.round(ratio * this.loadedReplay.total_ticks);
+      this.seekReplayToTick(target);
+    };
+    scrubWrap?.addEventListener("mousedown", (ev) => {
+      scrubbing = true;
+      seekFromPointer(ev);
+    });
+    window.addEventListener("mousemove", (ev) => {
+      if (scrubbing) seekFromPointer(ev);
+    });
+    window.addEventListener("mouseup", () => {
+      scrubbing = false;
+    });
+
     watchBtn.addEventListener("click", () => {
       if (!this.loadedReplay) return;
+      this.clearAllModeFlags();
       this.ruleset = JSON.parse(this.loadedReplay.ruleset_json) as Ruleset;
       this.rulesetJson = this.loadedReplay.ruleset_json;
       this.rulesetHash = hash_ruleset(this.rulesetJson);
@@ -3913,18 +4600,285 @@ class AltFTetraApp {
         this.game = new WasmGame(this.rulesetJson, this.loadedReplay.seed);
       }
       this.playbackMode = true;
+      this.playbackPaused = false;
+      updatePlayPauseBtn();
       this.playbackIndex = 0;
+      this.replayLockTicks = [0];
+      this.replayBotGhostsCache = [];
+      this.replayBotCacheKey = "";
+      this.resetReplayReviewStats();
+      this.initReplayPeerBoards();
+      this.replayPrevSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      this.replayPrevPieceIdx = this.replayPrevSnap.active?.piece_idx ?? 0;
       this.fpPrevCells = null;
-    this.fpApmAccMs = 0;
-    this.fpUndoStack = [];
-    this.fpRedoStack = [];
-    if (this.isFreePlay) {
-      this.refreshFreePlayPiecePickers();
-      this.pushFreePlayUndoSnapshot();
-    }
-    this.updateBadges();
+      this.fpApmAccMs = 0;
+      this.fpDirectorElapsedMs = 0;
+      this.fpDirectorSentLines = 0;
+      this.fpDirectorCooldownMs = 0;
+      this.fpBotGhostCache = null;
+      this.fpBotGhostCacheKey = "";
+      this.fpUndoStack = [];
+      this.fpRedoStack = [];
+      this.updateBadges();
+      this.updateReplayScrubberUI();
       this.switchTab("play");
     });
+  }
+
+  private initReplayPeerBoards(): void {
+    this.replayPeerGames = [];
+    const peers = this.loadedReplay?.peerStreams ?? [];
+    const oppWrap = document.getElementById("opp-ingame-wrap");
+    const grid = document.getElementById("opp-boards-grid");
+    const chatBox = document.querySelector<HTMLElement>("#opp-ingame-wrap .ingame-chat-box");
+    if (!oppWrap || !grid) return;
+    if (peers.length === 0) {
+      oppWrap.style.display = "none";
+      if (chatBox) chatBox.style.display = "";
+      return;
+    }
+    oppWrap.style.display = "flex";
+    if (chatBox) chatBox.style.display = "none";
+    grid.classList.toggle("duel-1v1", peers.length === 1);
+    grid.innerHTML = "";
+    const isDuel = peers.length === 1;
+    const cw = isDuel ? 340 : 185;
+    const ch = isDuel ? 580 : 320;
+
+    for (const p of peers) {
+      const g = p.scenario
+        ? WasmGame.new_with_scenario(this.rulesetJson, this.loadedReplay!.seed, JSON.stringify(p.scenario))
+        : new WasmGame(this.rulesetJson, this.loadedReplay!.seed);
+      const card = document.createElement("div");
+      card.className = "opp-board-card";
+      const header = document.createElement("div");
+      header.className = "opp-board-header";
+      header.innerHTML = `<strong>${p.name}</strong>`;
+      const cv = document.createElement("canvas");
+      cv.width = cw;
+      cv.height = ch;
+      cv.style.width = `${cw}px`;
+      cv.style.height = `${ch}px`;
+      card.append(header, cv);
+      grid.appendChild(card);
+      this.replayPeerGames.push({
+        name: p.name,
+        game: g,
+        frames: p.frames,
+        scenario: p.scenario,
+        garbageByTick: p.garbageByTick,
+        canvas: cv,
+        ctx: cv.getContext("2d")!,
+      });
+    }
+  }
+
+  private renderReplayPeerBoards(): void {
+    for (const peer of this.replayPeerGames) {
+      const ps = JSON.parse(peer.game.snapshot_json()) as RenderSnapshot;
+      renderGame(peer.ctx, ps, this.ruleset, true, this.palette);
+    }
+  }
+
+  private resetReplayReviewStats(): void {
+    this.replayEvaluatedMoves.clear();
+    this.replayGradeCounts = {
+      brilliant: 0,
+      great: 0,
+      tricky: 0,
+      best: 0,
+      good: 0,
+      inacc: 0,
+      mistake: 0,
+      blunder: 0,
+    };
+    this.replayAccuracySum = 0;
+    this.replayReviewedCount = 0;
+    const statusEl = document.getElementById("rep-preload-status");
+    if (statusEl) statusEl.textContent = "Live Eval";
+    this.updateWinProbBar(50);
+    this.renderReplayReviewSummary();
+  }
+
+  private updateWinProbBar(probPct: number): void {
+    const clamped = Math.max(2, Math.min(98, probPct));
+    const leftEl = document.getElementById("rep-winprob-left");
+    const fillEl = document.getElementById("rep-winprob-fill") as HTMLElement | null;
+    if (leftEl) leftEl.textContent = `Win Prob: ${clamped.toFixed(1)}%`;
+    if (fillEl) fillEl.style.width = `${clamped.toFixed(1)}%`;
+  }
+
+  private renderReplayReviewSummary(): void {
+    const accEl = document.getElementById("rep-accuracy-badge");
+    if (accEl) {
+      accEl.textContent =
+        this.replayReviewedCount > 0
+          ? `Acc: ${(this.replayAccuracySum / this.replayReviewedCount).toFixed(1)}%`
+          : "Acc: —";
+    }
+    const cntEl = document.getElementById("rep-grade-counts");
+    if (cntEl) {
+      const g = this.replayGradeCounts;
+      cntEl.innerHTML =
+        `<span class="cr-badge cr-brilliant">!! ${g.brilliant}</span>` +
+        `<span class="cr-badge cr-great">! ${g.great}</span>` +
+        `<span class="cr-badge cr-tricky">!? ${g.tricky}</span>` +
+        `<span class="cr-badge cr-best">★ ${g.best}</span>` +
+        `<span class="cr-badge cr-inacc">?! ${g.inacc}</span>` +
+        `<span class="cr-badge cr-mistake">? ${g.mistake}</span>` +
+        `<span class="cr-badge cr-blunder">?? ${g.blunder}</span>`;
+    }
+    const feedEl = document.getElementById("replay-move-feed");
+    if (feedEl) {
+      feedEl.innerHTML = "";
+      const list = Array.from(this.replayEvaluatedMoves.values()).reverse().slice(0, 40);
+      for (const m of list) {
+        const row = document.createElement("div");
+        const isCurrent = Math.abs(m.tick - this.playbackIndex) <= 3;
+        row.className = `replay-move-row clickable${isCurrent ? " active-move" : ""}`;
+        row.title = `Jump to Move #${m.moveNo} (Frame ${m.tick}) · Craziness ${m.craziness} · PV: ${m.pv}`;
+        row.innerHTML =
+          `<span class="cr-badge ${m.cssClass}">${m.symbol}</span>` +
+          `<span style="flex:1"><strong>#${m.moveNo} ${m.pieceName}</strong> ` +
+          `<span class="mono-sm">(${m.delta >= 0 ? "+" : ""}${m.delta} · ${m.winProbPct.toFixed(0)}%)</span> ` +
+          `${m.reason}</span>`;
+        row.addEventListener("click", () => {
+          this.playbackPaused = true;
+          const btn = document.getElementById("btn-rep-playpause");
+          if (btn) btn.textContent = "▶ Play";
+          this.seekReplayToTick(m.tick);
+          this.updateWinProbBar(m.winProbPct);
+        });
+        feedEl.appendChild(row);
+      }
+    }
+  }
+
+  private updateReplayScrubberUI(): void {
+    if (!this.playbackMode || !this.loadedReplay) return;
+    const total = Math.max(1, this.loadedReplay.total_ticks);
+    const cur = Math.min(total, this.playbackIndex);
+    const pct = (cur / total) * 100;
+    const fill = document.getElementById("replay-scrubber-fill") as HTMLElement | null;
+    const thumb = document.getElementById("replay-scrubber-thumb") as HTMLElement | null;
+    if (fill) fill.style.width = `${pct.toFixed(2)}%`;
+    if (thumb) thumb.style.left = `${pct.toFixed(2)}%`;
+    const hz = Math.max(1, this.ruleset.tick_rate_hz);
+    const fmt = (t: number) => {
+      const s = Math.floor(t / hz);
+      return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    };
+    const lbl = document.getElementById("replay-time-label");
+    if (lbl) lbl.textContent = `${fmt(cur)} / ${fmt(total)} · Frame ${cur} / ${total}`;
+  }
+
+  private seekReplayToTick(targetTick: number): void {
+    if (!this.loadedReplay) return;
+    const clamped = Math.max(0, Math.min(this.loadedReplay.total_ticks, targetTick));
+    if (this.loadedReplay.scenario) {
+      this.game = WasmGame.new_with_scenario(
+        this.rulesetJson,
+        this.loadedReplay.seed,
+        JSON.stringify(this.loadedReplay.scenario)
+      );
+    } else {
+      this.game = new WasmGame(this.rulesetJson, this.loadedReplay.seed);
+    }
+    for (const peer of this.replayPeerGames) {
+      peer.game = peer.scenario
+        ? WasmGame.new_with_scenario(this.rulesetJson, this.loadedReplay.seed, JSON.stringify(peer.scenario))
+        : new WasmGame(this.rulesetJson, this.loadedReplay.seed);
+    }
+    this.playbackIndex = 0;
+    this.replayLockTicks = [0];
+    for (let i = 0; i < clamped; i++) {
+      const gIn = this.loadedReplay.garbageByTick?.[i] ?? 0;
+      if (gIn > 0) this.game.queue_garbage(gIn);
+      const bits = this.loadedReplay.frames[i] ?? 0;
+      const evs = JSON.parse(this.game.step(bits)) as SimEvent[];
+      for (const peer of this.replayPeerGames) {
+        const pg = peer.garbageByTick?.[i] ?? 0;
+        if (pg > 0) peer.game.queue_garbage(pg);
+        peer.game.step(peer.frames[i] ?? 0);
+      }
+      this.playbackIndex++;
+      if (evs.some((e) => e.type === "piece_locked")) {
+        this.replayLockTicks.push(this.playbackIndex);
+      }
+    }
+    this.replayPrevSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+    this.replayPrevPieceIdx = this.replayPrevSnap.active?.piece_idx ?? 0;
+    this.replayBotCacheKey = "";
+    this.replayBotGhostsCache = [];
+    this.renderReplayPeerBoards();
+    this.updateReplayScrubberUI();
+  }
+
+  private stepSingleReplayFrame(forceWhenPaused = false): SimEvent[] {
+    if (!this.playbackMode || !this.loadedReplay) return [];
+    if (this.playbackPaused && !forceWhenPaused) return [];
+    if (this.playbackIndex >= this.loadedReplay.total_ticks) {
+      this.playbackPaused = true;
+      const btn = document.getElementById("btn-rep-playpause");
+      if (btn) btn.textContent = "▶ Play";
+      return [];
+    }
+    const tickIdx = this.playbackIndex;
+    const gIn = this.loadedReplay.garbageByTick?.[tickIdx] ?? 0;
+    if (gIn > 0) this.game.queue_garbage(gIn);
+    const bits = this.loadedReplay.frames[this.playbackIndex++] ?? 0;
+    const events = JSON.parse(this.game.step(bits)) as SimEvent[];
+
+    for (const peer of this.replayPeerGames) {
+      const pg = peer.garbageByTick?.[tickIdx] ?? 0;
+      if (pg > 0) peer.game.queue_garbage(pg);
+      peer.game.step(peer.frames[tickIdx] ?? 0);
+    }
+    if (this.replayPeerGames.length > 0) {
+      this.renderReplayPeerBoards();
+    }
+
+    this.sfx.playEvents(events);
+    if (events.some((e) => e.type === "piece_locked")) {
+      if (this.replayLockTicks[this.replayLockTicks.length - 1] !== this.playbackIndex) {
+        this.replayLockTicks.push(this.playbackIndex);
+      }
+      const afterSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      const moveNo = afterSnap.stats.pieces_locked;
+      // Strict deduplication by moveNo: each locked piece is evaluated AT MOST ONCE!
+      if (!this.replayEvaluatedMoves.has(moveNo) && this.replayPrevSnap) {
+        const clearEv = events.find((e) => e.type === "lines_cleared");
+        const oppSnap = this.replayPeerGames[0]
+          ? (JSON.parse(this.replayPeerGames[0].game.snapshot_json()) as RenderSnapshot)
+          : null;
+        const rev = evaluateSingleReplayMove(
+          moveNo,
+          this.playbackIndex,
+          this.replayPrevSnap,
+          afterSnap,
+          oppSnap,
+          this.replayPrevPieceIdx,
+          this.ruleset,
+          clearEv?.count ?? 0,
+          clearEv?.spin,
+          Boolean(clearEv?.perfect_clear),
+          clearEv?.attack_sent ?? 0
+        );
+        this.replayEvaluatedMoves.set(moveNo, rev);
+        this.replayGradeCounts[rev.gradeKey]++;
+        this.replayAccuracySum += rev.accVal;
+        this.replayReviewedCount++;
+        this.updateWinProbBar(rev.winProbPct);
+        this.renderReplayReviewSummary();
+      }
+      this.replayPrevSnap = afterSnap;
+      this.replayPrevPieceIdx = afterSnap.active?.piece_idx ?? this.replayPrevPieceIdx;
+    } else if (this.playbackIndex % 15 === 0) {
+      const cur = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      if (cur.active) this.replayPrevPieceIdx = cur.active.piece_idx;
+    }
+    this.updateReplayScrubberUI();
+    return events;
   }
 
   private showCallout(text: string): void {
@@ -3940,12 +4894,7 @@ class AltFTetraApp {
 
     let bits = 0;
     if (this.playbackMode && this.loadedReplay) {
-      if (this.playbackIndex >= this.loadedReplay.total_ticks) {
-        this.playbackMode = false;
-        this.showCallout("REPLAY FINISHED");
-        return [];
-      }
-      bits = this.loadedReplay.frames[this.playbackIndex++] ?? 0;
+      return this.stepSingleReplayFrame(false);
     } else {
       const raw = this.sampleRawInput();
       bits = this.translator.translate(JSON.stringify(raw), this.justSpawned);
@@ -4075,6 +5024,16 @@ class AltFTetraApp {
           this.towerAltitude += gain;
           const nextFloor = floorForAltitude(this.towerAltitude);
           if (nextFloor.floor > this.towerFloor) {
+            // Snapshot completed floor segment for seamless multi-floor Quickplay replays!
+            this.towerReplayFloors.push({
+              floor: this.towerFloor,
+              name: this.ruleset.name,
+              ruleset_json: this.rulesetJson,
+              seed: this.seedHex,
+              scenario: this.currentScenario,
+              inputs: this.recordedInputs.slice(),
+            });
+            this.recordedInputs = [];
             this.towerFloor = nextFloor.floor;
             // Preserve current board stack & next queue while activating the new Floor's WASM ruleset!
             const curSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
@@ -4240,20 +5199,81 @@ class AltFTetraApp {
           clockText = `CLK ${mins}:${remSec}`;
         }
 
-        // Free Play: Garbage APM Simulator & XGBoost AI Critic Coach
+        // Free Play: Garbage APM Simulator (incl. AI Director) & Engine Live Coach
         if (this.isFreePlay && !this.paused && !this.playbackMode) {
           if (this.fpApmSimEnabled) {
             const apm = Math.max(5, Math.min(240, Number((document.getElementById("fp-apm-val") as HTMLInputElement)?.value) || 60));
-            const mode = (document.getElementById("fp-apm-mode") as HTMLSelectElement)?.value ?? "per_attack";
-            const chunk = mode === "steady_1" ? 1 : mode === "heavy_4" ? 4 : mode === "per_line" ? 2 : 3;
-            const intervalMs = (60000 / apm) * chunk;
-            this.fpApmAccMs += dt;
-            if (this.fpApmAccMs >= intervalMs) {
-              this.fpApmAccMs -= intervalMs;
-              const gType = (document.getElementById("fp-garbage-type") as HTMLSelectElement)?.value ?? "standard";
-              const mess = Math.max(0, Math.min(100, Number((document.getElementById("fp-apm-mess") as HTMLInputElement)?.value) || 30));
-              this.syncFreePlayGarbageRuleset(gType, mess, mode === "per_attack" || mode === "heavy_4");
-              this.queueIncomingGarbage(chunk);
+            const mode = (document.getElementById("fp-apm-mode") as HTMLSelectElement)?.value ?? "ai_director";
+            const gType = (document.getElementById("fp-garbage-type") as HTMLSelectElement)?.value ?? "standard";
+            const mess = Math.max(0, Math.min(100, Number((document.getElementById("fp-apm-mess") as HTMLInputElement)?.value) || 30));
+
+            if (mode === "ai_director") {
+              this.fpDirectorElapsedMs += dt;
+              this.fpDirectorCooldownMs = Math.max(0, this.fpDirectorCooldownMs - dt);
+              // Strict APM budget cap: never exceed (apm / 60) * elapsedSec (+2 starter grace)
+              const maxBudget = Math.floor((apm / 60) * (this.fpDirectorElapsedMs / 1000)) + 2;
+              const avail = Math.max(0, maxBudget - this.fpDirectorSentLines);
+
+              if (avail >= 1 && this.fpDirectorCooldownMs <= 0) {
+                let maxHeight = 0;
+                let holes = 0;
+                for (let x = 0; x < snap.width; x++) {
+                  let seenBlock = false;
+                  for (let y = snap.height - 1; y >= 0; y--) {
+                    const filled = (snap.cells[y * snap.width + x] ?? 0) !== 0;
+                    if (filled) {
+                      if (!seenBlock) {
+                        seenBlock = true;
+                        if (y + 1 > maxHeight) maxHeight = y + 1;
+                      }
+                    } else if (seenBlock) {
+                      holes++;
+                    }
+                  }
+                }
+                const pending = snap.pending_garbage ?? 0;
+                const dangerScore = maxHeight * 1.4 + holes * 1.8 + pending * 0.9;
+                const headroom = Math.max(0, snap.height - (maxHeight + pending));
+
+                let sendLines = 0;
+                let sendMess = mess;
+                let perAtkClean = true;
+
+                if (headroom <= 6 && avail >= 2) {
+                  // Lethal kill-shot: clean spike to push player over the top!
+                  sendLines = Math.min(avail, Math.max(3, Math.min(8, headroom + 2)));
+                  sendMess = Math.min(mess, 10);
+                  perAtkClean = true;
+                  this.fpDirectorCooldownMs = 1100;
+                } else if (dangerScore >= 15 && avail >= 3) {
+                  // Punish high/holey stack with messy cheese to block downstacking
+                  sendLines = Math.min(avail, Math.min(6, 3 + Math.floor(holes / 2)));
+                  sendMess = Math.max(mess, 75);
+                  perAtkClean = false;
+                  this.fpDirectorCooldownMs = 1500;
+                } else if (avail >= 6) {
+                  // Banked enough budget: fire pressure burst so budget isn't wasted
+                  sendLines = Math.min(avail, 5);
+                  sendMess = holes >= 3 ? Math.max(mess, 70) : Math.min(mess, 20);
+                  perAtkClean = sendMess <= 30;
+                  this.fpDirectorCooldownMs = 2000;
+                }
+
+                if (sendLines > 0) {
+                  this.fpDirectorSentLines += sendLines;
+                  this.syncFreePlayGarbageRuleset(gType, sendMess, perAtkClean);
+                  this.queueIncomingGarbage(sendLines);
+                }
+              }
+            } else {
+              const chunk = mode === "steady_1" ? 1 : mode === "heavy_4" ? 4 : mode === "per_line" ? 2 : 3;
+              const intervalMs = (60000 / apm) * chunk;
+              this.fpApmAccMs += dt;
+              if (this.fpApmAccMs >= intervalMs) {
+                this.fpApmAccMs -= intervalMs;
+                this.syncFreePlayGarbageRuleset(gType, mess, mode === "per_attack" || mode === "heavy_4");
+                this.queueIncomingGarbage(chunk);
+              }
             }
           }
           if (this.fpAiCriticEnabled) {
@@ -4414,12 +5434,88 @@ class AltFTetraApp {
           }
         }
 
+        let botGhostsPayload: BotGhostGuide[] | undefined = undefined;
+        if (this.isFreePlay && this.fpBotGhostEnabled && snap.status === "playing" && snap.active) {
+          const cacheKey = `${this.fpBotGhostStyle}:${snap.stats.pieces_locked}:${snap.active.piece_idx}:${snap.hold_piece ?? -1}:${snap.next_queue.slice(0, 4).join(",")}`;
+          if (cacheKey !== this.fpBotGhostCacheKey) {
+            this.fpBotGhostCacheKey = cacheKey;
+            const cand = findBestEngineMove(snap, this.ruleset, this.fpBotGhostStyle);
+            this.fpBotGhostCache = cand
+              ? {
+                  pieceIdx: cand.pieceIdx,
+                  x: cand.x,
+                  y: cand.y,
+                  rot: cand.rot,
+                  useHold: cand.useHold,
+                  styleLabel: this.fpBotGhostStyle,
+                  color: "#34d399",
+                }
+              : null;
+          }
+          if (this.fpBotGhostCache) botGhostsPayload = [this.fpBotGhostCache];
+        } else if (this.playbackMode && snap.status === "playing" && snap.active) {
+          // Live Versus Win Probability against opponent board (zero preloading lag!)
+          const oppSnap = this.replayPeerGames[0]
+            ? (JSON.parse(this.replayPeerGames[0].game.snapshot_json()) as RenderSnapshot)
+            : null;
+          this.updateWinProbBar(computeVersusWinProb(snap, oppSnap));
+
+          if (this.replayReviewBots.size > 0) {
+            const activeList = Array.from(this.replayReviewBots).sort().join(",");
+            const cacheKey = `rev:${activeList}:${snap.stats.pieces_locked}:${snap.active.piece_idx}:${snap.hold_piece ?? -1}:${snap.next_queue.slice(0, 4).join(",")}`;
+            if (cacheKey !== this.replayBotCacheKey) {
+              this.replayBotCacheKey = cacheKey;
+              const ghosts: BotGhostGuide[] = [];
+              const htmlParts: string[] = [];
+              const botMeta: Record<"bestbot" | "infds" | "allspin", { label: string; color: string }> = {
+                bestbot: { label: "BESTBOT", color: "#4ade80" },
+                infds: { label: "INFDS", color: "#38bdf8" },
+                allspin: { label: "ALL-SPIN", color: "#c084fc" },
+              };
+              for (const botId of ["bestbot", "infds", "allspin"] as const) {
+                if (!this.replayReviewBots.has(botId)) continue;
+                const cand = findBestEngineMove(snap, this.ruleset, botId);
+                if (!cand) continue;
+                const meta = botMeta[botId];
+                ghosts.push({
+                  pieceIdx: cand.pieceIdx,
+                  x: cand.x,
+                  y: cand.y,
+                  rot: cand.rot,
+                  useHold: cand.useHold,
+                  styleLabel: meta.label,
+                  color: meta.color,
+                });
+                const pName = this.ruleset.pieces[cand.pieceIdx]?.name ?? "?";
+                const pvStr = cand.pv?.slice(0, 4).join(" → ") ?? pName;
+                if (botId === "infds") {
+                  htmlParts.push(`<div style="margin-bottom:4px"><strong style="color:${meta.color}">InfDS Downstack:</strong> <code>${cand.useHold ? "H→" : ""}${pName}</code> (${cand.clearedLines}L)<br/><span class="mono-sm">${pvStr}</span></div>`);
+                } else if (botId === "allspin") {
+                  const spinTag = cand.isTuckOrSpin ? `★ ${pName}-SPIN (${cand.clearedLines}L)` : `Overhang Setup`;
+                  const chainTag = (cand.spinChainCount ?? 0) >= 2 ? ` · <strong>×${cand.spinChainCount}</strong>` : "";
+                  htmlParts.push(`<div style="margin-bottom:4px"><strong style="color:${meta.color}">All-Spin:</strong> ${spinTag}${chainTag}<br/><span class="mono-sm">${pvStr}</span></div>`);
+                } else {
+                  htmlParts.push(`<div style="margin-bottom:4px"><strong style="color:${meta.color}">BestBot:</strong> <code>${cand.useHold ? "H→" : ""}${pName}</code> (${cand.isTuckOrSpin ? "Spin " : ""}${cand.clearedLines}L)<br/><span class="mono-sm">${pvStr}</span></div>`);
+                }
+              }
+              this.replayBotGhostsCache = ghosts;
+              const box = document.getElementById("replay-review-box");
+              if (box) {
+                box.innerHTML = htmlParts.length > 0 ? htmlParts.join("") : "No moves evaluated.";
+              }
+            }
+            botGhostsPayload = this.replayBotGhostsCache;
+          }
+        }
+
         renderGame(this.ctx, snap, this.ruleset, false, this.palette, this.nudgeY, {
           failRule: this.activeMission?.failureMode?.label,
           ftText: this.ftScoreText,
           clockText,
           waitingForOpponent: this.chessTurnLimit > 0 && !this.isMyChessTurn,
           finesseGuide: this.finesseGuide ?? undefined,
+          botGhosts: botGhostsPayload,
+          highlighterStrokes: this.isFreePlay ? this.fpHighlightStrokes : undefined,
           openerGhost: openerGhostPayload,
           solutionGhost:
             this.showPuzzleSolutionGhost && this.activePuzzle?.solutionSteps?.length

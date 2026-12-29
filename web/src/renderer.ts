@@ -164,12 +164,30 @@ export interface FinesseGuide {
   sequence: string[];
 }
 
+export interface BotGhostGuide {
+  pieceIdx: number;
+  x: number;
+  y: number;
+  rot: number;
+  useHold?: boolean;
+  styleLabel?: string;
+  color?: string;
+}
+
+export interface HighlighterStroke {
+  color: string;
+  points: [number, number][];
+}
+
 export interface BoardOverlayInfo {
   failRule?: string;
   ftText?: string;
   clockText?: string;
   waitingForOpponent?: boolean;
   finesseGuide?: FinesseGuide;
+  botGhost?: BotGhostGuide;
+  botGhosts?: BotGhostGuide[];
+  highlighterStrokes?: HighlighterStroke[];
   solutionGhost?: {
     steps: SolutionStep[];
     currentStepIdx: number;
@@ -216,13 +234,77 @@ export interface BoardGraphicsConfig {
   gridOpacity: number; // 0..1
   boardOpacity: number; // 0.1..1
   boardBgOpacity: number; // 0..1
+  gridColor: string;
+  boardBgColor: string;
+  boardBgImg: HTMLImageElement | null;
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace("#", "").trim();
+  const full =
+    clean.length === 3
+      ? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+      : clean.padEnd(6, "0").slice(0, 6);
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return `rgba(13, 17, 23, ${alpha.toFixed(2)})`;
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
 }
 
 export const boardGraphics: BoardGraphicsConfig = {
   gridOpacity: Number(localStorage.getItem("alt-f-tetra.gridOpacity") ?? "1"),
   boardOpacity: Number(localStorage.getItem("alt-f-tetra.boardOpacity") ?? "1"),
   boardBgOpacity: Number(localStorage.getItem("alt-f-tetra.bgOpacity") ?? "1"),
+  gridColor: localStorage.getItem("alt-f-tetra.gridColor") || "#1f2630",
+  boardBgColor: localStorage.getItem("alt-f-tetra.boardBgColor") || "#0d1117",
+  boardBgImg: null,
 };
+
+export function setBoardBgImage(dataUrl: string | null): void {
+  if (!dataUrl) {
+    boardGraphics.boardBgImg = null;
+    localStorage.removeItem("alt-f-tetra.boardBgImgDataUrl");
+    return;
+  }
+  const img = new Image();
+  img.onload = () => {
+    boardGraphics.boardBgImg = img;
+  };
+  img.src = dataUrl;
+  try {
+    localStorage.setItem("alt-f-tetra.boardBgImgDataUrl", dataUrl);
+  } catch {
+    // ignore localStorage quota overflow for very large images
+  }
+}
+
+// Restore saved custom board background image on startup
+const savedBoardBgImg = localStorage.getItem("alt-f-tetra.boardBgImgDataUrl");
+if (savedBoardBgImg) {
+  setBoardBgImage(savedBoardBgImg);
+}
+
+export function computeBoardLayout(
+  W: number,
+  H: number,
+  cols: number,
+  rows: number,
+  compact = false
+): { cellSize: number; boardW: number; boardH: number; boardX: number; boardY: number; meterW: number } {
+  const sidePanelW = compact ? 0 : 116;
+  const meterW = 12;
+  const pad = 14;
+  const availW = W - sidePanelW * 2 - meterW - pad * 2;
+  const availH = H - pad * 2;
+  const cellSize = Math.max(8, Math.floor(Math.min(availW / cols, availH / rows)));
+  const boardW = cellSize * cols;
+  const boardH = cellSize * rows;
+  const boardX = Math.floor((W - boardW) / 2);
+  const boardY = Math.floor((H - boardH) / 2);
+  return { cellSize, boardW, boardH, boardX, boardY, meterW };
+}
 
 export function renderGame(
   ctx: CanvasRenderingContext2D,
@@ -251,30 +333,36 @@ export function renderGame(
     ctx.translate(fxX, fxY);
   }
 
-  const sidePanelW = compact ? 0 : 104;
-  const meterW = 12;
-  const pad = 14;
-  const availW = W - sidePanelW * 2 - meterW - pad * 2;
-  const availH = H - pad * 2;
-  const cellSize = Math.max(
-    8,
-    Math.floor(Math.min(availW / snap.width, availH / snap.height))
+  const { cellSize, boardW, boardH, boardX, boardY, meterW } = computeBoardLayout(
+    W,
+    H,
+    snap.width,
+    snap.height,
+    compact
   );
 
-  const boardW = cellSize * snap.width;
-  const boardH = cellSize * snap.height;
-  const boardX = Math.floor((W - boardW) / 2);
-  const boardY = Math.floor((H - boardH) / 2);
-
-  // Board background & grid (respects Board Background Opacity & Grid Opacity settings)
+  // Board background color & custom board-only image (respects Board Background Opacity)
   const bgAlpha = compact ? 1 : boardGraphics.boardBgOpacity;
   if (bgAlpha > 0.01) {
-    ctx.fillStyle = `rgba(13, 17, 23, ${bgAlpha.toFixed(2)})`;
+    ctx.fillStyle = hexToRgba(compact ? "#0d1117" : boardGraphics.boardBgColor, bgAlpha);
     ctx.fillRect(boardX, boardY, boardW, boardH);
+    const bgImg = !compact ? boardGraphics.boardBgImg : null;
+    if (bgImg && bgImg.complete && bgImg.naturalWidth > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(boardX, boardY, boardW, boardH);
+      ctx.clip();
+      ctx.globalAlpha = bgAlpha;
+      const scale = Math.max(boardW / bgImg.naturalWidth, boardH / bgImg.naturalHeight);
+      const dw = bgImg.naturalWidth * scale;
+      const dh = bgImg.naturalHeight * scale;
+      ctx.drawImage(bgImg, boardX + (boardW - dw) / 2, boardY + (boardH - dh) / 2, dw, dh);
+      ctx.restore();
+    }
   }
   const gridAlpha = compact ? 1 : boardGraphics.gridOpacity;
   if (gridAlpha > 0.01) {
-    ctx.strokeStyle = `rgba(31, 38, 48, ${gridAlpha.toFixed(2)})`;
+    ctx.strokeStyle = hexToRgba(compact ? "#1f2630" : boardGraphics.gridColor, gridAlpha);
     ctx.lineWidth = 1;
     for (let x = 0; x <= snap.width; x++) {
       ctx.beginPath();
@@ -597,73 +685,73 @@ export function renderGame(
 
     if (overlayInfo?.ftText) {
       ctx.fillStyle = "#ffffff";
-      ctx.font = "700 11px 'JetBrains Mono', monospace";
+      ctx.font = "700 14px 'JetBrains Mono', monospace";
       ctx.textAlign = "right";
       ctx.fillText(overlayInfo.ftText, rightEdge, statY);
-      statY += 20;
+      statY += 25;
     }
 
     if (overlayInfo?.clockText) {
       ctx.fillStyle = "#f4f4f5";
-      ctx.font = "700 12px 'JetBrains Mono', monospace";
+      ctx.font = "700 15px 'JetBrains Mono', monospace";
       ctx.textAlign = "right";
       ctx.fillText(overlayInfo.clockText, rightEdge, statY);
-      statY += 22;
+      statY += 28;
     }
 
     if ((snap.surge_bank ?? 0) > 0) {
       ctx.fillStyle = "#ffffff";
-      ctx.font = "700 11px 'JetBrains Mono', monospace";
+      ctx.font = "700 14px 'JetBrains Mono', monospace";
       ctx.textAlign = "right";
       ctx.fillText(`SURGE +${snap.surge_bank}`, rightEdge, statY);
-      statY += 20;
+      statY += 25;
     }
 
     if ((snap.charge_meter ?? 0) > 0) {
       ctx.fillStyle = "#d4d4d8";
-      ctx.font = "700 11px 'JetBrains Mono', monospace";
+      ctx.font = "700 14px 'JetBrains Mono', monospace";
       ctx.textAlign = "right";
       ctx.fillText(`CHARGE ${snap.charge_meter}`, rightEdge, statY);
-      statY += 20;
+      statY += 25;
     }
 
     if ((snap.vanguard_shield_left ?? 0) > 0) {
       ctx.fillStyle = "#38bdf8";
-      ctx.font = "700 11px 'JetBrains Mono', monospace";
+      ctx.font = "700 14px 'JetBrains Mono', monospace";
       ctx.textAlign = "right";
       ctx.fillText(`SHIELD ${snap.vanguard_shield_left}`, rightEdge, statY);
-      statY += 20;
+      statY += 25;
     }
 
     if (snap.celestial_ward_ready) {
       ctx.fillStyle = "#fde047";
-      ctx.font = "700 10px 'JetBrains Mono', monospace";
+      ctx.font = "700 13px 'JetBrains Mono', monospace";
       ctx.textAlign = "right";
       ctx.fillText("★ WARD READY", rightEdge, statY);
-      statY += 18;
+      statY += 23;
     }
 
     for (const key of statKeys) {
       const formatted = formatHudStat(key, snap, ruleset);
       if (!formatted) continue;
-      if (statY + 26 > boardY + boardH) break;
+      if (statY + 32 > boardY + boardH) break;
       const [label, val] = formatted;
       ctx.textAlign = "right";
       ctx.fillStyle = "#8f8f99";
-      ctx.font = "600 10px 'JetBrains Mono', monospace";
+      ctx.font = "600 13px 'JetBrains Mono', monospace";
       ctx.fillText(label, rightEdge, statY);
       ctx.fillStyle = "#f4f4f5";
-      ctx.font = "700 15px 'JetBrains Mono', monospace";
-      ctx.fillText(val, rightEdge, statY + 16);
-      statY += 38;
+      ctx.font = "700 19px 'JetBrains Mono', monospace";
+      ctx.fillText(val, rightEdge, statY + 20);
+      statY += 48;
     }
 
-    if (overlayInfo?.failRule && statY + 18 <= boardY + boardH) {
+    if (overlayInfo?.failRule && statY + 22 <= boardY + boardH) {
       ctx.textAlign = "right";
       ctx.fillStyle = "#f87171";
-      ctx.font = "700 10px 'JetBrains Mono', monospace";
+      ctx.font = "700 13px 'JetBrains Mono', monospace";
       ctx.fillText("FAIL RULE", rightEdge, statY);
-      ctx.fillText(overlayInfo.failRule.slice(0, 15), rightEdge, statY + 13);
+      ctx.fillText(overlayInfo.failRule.slice(0, 15), rightEdge, statY + 16);
     }
     ctx.textAlign = "left";
 
@@ -872,6 +960,78 @@ export function renderGame(
       );
       ctx.restore();
     }
+  }
+
+  // Free Play / Multi-Bot Replay Reviewer Ghost Helper overlays
+  const ghostList: BotGhostGuide[] = [];
+  if (overlayInfo?.botGhosts && overlayInfo.botGhosts.length > 0) {
+    ghostList.push(...overlayInfo.botGhosts);
+  } else if (overlayInfo?.botGhost) {
+    ghostList.push(overlayInfo.botGhost);
+  }
+  if (ghostList.length > 0 && snap.status === "playing") {
+    ctx.save();
+    let bannerY = boardY + 4;
+    for (const bg of ghostList) {
+      const bPiece = ruleset.pieces[bg.pieceIdx];
+      if (!bPiece) continue;
+      const col = bg.color || "#34d399";
+      const offsets = bPiece.orientations[bg.rot % bPiece.orientations.length] ?? bPiece.orientations[0];
+      for (const c of offsets) {
+        const gx = bg.x + c.x;
+        const gy = bg.y + c.y;
+        if (gy >= 0 && gy < snap.height && gx >= 0 && gx < snap.width) {
+          const px = boardX + gx * cellSize;
+          const py = boardY + (snap.height - 1 - gy) * cellSize;
+          ctx.fillStyle = hexToRgba(col, 0.22);
+          ctx.fillRect(px + 1, py + 1, cellSize - 2, cellSize - 2);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2.2;
+          ctx.setLineDash([4, 2]);
+          ctx.strokeRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
+        }
+      }
+      ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(9, 12, 18, 0.84)";
+      ctx.fillRect(boardX + 4, bannerY, boardW - 8, 18);
+      ctx.fillStyle = col;
+      ctx.font = "700 10px 'JetBrains Mono', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(
+        `${(bg.styleLabel || "BOT").toUpperCase()}: ${bg.useHold ? "HOLD → " : ""}${bPiece.name}`,
+        boardX + boardW / 2,
+        bannerY + 13
+      );
+      bannerY += 20;
+    }
+    ctx.restore();
+  }
+
+  // Free Play Temporary Freeform Highlighter Strokes
+  if (overlayInfo?.highlighterStrokes && overlayInfo.highlighterStrokes.length > 0) {
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 12;
+    ctx.globalAlpha = 0.44;
+    for (const stroke of overlayInfo.highlighterStrokes) {
+      if (stroke.points.length === 0) continue;
+      ctx.strokeStyle = stroke.color;
+      ctx.fillStyle = stroke.color;
+      if (stroke.points.length === 1) {
+        ctx.beginPath();
+        ctx.arc(stroke.points[0][0], stroke.points[0][1], 6, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(stroke.points[0][0], stroke.points[0][1]);
+        for (let i = 1; i < stroke.points.length; i++) {
+          ctx.lineTo(stroke.points[i][0], stroke.points[i][1]);
+        }
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
 
   // Wait for opponent overlay in Chess-Turn 1v1

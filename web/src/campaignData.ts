@@ -145,7 +145,16 @@ export function totalEarnedStars(map: CampaignProgressMap): number {
 }
 
 /** Multi-branching non-linear unlock: unlocked if no prerequisites OR any prerequisite is cleared. */
+export function isCampaignUnlockAll(): boolean {
+  return localStorage.getItem("alt-f-tetra.campaign.unlockAll") === "1";
+}
+
+export function setCampaignUnlockAll(val: boolean): void {
+  localStorage.setItem("alt-f-tetra.campaign.unlockAll", val ? "1" : "0");
+}
+
 export function isMissionUnlocked(mission: CampaignMission, map: CampaignProgressMap): boolean {
+  if (isCampaignUnlockAll()) return true;
   if (mission.requires.length === 0) return true;
   return mission.requires.some((reqId) => Boolean(map[reqId]?.cleared));
 }

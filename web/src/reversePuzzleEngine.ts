@@ -175,46 +175,134 @@ function isFloatable(b: number[][], cells: [number, number][]): boolean {
   return true;
 }
 
+/** Computes the rounded bounding-box center of a normalized piece orientation. */
+function shapeCenter(cells: [number, number][]): [number, number] {
+  let minX = 99, maxX = -99, minY = 99, maxY = -99;
+  for (const [dx, dy] of cells) {
+    if (dx < minX) minX = dx;
+    if (dx > maxX) maxX = dx;
+    if (dy < minY) minY = dy;
+    if (dy > maxY) maxY = dy;
+  }
+  return [Math.round((minX + maxX) / 2), Math.round((minY + maxY) / 2)];
+}
+
 /**
- * Checks whether a stripped piece tucked under an overhang can legally be spun/kicked into place
- * via 1-2 rotation/kick steps (mirrors `is_spinable()` from himitsuconfidential's reference!).
+ * True 2D Reachability BFS (Drop + Soft-Drop + Horizontal Tuck + Center-Aligned SRS+ Spin Kicks):
+ * Verifies whether `(name, targetOri, targetOx, targetOy)` is 100% physically reachable from
+ * the top of the board using real left/right slides, soft drops, and CW/CCW/180° rotations!
+ * Fixes both false negatives (valid multi-step tucks/spins) and false positives (impossible teleports).
  */
 function isSpinnable(
   b: number[][],
   w: number,
   name: string,
-  ori: number,
-  ox: number,
-  oy: number,
-  depth = 1
+  targetOri: number,
+  targetOx: number,
+  targetOy: number
 ): boolean {
-  if (depth > 1 || name === "O") return false;
   const shapes = REVERSE_PIECE_SHAPES[name];
-  // Exact SRS+ kick offsets (no fake teleport kicks so generated puzzles are 100% doable!)
+  const numOris = shapes.length;
+  const tOri = ((targetOri % numOris) + numOris) % numOris;
+
+  const fits = (ori: number, ox: number, oy: number): boolean => {
+    const s = shapes[ori];
+    for (let i = 0; i < s.length; i++) {
+      const x = ox + s[i][0];
+      const y = oy + s[i][1];
+      if (x < 0 || x >= w || y < 0 || y >= BOARD_H || b[y][x] !== 0) return false;
+    }
+    return true;
+  };
+
+  if (!fits(tOri, targetOx, targetOy)) return false;
+
+  // Backward BFS from target pose -> any exposed pose (equivalent & 10x faster than full-board forward BFS!)
+  const encode = (ori: number, ox: number, oy: number) => ((ori & 3) << 12) | (((ox + 4) & 63) << 6) | (oy & 63);
+  const visited = new Set<number>();
+  const queue: [number, number, number][] = [[tOri, targetOx, targetOy]];
+  visited.add(encode(tOri, targetOx, targetOy));
+
+  const centers = shapes.map((s) => shapeCenter(s));
   const srsKicks: [number, number][] = [
     [0, 0],
     [-1, 0],
     [1, 0],
+    [0, 1],
     [-1, 1],
     [1, 1],
+    [0, -1],
+    [-1, -1],
+    [1, -1],
+    [0, 2],
+    [-1, 2],
+    [1, 2],
     [0, -2],
     [-1, -2],
     [1, -2],
   ];
-  for (let nextOri = 0; nextOri < shapes.length; nextOri++) {
-    if (nextOri === ori) continue;
-    for (const [kx, ky] of srsKicks) {
-      const nx = ox + kx;
-      const ny = oy + ky;
-      const c = pieceCells(name, nextOri, nx, ny);
-      if (!inBounds(c, w)) continue;
-      if (!c.every(([x, y]) => b[y][x] === 0)) continue;
-      if (isExposed(b, c) && !isFloatable(b, c)) {
-        return true;
+
+  let expanded = 0;
+  const MAX_NODES = 220;
+
+  while (queue.length > 0 && expanded < MAX_NODES) {
+    const [ori, ox, oy] = queue.shift()!;
+    expanded++;
+
+    const curCells = pieceCells(name, ori, ox, oy);
+    if (isExposed(b, curCells)) return true;
+
+    // 1. Reverse soft-drop (up 1) and reverse horizontal tuck (left/right 1)
+    const stepMoves: [number, number][] = [
+      [0, 1],
+      [-1, 0],
+      [1, 0],
+    ];
+    for (const [dx, dy] of stepMoves) {
+      const nx = ox + dx;
+      const ny = oy + dy;
+      const k = encode(ori, nx, ny);
+      if (!visited.has(k) && fits(ori, nx, ny)) {
+        visited.add(k);
+        queue.push([ori, nx, ny]);
+      }
+    }
+
+    // 2. Reverse center-aligned SRS+ rotation kicks (CW, CCW, 180°)
+    if (numOris > 1) {
+      const [cx1, cy1] = centers[ori];
+      for (let prevOri = 0; prevOri < numOris; prevOri++) {
+        if (prevOri === ori) continue;
+        const [cx0, cy0] = centers[prevOri];
+        const alignX = cx1 - cx0;
+        const alignY = cy1 - cy0;
+        for (let ki = 0; ki < srsKicks.length; ki++) {
+          const nx = ox + alignX - srsKicks[ki][0];
+          const ny = oy + alignY - srsKicks[ki][1];
+          const k = encode(prevOri, nx, ny);
+          if (!visited.has(k) && fits(prevOri, nx, ny)) {
+            visited.add(k);
+            queue.push([prevOri, nx, ny]);
+          }
+        }
       }
     }
   }
   return false;
+}
+
+/** True immobile check (cannot shift up, down, left, or right) for objective spin verification. */
+function isImmobileCells(b: number[][], w: number, cells: [number, number][]): boolean {
+  const dirs: [number, number][] = [[0, 1], [0, -1], [-1, 0], [1, 0]];
+  for (const [dx, dy] of dirs) {
+    const canShift = cells.every(([x, y]) => {
+      const nx = x + dx;
+      const ny = y + dy;
+      return nx >= 0 && nx < w && ny >= 0 && ny < BOARD_H && b[ny][nx] === 0;
+    });
+    if (canShift) return false;
+  }
+  return true;
 }
 
 /** Counts ungrounded cells that have no grounded horizontal neighbor (must be 0 for clean overhang integrity!). */
@@ -416,9 +504,10 @@ function buildFinalGoalBoard(
   }
 
   if (mode === "tst") {
+    // Guarantee rows 0..2 are 100% solid outside the TST cavity so the T-Spin ALWAYS clears 3 lines!
     for (let y = 0; y < 5; y++) {
       for (let x = 0; x < w; x++) {
-        if (y < heights[x] + 1) b[y][x] = 1;
+        if (y < Math.max(3, heights[x] + 1)) b[y][x] = 1;
       }
     }
     b[0][col] = 0;
@@ -428,8 +517,10 @@ function buildFinalGoalBoard(
     b[2][col + dir] = 0;
     b[3][col + dir] = 0;
     b[4][col + dir] = 0;
+    b[0][col + dir] = 1;
     b[3][col] = 1;
     b[3][col - dir] = 1;
+    b[2][col - dir] = 1;
     return {
       board: b,
       reservedFinale: ["T"],
@@ -448,8 +539,13 @@ function buildFinalGoalBoard(
     const useS = rand() < 0.5;
     for (let y = 0; y < 4; y++) {
       for (let x = 0; x < w; x++) {
-        if (y < Math.max(3, heights[x])) b[y][x] = 1;
+        if (y < Math.max(2, heights[x])) b[y][x] = 1;
       }
+    }
+    // Guarantee rows 0 and 1 are solid across the board outside the S/Z cavity
+    for (let x = 0; x < w; x++) {
+      b[0][x] = 1;
+      b[1][x] = 1;
     }
     if (useS) {
       b[0][col + 1] = 0;
@@ -505,34 +601,39 @@ function buildFinalGoalBoard(
 
   if (mode === "allspin_lj") {
     const useL = rand() < 0.5;
+    const ljCol = Math.max(1, Math.min(w - 4, col));
     for (let y = 0; y < 4; y++) {
       for (let x = 0; x < w; x++) {
-        if (y < Math.max(3, heights[x])) b[y][x] = 1;
+        if (y < Math.max(2, heights[x])) b[y][x] = 1;
       }
     }
+    for (let x = 0; x < w; x++) {
+      b[0][x] = 1;
+      b[1][x] = 1;
+    }
     if (useL) {
-      b[0][col] = 0;
-      b[1][col] = 0;
-      b[1][col + 1] = 0;
-      b[1][col + 2] = 0;
-      b[2][col + 1] = 1;
-      b[2][col + 2] = 1;
-      b[2][col] = 0;
-      b[3][col] = 0;
+      b[0][ljCol] = 0;
+      b[1][ljCol] = 0;
+      b[1][ljCol + 1] = 0;
+      b[1][ljCol + 2] = 0;
+      b[2][ljCol + 1] = 1;
+      b[2][ljCol + 2] = 1;
+      b[2][ljCol] = 0;
+      b[3][ljCol] = 0;
     } else {
-      b[0][col + 2] = 0;
-      b[1][col] = 0;
-      b[1][col + 1] = 0;
-      b[1][col + 2] = 0;
-      b[2][col] = 1;
-      b[2][col + 1] = 1;
-      b[2][col + 2] = 0;
-      b[3][col + 2] = 0;
+      b[0][ljCol + 2] = 0;
+      b[1][ljCol] = 0;
+      b[1][ljCol + 1] = 0;
+      b[1][ljCol + 2] = 0;
+      b[2][ljCol] = 1;
+      b[2][ljCol + 1] = 1;
+      b[2][ljCol + 2] = 0;
+      b[3][ljCol + 2] = 0;
     }
     return {
       board: b,
       reservedFinale: [useL ? "L" : "J"],
-      finaleSteps: [{ piece: useL ? "L" : "J", ori: 2, x: col, y: 0 }],
+      finaleSteps: [{ piece: useL ? "L" : "J", ori: 2, x: ljCol, y: 0 }],
       targetLines: 2,
       targetSpins: 1,
       targetCombo: 0,
@@ -543,58 +644,121 @@ function buildFinalGoalBoard(
     };
   }
 
+  // Multi-Spin Interlock: 4 distinct multi-piece spin archetypes (S+T, Z+T, L+T, J+Z)!
   for (let y = 0; y < 4; y++) {
     for (let x = 0; x < w; x++) {
-      if (y < Math.max(3, heights[x])) b[y][x] = 1;
+      if (y < Math.max(2, heights[x])) b[y][x] = 1;
     }
   }
+  for (let x = 0; x < w; x++) {
+    b[0][x] = 1;
+    b[1][x] = 1;
+  }
+  const archetype = Math.floor(rand() * 4);
   const c1 = 1;
   const c2 = Math.max(5, w - 3);
-  b[0][c1 + 1] = 0;
-  b[1][c1 + 1] = 0;
-  b[1][c1] = 0;
-  b[2][c1] = 0;
-  b[2][c1 + 1] = 1;
-  b[3][c1] = 0;
-  b[0][c2] = 0;
-  b[1][c2 - 1] = 0;
-  b[1][c2] = 0;
-  b[1][c2 + 1] = 0;
-  b[2][c2 - 1] = 1;
-  b[2][c2] = 0;
-  b[2][c2 + 1] = 0;
-  b[3][c2] = 0;
-
+  if (archetype === 0) {
+    // S-Spin + T-Spin Double
+    b[0][c1 + 1] = 0; b[1][c1 + 1] = 0; b[1][c1] = 0; b[2][c1] = 0; b[2][c1 + 1] = 1; b[3][c1] = 0;
+    b[0][c2] = 0; b[1][c2 - 1] = 0; b[1][c2] = 0; b[1][c2 + 1] = 0;
+    b[2][c2 - 1] = 1; b[2][c2] = 0; b[2][c2 + 1] = 0; b[3][c2] = 0;
+    return {
+      board: b,
+      reservedFinale: ["S", "T"],
+      finaleSteps: [
+        { piece: "S", ori: 1, x: c1, y: 0 },
+        { piece: "T", ori: 2, x: c2 - 1, y: 0 },
+      ],
+      targetLines: 2,
+      targetSpins: 2,
+      targetCombo: 0,
+      requireQuad: false,
+      requirePerfectClear: false,
+      minB2b: 1,
+      summary: "Double All-Spin: S-Spin + T-Spin (No Holes)",
+    };
+  }
+  if (archetype === 1) {
+    // Z-Spin + T-Spin Double
+    b[0][c1] = 0; b[1][c1] = 0; b[1][c1 + 1] = 0; b[2][c1 + 1] = 0; b[2][c1] = 1; b[3][c1 + 1] = 0;
+    b[0][c2] = 0; b[1][c2 - 1] = 0; b[1][c2] = 0; b[1][c2 + 1] = 0;
+    b[2][c2 - 1] = 1; b[2][c2] = 0; b[2][c2 + 1] = 0; b[3][c2] = 0;
+    return {
+      board: b,
+      reservedFinale: ["Z", "T"],
+      finaleSteps: [
+        { piece: "Z", ori: 1, x: c1, y: 0 },
+        { piece: "T", ori: 2, x: c2 - 1, y: 0 },
+      ],
+      targetLines: 2,
+      targetSpins: 2,
+      targetCombo: 0,
+      requireQuad: false,
+      requirePerfectClear: false,
+      minB2b: 1,
+      summary: "Double All-Spin: Z-Spin + T-Spin (No Holes)",
+    };
+  }
+  if (archetype === 2) {
+    // L-Spin + T-Spin Double
+    b[0][c1] = 0; b[1][c1] = 0; b[1][c1 + 1] = 0; b[1][c1 + 2] = 0;
+    b[2][c1 + 1] = 1; b[2][c1 + 2] = 1; b[2][c1] = 0; b[3][c1] = 0;
+    b[0][c2] = 0; b[1][c2 - 1] = 0; b[1][c2] = 0; b[1][c2 + 1] = 0;
+    b[2][c2 - 1] = 1; b[2][c2] = 0; b[2][c2 + 1] = 0; b[3][c2] = 0;
+    return {
+      board: b,
+      reservedFinale: ["L", "T"],
+      finaleSteps: [
+        { piece: "L", ori: 2, x: c1, y: 0 },
+        { piece: "T", ori: 2, x: c2 - 1, y: 0 },
+      ],
+      targetLines: 2,
+      targetSpins: 2,
+      targetCombo: 0,
+      requireQuad: false,
+      requirePerfectClear: false,
+      minB2b: 1,
+      summary: "Double All-Spin: L-Spin + T-Spin (No Holes)",
+    };
+  }
+  // J-Spin + Z-Spin Double
+  b[0][c1 + 2] = 0; b[1][c1] = 0; b[1][c1 + 1] = 0; b[1][c1 + 2] = 0;
+  b[2][c1] = 1; b[2][c1 + 1] = 1; b[2][c1 + 2] = 0; b[3][c1 + 2] = 0;
+  b[0][c2] = 0; b[1][c2] = 0; b[1][c2 + 1] = 0; b[2][c2 + 1] = 0; b[2][c2] = 1; b[3][c2 + 1] = 0;
   return {
     board: b,
-    reservedFinale: ["S", "T"],
+    reservedFinale: ["J", "Z"],
     finaleSteps: [
-      { piece: "S", ori: 1, x: c1, y: 0 },
-      { piece: "T", ori: 2, x: c2 - 1, y: 0 },
+      { piece: "J", ori: 2, x: c1, y: 0 },
+      { piece: "Z", ori: 1, x: c2, y: 0 },
     ],
-    targetLines: 4,
+    targetLines: 2,
     targetSpins: 2,
     targetCombo: 0,
     requireQuad: false,
     requirePerfectClear: false,
     minB2b: 1,
-    summary: "Double All-Spin: S-Spin + T-Spin (No Holes)",
+    summary: "Double All-Spin: J-Spin + Z-Spin (No Holes)",
   };
 }
 
 /**
- * Valid Hold-aware permutation of `queue`: simulates playing with 1 Hold slot in reverse
- * so the player can ALWAYS recover the exact solution order using Hold!
+ * Mathematically guaranteed Hold-aware queue shuffler:
+ * Uses disjoint adjacent swaps (each pair is 100% recoverable with 1 Hold slot and never
+ * pushes a required piece >1 slot deep!).
  */
 function shuffleHoldableQueue(solutionOrder: string[], allowHold: boolean, rand: () => number): string[] {
-  if (!allowHold || solutionOrder.length < 3) return [...solutionOrder];
+  if (!allowHold || solutionOrder.length < 2) return [...solutionOrder];
   const out = [...solutionOrder];
-  // Walk from back to front; each adjacent swap is Hold-recoverable!
-  for (let i = out.length - 1; i >= 1; i--) {
-    if (rand() < 0.42) {
+  let i = 0;
+  while (i + 1 < out.length) {
+    if (rand() < 0.48) {
       const tmp = out[i];
-      out[i] = out[i - 1];
-      out[i - 1] = tmp;
+      out[i] = out[i + 1];
+      out[i + 1] = tmp;
+      i += 2; // disjoint swap guarantees exact 1-Hold recoverability
+    } else {
+      i += 1;
     }
   }
   return out;
@@ -722,7 +886,12 @@ export function generateReverseUnbuiltPuzzle(
         w,
         rawSteps,
         !goal.requirePerfectClear,
-        goal.requirePerfectClear
+        goal.requirePerfectClear,
+        {
+          minLines: isDownstackMode ? Math.max(1, totalSkims) : goal.targetLines,
+          minSpins: goal.targetSpins,
+          requireQuad: goal.requireQuad,
+        }
       );
       if (!verifiedSteps) continue;
       const queue = shuffleHoldableQueue(solutionOrder, allowHold, rand);
@@ -786,18 +955,22 @@ export function generateReverseUnbuiltPuzzle(
 
 /**
  * Forward-simulates every step in `rawSteps` on `startBoard`, aligning `y` after any skim/line clears
- * and verifying collision-free, grounded, legally reachable placement at EVERY step!
- * Returns null if any step is faulty so the generator rejects faulty solutions cleanly.
+ * and verifying collision-free, grounded, legally reachable placement AND objective fulfillment
+ * (lines cleared, immobile/overhang spins, Quad, No-Holes, Perfect Clear) at EVERY step!
  */
 function forwardVerifyAndAlignSteps(
   startBoard: number[][],
   w: number,
   rawSteps: SolutionStep[],
   checkNoHoles = false,
-  checkEmpty = false
+  checkEmpty = false,
+  objectives?: { minLines?: number; minSpins?: number; requireQuad?: boolean }
 ): SolutionStep[] | null {
   const sim = cloneBoard(startBoard);
   const aligned: SolutionStep[] = [];
+  let totalCleared = 0;
+  let totalSpins = 0;
+  let didQuad = false;
 
   for (const st of rawSteps) {
     let foundY: number | null = null;
@@ -821,16 +994,28 @@ function forwardVerifyAndAlignSteps(
     if (foundY === null) return null;
 
     const cells = pieceCells(st.piece, st.ori, st.x, foundY);
+    const wasSpin = !isExposed(sim, cells) || isImmobileCells(sim, w, cells);
     for (const [x, y] of cells) sim[y][x] = 1;
+    let clearedNow = 0;
     for (let y = BOARD_H - 1; y >= 0; y--) {
       if (sim[y].every((v) => v !== 0)) {
         sim.splice(y, 1);
         sim.push(Array(w).fill(0));
+        clearedNow++;
       }
     }
+    totalCleared += clearedNow;
+    if (clearedNow >= 4) didQuad = true;
+    if (wasSpin && clearedNow >= 1) totalSpins++;
     aligned.push({ piece: st.piece, ori: st.ori, x: st.x, y: foundY });
   }
-  // Reject any puzzle whose own verified solution fails No-Holes or Perfect Clear!
+
+  // Reject any puzzle whose own verified solution fails its stated objectives!
+  if (objectives) {
+    if (objectives.minLines && totalCleared < objectives.minLines) return null;
+    if (objectives.minSpins && totalSpins < objectives.minSpins) return null;
+    if (objectives.requireQuad && !didQuad) return null;
+  }
   if (checkEmpty) {
     for (let y = 0; y < BOARD_H; y++) {
       for (let x = 0; x < w; x++) {

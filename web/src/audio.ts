@@ -77,6 +77,12 @@ export class SoundEngine {
     osc.stop(start + duration + 0.015);
   }
 
+  /** Subtle crisp mechanical keycap micro-tick for UI button feedback. */
+  public playUiTick(): void {
+    if (!this.enabled) return;
+    this.playTone(1350, 0.018, "triangle", 0.08, 620, 0, 0);
+  }
+
   /** Curated Versus SFX: outgoing attack whoosh, incoming warning chime, and KO impact. */
   public playVersusSfx(kind: "attack_send" | "garbage_warn" | "ko" | "countdown" | "go"): void {
     if (!this.enabled) return;
