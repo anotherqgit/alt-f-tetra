@@ -10,6 +10,7 @@ block stacker game/client
 - **Training, Openers & Puzzles**
 - **Ruleset Studio & Customization**
 - **Touch Controls & Settings**
+- **Replays**
 
 
 ## Quick Start
