@@ -59,6 +59,80 @@ export class AssetPackManager {
   private audioCtx: AudioContext | null = null;
   private skinTileRects: Array<{ sx: number; sy: number; sw: number; sh: number }> | null = null;
   private ghostTileRect: { sx: number; sy: number; sw: number; sh: number } | null = null;
+  private persistedSkinSrc: string | null = null;
+  private persistedGhostSrc: string | null = null;
+
+  private openPackDb(): Promise<IDBDatabase | null> {
+    return new Promise((resolve) => {
+      if (typeof indexedDB === "undefined") {
+        resolve(null);
+        return;
+      }
+      const req = indexedDB.open("alt-f-tetra-packs", 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("pack")) db.createObjectStore("pack");
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    });
+  }
+
+  private async savePersistedPack(): Promise<void> {
+    try {
+      const db = await this.openPackDb();
+      if (!db) return;
+      const tx = db.transaction("pack", "readwrite");
+      tx.objectStore("pack").put(
+        {
+          packName: this.packName,
+          skinSrc: this.persistedSkinSrc,
+          ghostSrc: this.persistedGhostSrc,
+          backgroundDataUrl: this.backgroundDataUrl,
+        },
+        "active"
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  /** Restores previously loaded .tpse / skin / background pack from IndexedDB on launch. */
+  public async restorePersisted(): Promise<PackStatus> {
+    try {
+      const db = await this.openPackDb();
+      if (!db) return this.getStatus();
+      const saved = await new Promise<{
+        packName?: string;
+        skinSrc?: string | null;
+        ghostSrc?: string | null;
+        backgroundDataUrl?: string | null;
+      } | null>((resolve) => {
+        const tx = db.transaction("pack", "readonly");
+        const req = tx.objectStore("pack").get("active");
+        req.onsuccess = () => resolve((req.result as typeof saved) ?? null);
+        req.onerror = () => resolve(null);
+      });
+      if (!saved) return this.getStatus();
+      if (saved.packName) this.packName = saved.packName;
+      if (saved.skinSrc) {
+        this.persistedSkinSrc = saved.skinSrc;
+        this.skinImg = await this.loadImage(saved.skinSrc);
+        this.skinTileRects = this.analyzeSkinLayout(this.skinImg);
+      }
+      if (saved.ghostSrc) {
+        this.persistedGhostSrc = saved.ghostSrc;
+        this.ghostImg = await this.loadImage(saved.ghostSrc);
+        this.ghostTileRect = this.analyzeGhostLayout(this.ghostImg);
+      }
+      if (saved.backgroundDataUrl) {
+        this.applyBackground(saved.backgroundDataUrl);
+      }
+    } catch {
+      // ignore restore errors
+    }
+    return this.getStatus();
+  }
 
   public getStatus(): PackStatus {
     return {
@@ -76,12 +150,19 @@ export class AssetPackManager {
     this.ghostImg = null;
     this.skinTileRects = null;
     this.ghostTileRect = null;
+    this.persistedSkinSrc = null;
+    this.persistedGhostSrc = null;
     this.backgroundDataUrl = null;
     this.soundAtlas = null;
     this.soundBuffer = null;
     this.packName = "Default (Procedural)";
     document.body.style.removeProperty("--custom-bg-image");
     document.body.classList.remove("has-custom-bg");
+    void this.openPackDb().then((db) => {
+      if (!db) return;
+      const tx = db.transaction("pack", "readwrite");
+      tx.objectStore("pack").delete("active");
+    });
   }
 
   private loadImage(dataUrl: string): Promise<HTMLImageElement> {
@@ -116,10 +197,12 @@ export class AssetPackManager {
           ? data.skinAnim
           : null;
     if (skinSrc) {
+      this.persistedSkinSrc = skinSrc;
       this.skinImg = await this.loadImage(skinSrc);
       this.skinTileRects = this.analyzeSkinLayout(this.skinImg);
     }
     if (typeof data.ghost === "string" && data.ghost.startsWith("data:")) {
+      this.persistedGhostSrc = data.ghost;
       this.ghostImg = await this.loadImage(data.ghost);
       this.ghostTileRect = this.analyzeGhostLayout(this.ghostImg);
     }
@@ -143,15 +226,18 @@ export class AssetPackManager {
         this.applyBackground(bgUrl);
       }
     }
+    void this.savePersistedPack();
     return this.getStatus();
   }
 
   /** Loads a standalone PNG/WebP mino skin sprite sheet (TETR.IO / Jstris layout). */
   public async loadSkinFile(file: File): Promise<PackStatus> {
     const dataUrl = await this.fileToDataUrl(file);
+    this.persistedSkinSrc = dataUrl;
     this.skinImg = await this.loadImage(dataUrl);
     this.skinTileRects = this.analyzeSkinLayout(this.skinImg);
     this.packName = file.name;
+    void this.savePersistedPack();
     return this.getStatus();
   }
 
@@ -159,6 +245,7 @@ export class AssetPackManager {
   public async loadBackgroundFile(file: File): Promise<PackStatus> {
     const dataUrl = await this.fileToDataUrl(file);
     this.applyBackground(dataUrl);
+    void this.savePersistedPack();
     return this.getStatus();
   }
 
@@ -261,24 +348,47 @@ export class AssetPackManager {
       return alphaData[(cy * w + cx) * 4 + 3] > 20;
     };
 
-    // 4. TETR.IO 6.1 Connected Atlas (2048x1024 or 1024x512 or 2048x2048 where lower rows are populated)
-    // In tetrio6.1connected (2048x1024), each tile is 48px (w * 48 / 2048).
-    // 5 pieces per row (each block is 4x6 tiles = 192x288? Actually 4x4 + 2 = 4x6, OR 6x4).
-    // We test the standard connected tile stride and pick the isolated single-block cell!
-    if (w >= 1024 && (hasLowerContent || maxOpaqueY > h * 0.6)) {
+    // 4. TETR.IO 6.1 Connected Atlas (2048x2048 or 1024x1024 where aspect ~1:1 and maxOpaqueY > h * 0.45 && maxOpaqueX > w * 0.8)
+    // Official TETR.IO 6.1 Connected layout (2048x2048, tile = 96px = w * 96 / 2048):
+    //   Row 0 (y=0):    Z(0), L(1), O(2), S(3)  -> each 4*tile wide x 6*tile tall (384x576)
+    //   Row 1 (y=6*t):  I(0), J(1), T(2), Hold(3) -> each 4*tile wide x 6*tile tall (384x576)
+    //   Col 4 (x=16*t): Garbage(y=0, 4x4), DarkGarbage(y=4*t, 4x4)
+    //   Inside every block, the isolated 1x1 mino is at local (col=0, row=3) -> (bx, by + 3*tile)!
+    if (w >= 512 && aspect >= 0.85 && aspect <= 1.25 && maxOpaqueX > w * 0.82 && maxOpaqueY > h * 0.48) {
+      const tile = Math.max(16, Math.round((w * 96) / 2048));
+      // Index order: 0=Z, 1=L, 2=O, 3=S, 4=I, 5=J, 6=T, 7=Garbage, 8=DarkGarbage, 9=Hold/Ghost
+      const origins: [number, number][] = [
+        [0 * 4 * tile, 0],            // 0: Z
+        [1 * 4 * tile, 0],            // 1: L
+        [2 * 4 * tile, 0],            // 2: O
+        [3 * 4 * tile, 0],            // 3: S
+        [0 * 4 * tile, 6 * tile],     // 4: I
+        [1 * 4 * tile, 6 * tile],     // 5: J
+        [2 * 4 * tile, 6 * tile],     // 6: T
+        [4 * 4 * tile, 0],            // 7: Garbage
+        [4 * 4 * tile, 4 * tile],     // 8: DarkGarbage
+        [3 * 4 * tile, 6 * tile],     // 9: Hold/Dark
+      ];
+      return Array.from({ length: 12 }, (_, i) => {
+        const [bx, by] = origins[Math.min(9, i)];
+        const isoX = bx;
+        const isoY = by + 3 * tile;
+        if (isoX + tile <= w && isoY + tile <= h && isRectOpaque(isoX, isoY, tile, tile)) {
+          return { sx: isoX, sy: isoY, sw: tile, sh: tile };
+        }
+        return { sx: Math.min(bx, w - tile), sy: Math.min(by, h - tile), sw: tile, sh: tile };
+      });
+    }
+
+    // 4b. TETR.IO 6.1 Connected Wide Atlas (2048x1024 / 1024x512, aspect ~2:1)
+    if (w >= 1024 && aspect > 1.5 && (hasLowerContent || maxOpaqueY > h * 0.6)) {
       const tile = Math.max(16, Math.round((w * 48) / 2048));
-      // Standard tetrio6.1connected layout:
-      // Row 0 (y=0): Z(0), L(1), O(2), S(3), I(4) -> each 4*tile wide, 6*tile tall?
-      // Actually in tetrio6.1connected 2048x1024:
-      // Top row: Z(0,0), L(4,0), O(8,0), S(12,0), I(16,0), J(20,0), T(24,0) -> or 5x2 of 4x6!
-      // Check if x = 20*tile, y = 0 is opaque (means 7+ pieces in row 0 -> 10x1 of 4-tile-wide blocks!)
       const singleRowConnected = isRectOpaque(20 * tile, tile, tile, tile);
       return Array.from({ length: 12 }, (_, i) => {
         const idx = Math.min(9, i);
         const bx = singleRowConnected ? idx * 4 * tile : (idx % 5) * 4 * tile;
         const by = singleRowConnected ? 0 : Math.floor(idx / 5) * 6 * tile;
-        // Prefer isolated mino at (3,3) inside the 4x6 block; fall back to (0,0) if transparent
-        const candX = bx + 3 * tile;
+        const candX = bx;
         const candY = by + 3 * tile;
         if (candX + tile <= w && candY + tile <= h && isRectOpaque(candX, candY, tile, tile)) {
           return { sx: candX, sy: candY, sw: tile, sh: tile };
@@ -315,6 +425,11 @@ export class AssetPackManager {
     if (aspect > 1.6) {
       const s = Math.min(h, Math.floor(w / 2));
       return { sx: 0, sy: 0, sw: s, sh: s };
+    }
+    // TETR.IO 6.1 Connected Ghost Atlas (1024x1024 or 512x512): tile = w * 96 / 1024, isolated ghost at (0, 3*tile)!
+    if (w >= 512 && aspect >= 0.85 && aspect <= 1.25) {
+      const tile = Math.max(16, Math.round((w * 96) / 1024));
+      return { sx: 0, sy: 3 * tile, sw: tile, sh: tile };
     }
     const isPow2 = (w & (w - 1)) === 0;
     const s = isPow2 ? Math.round((w * 48) / 128) : Math.min(w, h);

@@ -3,6 +3,7 @@ import { BotSwarmManager, type BotStyle } from "./bot";
 import { eventBus } from "./eventBus";
 import { hexToBytes, loadOrCreateIdentity, randomHex, sha256Hex, type BrowserIdentity } from "./identity";
 import { renderGame } from "./renderer";
+import { encodeAltftReplay } from "./replayCodec";
 import { RollbackTimeline } from "./rollback";
 import { BUILTIN_RULESETS } from "./rulesets";
 import type { RenderSnapshot, Ruleset, ScenarioConfig } from "./types";
@@ -129,8 +130,17 @@ export class MultiplayerController {
   private directorFocusedPubkey: string | null = null;
   private rollbackDelayFrames = 2;
   private matchmakingActive = false;
-  private oppCanvas = document.getElementById("opponent-canvas") as HTMLCanvasElement;
-  private oppCtx = this.oppCanvas.getContext("2d")!;
+  /** Multi-round, multi-player (2-3+ players) versus set recorder for `/savereplay`. */
+  private setRoundsHistory: Array<{
+    round: number;
+    seed: string;
+    ruleset_json: string;
+    winner?: string;
+    players: Array<{ pubkey: string; callsign: string; inputs: number[] }>;
+  }> = [];
+  private activeRoundSeed = "";
+  private activeRoundRulesetJson = "";
+  private activeRoundInputs: Map<string, number[]> = new Map();
   private myConfig: PlayerConfig = loadMyPlayerConfig();
   private players: Map<string, PlayerConfig> = new Map();
   private turnBasedPieces = 0;
@@ -196,6 +206,19 @@ export class MultiplayerController {
     });
     document.getElementById("btn-ingame-abort")?.addEventListener("click", () => {
       this.sendModCommand("abort");
+    });
+    document.getElementById("btn-mp-spectate-all")?.addEventListener("click", () => {
+      if (!this.roundActive) return;
+      document.getElementById("board-stage")!.style.display = "none";
+      document.getElementById("opp-ingame-wrap")!.style.display = "flex";
+      const retBtn = document.getElementById("btn-ingame-return-lobby");
+      if (retBtn) retBtn.style.display = "inline-flex";
+      this.host.switchTab("play");
+    });
+    document.getElementById("btn-ingame-return-lobby")?.addEventListener("click", () => {
+      document.getElementById("opp-ingame-wrap")!.style.display = "none";
+      document.getElementById("board-stage")!.style.display = "flex";
+      this.host.switchTab("multiplayer");
     });
     document.getElementById("mp-cfg-spectator")?.addEventListener("change", (e) => {
       this.myConfig.spectator = (e.target as HTMLInputElement).checked;
@@ -326,6 +349,8 @@ export class MultiplayerController {
     this.host.onLocalInputFrame = (tick, bits, stateHash, garbageQueued, boardHeight) => {
       this.latestLocalHeight = boardHeight;
       if (this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      const myBuf = this.activeRoundInputs.get(this.identity.pubkeyHex);
+      if (myBuf) myBuf.push(bits);
       const includeHash = tick % 60 === 0 ? stateHash : undefined;
       this.sendGamePacket({
         type: "input",
@@ -636,7 +661,10 @@ export class MultiplayerController {
       const arg = rest.join(" ").trim();
       switch (cmd) {
         case "help":
-          this.log("Commands: /help, /clear | Host: /abort, /kick <name>, /ban <name>, /unban <id>, /mute <name>, /unmute <name>, /host <name>, /ft <1-20>, /chess <0-7>, /time <secs>");
+          this.log("Commands: /help, /savereplay, /clear | Host: /abort, /kick <name>, /ban <name>, /unban <id>, /mute <name>, /unmute <name>, /host <name>, /ft <1-20>, /chess <0-7>, /time <secs>");
+          return;
+        case "savereplay":
+          void this.saveVersusSetReplay();
           return;
         case "clear":
           document.getElementById("mp-log")!.textContent = "";
@@ -993,6 +1021,8 @@ export class MultiplayerController {
         this.roundActive = Boolean(msg.round_active);
         const waitBanner = document.getElementById("mp-waiting-banner");
         if (waitBanner) waitBanner.style.display = this.roundActive ? "block" : "none";
+        const specBtn = document.getElementById("btn-mp-spectate-all");
+        if (specBtn) specBtn.style.display = this.roundActive ? "inline-flex" : "none";
         this.hostPubkey = String(msg.host_pubkey ?? "");
         this.turnBasedPieces = Number(msg.turn_based_pieces ?? 0);
         this.firstTo = Number(msg.first_to ?? 3);
@@ -1232,6 +1262,12 @@ export class MultiplayerController {
 
         const boardStage = document.getElementById("board-stage")!;
         boardStage.style.display = amSpectating ? "none" : "flex";
+        const retBtn = document.getElementById("btn-ingame-return-lobby");
+        if (retBtn) retBtn.style.display = amSpectating ? "inline-flex" : "none";
+        this.activeRoundSeed = seedHex;
+        this.activeRoundRulesetJson = matchRulesetJson;
+        this.activeRoundInputs.clear();
+        for (const pk of activePeers) this.activeRoundInputs.set(pk, []);
         const myEffectiveRs = this.perPlayerRulesets.get(this.identity.pubkeyHex) ?? matchRulesetJson;
         if (!amSpectating) {
           this.host.resetMatch(seedHex, myEffectiveRs);
@@ -1305,6 +1341,23 @@ export class MultiplayerController {
         this.updateFtDisplay();
         const matchWinner = msg.match_winner ? String(msg.match_winner) : null;
         const roundWinner = msg.winner_pubkey ? String(msg.winner_pubkey) : null;
+
+        // Archive this round (all 2-3+ players) for `/savereplay`!
+        if (this.activeRoundSeed && this.activeRoundInputs.size > 0) {
+          const playersArr = Array.from(this.activeRoundInputs.entries()).map(([pk, inputs]) => ({
+            pubkey: pk,
+            callsign: this.players.get(pk)?.callsign ?? pk.slice(0, 8),
+            inputs: inputs.slice(),
+          }));
+          this.setRoundsHistory.push({
+            round: this.setRoundsHistory.length + 1,
+            seed: this.activeRoundSeed,
+            ruleset_json: this.activeRoundRulesetJson,
+            winner: roundWinner ? (this.players.get(roundWinner)?.callsign ?? roundWinner.slice(0, 8)) : undefined,
+            players: playersArr,
+          });
+          if (this.setRoundsHistory.length > 30) this.setRoundsHistory.shift();
+        }
 
         if (matchWinner) {
           const iWon = matchWinner === this.identity.pubkeyHex;
@@ -1382,6 +1435,9 @@ export class MultiplayerController {
   ): void {
     const entry = this.opponentGames.get(pubkey);
     if (!entry) return;
+    // Record remote player input for multi-player `/savereplay`
+    const peerBuf = this.activeRoundInputs.get(pubkey);
+    if (peerBuf) peerBuf.push(bits);
     // Apply exact same incoming garbage on exact same tick -> zero garbage desync!
     if (garbageQueued > 0) {
       entry.game.queue_garbage(garbageQueued);
@@ -1454,7 +1510,6 @@ export class MultiplayerController {
     entry.card.classList.toggle("eliminated", snap.status === "topped_out");
     renderGame(entry.ctx, snap, this.host.getRuleset(), entry.compact);
     if (pubkey === this.remotePubkey || this.opponentGames.size === 1) {
-      renderGame(this.oppCtx, snap, this.host.getRuleset(), true);
       const wpEl = document.getElementById("mp-winprob-badge");
       if (wpEl && this.roundActive) {
         let oppH = 0;
@@ -1485,6 +1540,29 @@ export class MultiplayerController {
         wpEl.style.display = "block";
       }
     }
+  }
+
+  private async saveVersusSetReplay(): Promise<void> {
+    if (this.setRoundsHistory.length === 0) {
+      this.log("No completed versus rounds yet to save.");
+      return;
+    }
+    const payload = {
+      schema_version: 2,
+      kind: "versus_set",
+      room_id: this.roomId,
+      first_to: this.firstTo,
+      saved_at: new Date().toISOString(),
+      rounds: this.setRoundsHistory,
+    };
+    const blob = await encodeAltftReplay(JSON.stringify(payload));
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `alt-f-tetra-vs-${this.roomId}-${this.setRoundsHistory.length}rounds-${Date.now()}.altftreplay`;
+    a.click();
+    URL.revokeObjectURL(url);
+    this.log(`Saved ${this.setRoundsHistory.length}-round versus replay (.altftreplay)!`);
   }
 
   private renderAllOpponents(): void {

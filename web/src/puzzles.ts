@@ -1,5 +1,6 @@
 import { BUILTIN_RULESETS } from "./rulesets";
 import {
+  REVERSE_PIECE_SHAPES,
   generateReverseUnbuiltPuzzle,
   type ReverseGoalMode,
   type SolutionStep,
@@ -289,8 +290,130 @@ export function verifyPuzzleBuildable(puzzle: PuzzleDef): PuzzleBuildabilityRepo
       return { buildable: false, reason: "Queue order not reachable with current Hold setting", verifiedSteps: 0 };
     }
   }
+  // BFS Kick-Reachability & Forward Simulation Verification on solutionSteps!
+  if (puzzle.solutionSteps && puzzle.solutionSteps.length > 0) {
+    const h = 20;
+    const grid: number[][] = Array.from({ length: h }, () => Array(w).fill(0));
+    const initLen = puzzle.initialBoard.length;
+    for (let r = 0; r < initLen; r++) {
+      const y = initLen - 1 - r;
+      if (y < 0 || y >= h) continue;
+      const rowStr = puzzle.initialBoard[r];
+      for (let x = 0; x < w; x++) {
+        const ch = rowStr[x] ?? ".";
+        grid[y][x] = ch !== "." && ch !== " " ? 1 : 0;
+      }
+    }
+    const canFit = (cells: [number, number][], ox: number, oy: number) =>
+      cells.every(([dx, dy]) => {
+        const cx = ox + dx, cy = oy + dy;
+        return cx >= 0 && cx < w && cy >= 0 && cy < h && grid[cy][cx] === 0;
+      });
+    for (const step of puzzle.solutionSteps) {
+      const shapes = REVERSE_PIECE_SHAPES[step.piece];
+      if (!shapes) continue;
+      const cells = shapes[step.ori % shapes.length];
+      if (!canFit(cells, step.x, step.y)) {
+        return { buildable: false, reason: `Step ${step.piece} collides with board`, verifiedSteps: 0 };
+      }
+      // BFS reachability check from spawn row (y = h - 3) allowing horizontal slides, drops, & kicks
+      const visited = new Set<number>();
+      const queue: [number, number][] = [];
+      for (let sx = 0; sx < w; sx++) {
+        if (canFit(cells, sx, h - 3)) {
+          visited.add(((h - 3) << 6) | sx);
+          queue.push([sx, h - 3]);
+        }
+      }
+      let reachable = false;
+      while (queue.length > 0) {
+        const [cx, cy] = queue.shift()!;
+        if (cx === step.x && cy === step.y) {
+          reachable = true;
+          break;
+        }
+        for (const [nx, ny] of [[cx - 1, cy], [cx + 1, cy], [cx, cy - 1]]) {
+          if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+          const k = (ny << 6) | nx;
+          if (!visited.has(k) && canFit(cells, nx, ny)) {
+            visited.add(k);
+            queue.push([nx, ny]);
+          }
+        }
+      }
+      // Allow SRS/SRS+ spin kick into 1-cell tucked pockets even when straight-orientation BFS is blocked
+      const nearReachable =
+        reachable ||
+        [[-1, 0], [1, 0], [0, 1], [0, 2], [-1, 1], [1, 1]].some(([kx, ky]) =>
+          visited.has(((step.y + ky) << 6) | (step.x + kx))
+        );
+      if (!nearReachable) {
+        return { buildable: false, reason: `Step ${step.piece} unreachable by BFS/kick`, verifiedSteps: 0 };
+      }
+      for (const [dx, dy] of cells) grid[step.y + dy][step.x + dx] = 1;
+      for (let y = 0; y < h; y++) {
+        if (grid[y].every((v) => v !== 0)) {
+          grid.splice(y, 1);
+          grid.push(Array(w).fill(0));
+          y--;
+        }
+      }
+    }
+  }
+
   const steps = puzzle.solutionOrder?.length || puzzle.fixedQueue.length || puzzle.parPieces;
-  return { buildable: true, reason: `Verified buildable (${steps} steps)`, verifiedSteps: steps };
+  return { buildable: true, reason: `BFS-Verified (${steps} steps)`, verifiedSteps: steps };
+}
+
+/**
+ * 3-Tier Interactive Hint Ladder:
+ * - Tier 1: Which piece goes next (and whether Hold is needed)
+ * - Tier 2: Target column & rotation orientation
+ * - Tier 3: Exact ghost placement outline enabled on board!
+ */
+export function getPuzzleTieredHint(
+  puzzle: PuzzleDef,
+  tier: 1 | 2 | 3,
+  placedCount: number
+): { text: string; showGhost: boolean } {
+  const step = puzzle.solutionSteps?.[placedCount];
+  const orderPiece = puzzle.solutionOrder?.[placedCount];
+  const rotLabels = ["0°", "CW", "180°", "CCW"];
+  if (tier === 1) {
+    const p = step?.piece ?? orderPiece ?? puzzle.fixedQueue[placedCount] ?? "?";
+    const needHold =
+      puzzle.allowHold &&
+      puzzle.fixedQueue[placedCount] &&
+      puzzle.fixedQueue[placedCount] !== p;
+    return {
+      text: `Hint 1/3: Place ${p}${needHold ? " (use Hold!)" : ""} next.`,
+      showGhost: false,
+    };
+  }
+  if (tier === 2 && step) {
+    return {
+      text: `Hint 2/3: ${step.piece} → Col ${step.x + 1} (${rotLabels[step.ori % 4] ?? "0°"})`,
+      showGhost: false,
+    };
+  }
+  return {
+    text: step
+      ? `Hint 3/3: Ghost shown — ${step.piece} @ Col ${step.x + 1}, Row ${step.y + 1}`
+      : `Hint 3/3: Order → ${(puzzle.solutionOrder ?? puzzle.fixedQueue).join(" → ")}`,
+    showGhost: true,
+  };
+}
+
+/** Exports saved puzzles as a shareable `.altftpuz` JSON pack. */
+export function exportPuzzlePackJson(puzzles: PuzzleDef[]): string {
+  return JSON.stringify({ format: "altftpuz", version: 1, puzzles }, null, 2);
+}
+
+/** Imports puzzles from a `.altftpuz` pack string. */
+export function importPuzzlePackJson(raw: string): PuzzleDef[] {
+  const parsed = JSON.parse(raw) as { puzzles?: PuzzleDef[] } | PuzzleDef[];
+  const list = Array.isArray(parsed) ? parsed : (parsed.puzzles ?? []);
+  return list.filter((p) => p && typeof p.title === "string" && Array.isArray(p.initialBoard));
 }
 
 export interface PuzzleStats {

@@ -13,6 +13,10 @@ export class WasmGame {
   snapshot_json(): string;
   set_board_cell(x: number, y: number, val: number): void;
   set_queue_json(names_json: string): void;
+  /**
+   * Refreshes internal WASM linear-memory cell buffer and returns length for zero-copy `Uint16Array` views.
+   */
+  sync_cells_u16(): number;
   set_hold_by_name(name: string): void;
   static new_with_scenario(ruleset_json: string, seed_hex: string, scenario_json: string): WasmGame;
   set_active_by_name(name: string): void;
@@ -23,6 +27,10 @@ export class WasmGame {
   constructor(ruleset_json: string, seed_hex: string);
   step(input_bits: number): string;
   tick(): bigint;
+  /**
+   * Raw pointer into WASM linear memory for zero-copy JS `Uint16Array` views.
+   */
+  cells_ptr(): number;
 }
 export class WasmInputTranslator {
   free(): void;
@@ -42,6 +50,7 @@ export interface InitOutput {
   readonly hash_ruleset: (a: number, b: number) => [number, number, number, number];
   readonly validate_ruleset: (a: number, b: number) => [number, number, number, number];
   readonly verify_replay: (a: number, b: number) => [number, number, number, number];
+  readonly wasmgame_cells_ptr: (a: number) => number;
   readonly wasmgame_clear_board: (a: number) => void;
   readonly wasmgame_new: (a: number, b: number, c: number, d: number) => [number, number, number];
   readonly wasmgame_new_with_scenario: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
@@ -55,6 +64,7 @@ export interface InitOutput {
   readonly wasmgame_snapshot_json: (a: number) => [number, number, number, number];
   readonly wasmgame_state_hash: (a: number) => [number, number];
   readonly wasmgame_step: (a: number, b: number) => [number, number, number, number];
+  readonly wasmgame_sync_cells_u16: (a: number) => number;
   readonly wasmgame_tick: (a: number) => bigint;
   readonly wasminputtranslator_new: (a: number, b: number) => [number, number, number];
   readonly wasminputtranslator_on_piece_lock: (a: number) => void;

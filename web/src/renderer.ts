@@ -203,6 +203,10 @@ function formatHudStat(key: string, snap: RenderSnapshot, ruleset: Ruleset): [st
       return ["COMBO", String(Math.max(0, snap.combo))];
     case "attack":
       return ["ATTACK", String(snap.stats.attack_sent)];
+    case "apm": {
+      const apm = secs > 1 ? (snap.stats.attack_sent / secs) * 60 : 0;
+      return ["APM", apm.toFixed(1)];
+    }
     default:
       return null;
   }
@@ -560,7 +564,8 @@ export function renderGame(
       ctx.fillStyle = "#38bdf8";
       ctx.font = "bold 10px 'JetBrains Mono', monospace";
       ctx.textAlign = "left";
-      ctx.fillText(`BLUEPRINT #${(snap.colored_setups_completed ?? 0) + 1}`, holdX + 6, bpY + 13);
+      const tierStars = "★".repeat(Math.max(1, Math.min(6, snap.colored_setup_tier ?? 1)));
+      ctx.fillText(`BP #${(snap.colored_setups_completed ?? 0) + 1} ${tierStars}`, holdX + 6, bpY + 13);
 
       let maxDx = 0;
       let maxDy = 0;

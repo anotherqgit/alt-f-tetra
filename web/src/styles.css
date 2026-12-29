@@ -40,17 +40,6 @@ body.has-custom-bg {
   background-position: center;
 }
 
-.bg-grid-fx {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
-  background-size: 42px 42px;
-  z-index: 0;
-}
-
 #app {
   position: relative;
   z-index: 1;
@@ -1862,4 +1851,38 @@ code {
   color: var(--muted);
   text-transform: uppercase;
   margin: 10px 0 5px 0;
+}
+
+/* 105-Metric Advanced Replay Stats Grid */
+.replay-adv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.replay-stat-cat {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  background: var(--surface-2);
+}
+
+.replay-stat-cat h4 {
+  margin: 0 0 6px 0;
+  font-family: var(--font-display);
+  font-size: 11px;
+  color: #38bdf8;
+}
+
+.replay-stat-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  padding: 2px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.replay-stat-row span:last-child {
+  font-family: var(--font-mono);
+  color: #ffffff;
 }

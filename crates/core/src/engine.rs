@@ -205,6 +205,7 @@ pub struct GameState {
     pub arrangements_completed: u32,
     pub arrangement_cells: Vec<(usize, usize)>,
     pub colored_setups_completed: u32,
+    pub colored_setup_tier: u8,
     pub colored_setup_cells: Vec<(usize, usize, u16)>,
     pub hazard_col: i32,
     pub solar_flare_ticks: u32,
@@ -334,6 +335,7 @@ impl GameState {
             arrangements_completed: 0,
             arrangement_cells: Vec::new(),
             colored_setups_completed: 0,
+            colored_setup_tier: 1,
             colored_setup_cells: Vec::new(),
             hazard_col: -1,
             solar_flare_ticks: 0,
@@ -366,60 +368,42 @@ impl GameState {
         Ok(state)
     }
 
-    /// Deterministically picks the next colored premade piece setup (searched anywhere on the board!).
-    /// Piece indices follow standard 7-piece order: 0=I, 1=O, 2=T, 3=S, 4=Z, 5=J, 6=L.
+    /// Deterministically picks the next colored premade piece setup from the 670 data-driven blueprints
+    /// in `rulesets/blueprints.json`, progressing across 6 Star Tiers (★ to ★★★★★★)!
     fn generate_next_colored_setup(&mut self) {
+        #[derive(Deserialize)]
+        struct BlueprintEntry {
+            tier: u8,
+            cells: Vec<(usize, usize, u16)>,
+        }
+        const BLUEPRINTS_JSON: &str = include_str!("../../../rulesets/blueprints.json");
+
         let num_pieces = self.ruleset.pieces.len() as u16;
         if num_pieces < 7 || self.board.width < 4 || self.board.height < 6 {
             self.colored_setup_cells.clear();
             return;
         }
-        let level = self.colored_setups_completed;
-        let tier1: &[&[(usize, usize, u16)]] = &[
-            // J + L flat 4x2 Arch (J=5, L=6)
-            &[
-                (0, 0, 5), (1, 0, 5), (2, 0, 5), (0, 1, 5),
-                (1, 1, 6), (2, 1, 6), (3, 1, 6), (3, 0, 6),
-            ],
-            // I flat base + O centered pedestal (I=0, O=1)
-            &[
-                (0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0),
-                (1, 1, 1), (2, 1, 1), (1, 2, 1), (2, 2, 1),
-            ],
-            // S + Z Twin Lock (S=3, Z=4)
-            &[
-                (0, 0, 3), (1, 0, 3), (1, 1, 3), (2, 1, 3),
-                (2, 0, 4), (3, 0, 4), (1, 2, 4), (2, 2, 4),
-            ],
-            // T + O Pillar (T=2, O=1)
-            &[
-                (0, 0, 2), (1, 0, 2), (2, 0, 2), (1, 1, 2),
-                (2, 1, 1), (3, 1, 1), (2, 2, 1), (3, 2, 1),
-            ],
+        let target_tier = ((self.colored_setups_completed / 2) + 1).min(6) as u8;
+        self.colored_setup_tier = target_tier;
+
+        if let Ok(all) = serde_json::from_str::<Vec<BlueprintEntry>>(BLUEPRINTS_JSON) {
+            let matching: Vec<&BlueprintEntry> =
+                all.iter().filter(|b| b.tier == target_tier).collect();
+            let pool = if matching.is_empty() {
+                all.iter().collect::<Vec<_>>()
+            } else {
+                matching
+            };
+            if !pool.is_empty() {
+                let idx = (self.piece_rng.gen_range(pool.len() as u32) as usize) % pool.len();
+                self.colored_setup_cells = pool[idx].cells.clone();
+                return;
+            }
+        }
+        self.colored_setup_cells = alloc::vec![
+            (0, 0, 5), (1, 0, 5), (2, 0, 5), (0, 1, 5),
+            (1, 1, 6), (2, 1, 6), (3, 1, 6), (3, 0, 6),
         ];
-        let tier2: &[&[(usize, usize, u16)]] = &[
-            // Classic J + L + T TSD Pocket Base (J=5, L=6, T=2)
-            &[
-                (0, 0, 5), (0, 1, 5), (1, 0, 5), (2, 0, 5),
-                (3, 0, 6), (3, 1, 6), (2, 1, 6), (1, 1, 6),
-                (0, 2, 2), (1, 2, 2), (2, 2, 2), (1, 3, 2),
-            ],
-            // O + J + L 4x3 Fortress (O=1, J=5, L=6)
-            &[
-                (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1),
-                (2, 0, 6), (3, 0, 6), (2, 1, 6), (2, 2, 6),
-                (0, 2, 5), (1, 2, 5), (3, 1, 5), (3, 2, 5),
-            ],
-            // I + S + Z Step Bridge (I=0, S=3, Z=4)
-            &[
-                (0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0),
-                (0, 1, 3), (1, 1, 3), (1, 2, 3), (2, 2, 3),
-                (2, 1, 4), (3, 1, 4), (3, 2, 4), (4, 2, 4),
-            ],
-        ];
-        let pool = if level < 3 { tier1 } else { tier2 };
-        let idx = (self.piece_rng.gen_range(pool.len() as u32) as usize) % pool.len();
-        self.colored_setup_cells = pool[idx].to_vec();
     }
 
     /// Deterministically generates the next escalating piece arrangement blueprint.

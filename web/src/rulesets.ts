@@ -17,8 +17,86 @@ import randomizerChaos from "../../rulesets/randomizer-chaos.json";
 import { sha256Hex } from "./identity";
 import type { Ruleset, ScenarioConfig, SoloModeId } from "./types";
 
+function makeRegularRulesets(): Record<string, Ruleset> {
+  const base = standardModern as unknown as Ruleset;
+
+  const guideline = structuredClone(base);
+  guideline.name = "Guideline Classic";
+  guideline.rotation = { kick_table: { type: "srs" }, allow_180: false, spin_detection: "t_spin_3_corner" };
+  guideline.next_queue_size = 5;
+  guideline.combat.garbage_messiness = 0;
+  guideline.combat.garbage_delay_ticks = 30;
+  guideline.lock = { lock_delay_ticks: 30, reset_mode: "move_reset", max_lock_resets: 15 };
+  guideline.mechanics = {
+    ...(guideline.mechanics ?? {}),
+    enforce_handling: true,
+    enforced_das_ticks: 10,
+    enforced_arr_ticks: 2,
+    enforced_sdf: 20,
+  };
+  guideline.hud_stats = ["time", "lines", "apm", "pps", "b2b", "combo"];
+
+  const quickdraw = structuredClone(base);
+  quickdraw.name = "Quick-Draw Modern";
+  quickdraw.rotation = { kick_table: { type: "srs_plus" }, allow_180: true, spin_detection: "t_spin_plus_all_spin" };
+  quickdraw.lock = { lock_delay_ticks: 20, reset_mode: "move_reset", max_lock_resets: 15 };
+  quickdraw.combat.garbage_delay_ticks = 20;
+  quickdraw.combat.garbage_messiness = 10;
+  quickdraw.hud_stats = ["time", "lines", "apm", "pps", "b2b", "combo"];
+
+  const tgm = structuredClone(base);
+  tgm.name = "TGM Arcade";
+  tgm.rotation = { kick_table: { type: "tgm3_ars" }, allow_180: false, spin_detection: "none" };
+  tgm.randomizer = { type: "tgm_strict" };
+  tgm.hold = { enabled: false, allow_infinite: false };
+  tgm.next_queue_size = 3;
+  tgm.lock = { lock_delay_ticks: 30, reset_mode: "step_reset", max_lock_resets: 15 };
+  tgm.gravity.curve = [
+    { at: 0, rows_per_tick: 1024 },
+    { at: 30, rows_per_tick: 8192 },
+    { at: 60, rows_per_tick: 65536 },
+    { at: 100, rows_per_tick: 1310720 },
+  ];
+
+  const comboLite = structuredClone(base);
+  comboLite.name = "Combo-Lite Clean";
+  comboLite.rotation = { kick_table: { type: "srs_plus" }, allow_180: true, spin_detection: "t_spin_3_corner" };
+  comboLite.combat.combo_table = [0, 0, 1, 1, 1, 2, 2, 2, 3];
+  comboLite.combat.garbage_messiness = 20;
+  comboLite.combat.messiness_per_attack = true;
+  comboLite.hud_stats = ["time", "lines", "apm", "pps", "b2b", "combo"];
+
+  const marathon = structuredClone(base);
+  marathon.name = "Marathon Endurance (150L)";
+  marathon.win_condition = { type: "sprint_lines", target_lines: 150 };
+  marathon.gravity.curve = [
+    { at: 0, rows_per_tick: 1092 },
+    { at: 20, rows_per_tick: 2184 },
+    { at: 40, rows_per_tick: 4368 },
+    { at: 60, rows_per_tick: 8738 },
+    { at: 80, rows_per_tick: 17476 },
+    { at: 100, rows_per_tick: 34952 },
+    { at: 120, rows_per_tick: 65536 },
+    { at: 140, rows_per_tick: 262144 },
+  ];
+
+  return {
+    "guideline-classic": guideline,
+    "quickdraw-modern": quickdraw,
+    "tgm-arcade": tgm,
+    "combo-lite": comboLite,
+    "marathon-endurance": marathon,
+  };
+}
+
+const modernWithApm = structuredClone(standardModern as unknown as Ruleset);
+modernWithApm.hud_stats = ["time", "lines", "apm", "pps", "b2b", "combo"];
+const tlWithApm = structuredClone(tetraLeagueS2 as unknown as Ruleset);
+tlWithApm.hud_stats = ["time", "lines", "apm", "pps", "b2b", "combo"];
+
 export const BUILTIN_RULESETS: Record<string, Ruleset> = {
-  "standard-modern": standardModern as unknown as Ruleset,
+  "standard-modern": modernWithApm,
+  ...makeRegularRulesets(),
   "classic-heavy": classicHeavy as unknown as Ruleset,
   "pentomino-chaos": pentominoChaos as unknown as Ruleset,
   "cylinder-wrap": cylinderWrap as unknown as Ruleset,
@@ -31,7 +109,7 @@ export const BUILTIN_RULESETS: Record<string, Ruleset> = {
   "rhythm-pulse": rhythmPulse as unknown as Ruleset,
   "chaos-decay": chaosDecay as unknown as Ruleset,
   "zero-rot-sculptor": zeroRotSculptor as unknown as Ruleset,
-  "tetra-league-s2": tetraLeagueS2 as unknown as Ruleset,
+  "tetra-league-s2": tlWithApm,
   "four-wide": fourWide as unknown as Ruleset,
   "randomizer-chaos": randomizerChaos as unknown as Ruleset,
 };
@@ -58,10 +136,11 @@ export async function encodeRulesetUrlHash(rulesetJson: string): Promise<string>
   if (typeof CompressionStream !== "undefined") {
     try {
       const cs = new CompressionStream("deflate-raw");
+      const readPromise = new Response(cs.readable).arrayBuffer();
       const writer = cs.writable.getWriter();
       await writer.write(raw);
       await writer.close();
-      const buf = await new Response(cs.readable).arrayBuffer();
+      const buf = await readPromise;
       return `#rsz=${bytesToBase64Url(new Uint8Array(buf))}`;
     } catch {
       // fall back to uncompressed
@@ -76,11 +155,12 @@ export async function decodeRulesetFromUrlHash(hash: string): Promise<string | n
     try {
       const compressed = base64UrlToBytes(hash.slice("#rsz=".length));
       const ds = new DecompressionStream("deflate-raw");
+      const readPromise = new Response(ds.readable).arrayBuffer();
       const writer = ds.writable.getWriter();
       const copy = new Uint8Array(compressed);
       await writer.write(copy);
       await writer.close();
-      const buf = await new Response(ds.readable).arrayBuffer();
+      const buf = await readPromise;
       return new TextDecoder().decode(buf);
     } catch {
       return null;

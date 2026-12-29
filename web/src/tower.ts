@@ -12,16 +12,19 @@ export interface TowerFloor {
 }
 
 export type TowerModCategory =
-  | "Gravity & Speed"
-  | "Board & Vision"
-  | "Combat & Garbage"
-  | "Pieces & Rules";
+  | "Velocity Spire"
+  | "Phantom Observatory"
+  | "Siege Arsenal"
+  | "Polyomino Alchemy";
 
 export interface TowerMod {
   id: string;
   code: string;
   name: string;
   category: TowerModCategory;
+  tier: 1 | 2 | 3 | 4;
+  parentId?: string;
+  shardCost: number;
   description: string;
   altitudeMult: number;
   hardMod?: boolean;
@@ -30,10 +33,10 @@ export interface TowerMod {
 }
 
 export const TOWER_MOD_CATEGORIES: TowerModCategory[] = [
-  "Gravity & Speed",
-  "Board & Vision",
-  "Combat & Garbage",
-  "Pieces & Rules",
+  "Velocity Spire",
+  "Phantom Observatory",
+  "Siege Arsenal",
+  "Polyomino Alchemy",
 ];
 
 /** 14 Balanced ALT-TOWER Floors (Cylinder Rift removed, smoother mid-tower curve). */
@@ -122,13 +125,13 @@ export const TOWER_FLOORS: TowerFloor[] = [
     minAltitude: 920,
     trackId: "bit-shift",
     trackLabel: "Bit Shift",
-    summary: "Glowing Blueprints to craft + ALTRS O-Spin + Special Pieces.",
+    summary: "Colored Blueprints + ALTRS O-Spin + Special Pieces.",
     applyFloorMechanics: (rs) => {
       rs.rotation.kick_table = { type: "altrs" };
       rs.mechanics = {
         ...(rs.mechanics ?? {}),
         garbage_rises_per_n_ticks: 380,
-        arrangement_mode: true,
+        colored_setup_mode: true,
         o_spin_morph: true,
         special_pieces_chance_pct: 14,
       };
@@ -275,286 +278,356 @@ export const TOWER_FLOORS: TowerFloor[] = [
 ];
 
 /**
- * 22 Floor-Scaled Quickplay Mods grouped by similarity (NO hard-numbered fixed thresholds — scales cleanly with Floor!).
+ * 50 Floor-Scaled Quickplay Mods organized into a 4-Branch Tech Tree (Tier 1..4).
  */
 export const TOWER_MODS: TowerMod[] = [
-  // --- GRAVITY & SPEED ---
+  // ==================== BRANCH A: VELOCITY SPIRE (13) ====================
   {
-    id: "expert",
-    code: "EX",
-    name: "Escalating Gravity",
-    category: "Gravity & Speed",
-    description: "Fall speed & garbage pace scale up smoothly with every floor.",
-    altitudeMult: 1.2,
-    hardMod: true,
-    applyMod: (rs, floor) => {
-      rs.gravity.curve = [{ at: 0, rows_per_tick: Math.min(1310720, 8192 + floor * 10240) }];
+    id: "expert", code: "EX", name: "Escalating Gravity", category: "Velocity Spire", tier: 1, shardCost: 0,
+    description: "Fall speed & garbage pace scale smoothly with every floor.", altitudeMult: 1.18, hardMod: true,
+    applyMod: (rs, f) => {
+      rs.gravity.curve = [{ at: 0, rows_per_tick: Math.min(1310720, 8192 + f * 10240) }];
       const cur = Number(rs.mechanics?.garbage_rises_per_n_ticks ?? 440);
+      rs.mechanics = { ...(rs.mechanics ?? {}), garbage_rises_per_n_ticks: Math.max(145, Math.floor(cur * Math.max(0.7, 0.94 - f * 0.018))) };
+    },
+  },
+  {
+    id: "combo-accel", code: "CA", name: "Combo Overclock", category: "Velocity Spire", tier: 1, shardCost: 0,
+    description: "Gravity multiplies while holding an active combo.", altitudeMult: 1.1,
+    applyMod: (rs) => { rs.mechanics = { ...(rs.mechanics ?? {}), double_gravity_on_combo: true }; },
+  },
+  {
+    id: "grav-pulse", code: "GP", name: "Gravity Pulse", category: "Velocity Spire", tier: 1, shardCost: 0,
+    description: "Alternates 0G float and high-G snap on a floor-scaled cycle.", altitudeMult: 1.12,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), gravity_pulse_interval_ticks: Math.max(240, 620 - f * 26) }; },
+  },
+  {
+    id: "fast-lock", code: "FL", name: "Micro-Lock", category: "Velocity Spire", tier: 2, parentId: "expert", shardCost: 15,
+    description: "Lock delay tightens progressively on higher floors.", altitudeMult: 1.18, hardMod: true,
+    applyMod: (rs, f) => { rs.lock.lock_delay_ticks = Math.max(10, 26 - f); },
+  },
+  {
+    id: "lock-shrink", code: "LS", name: "Shrinking Lock", category: "Velocity Spire", tier: 2, parentId: "fast-lock", shardCost: 15,
+    description: "Lock delay trims down as you clear lines on each floor.", altitudeMult: 1.14,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), lock_delay_shrink_per_10_lines: f >= 8 ? 3 : 2 }; },
+  },
+  {
+    id: "anti-stall", code: "ST", name: "Keep Moving", category: "Velocity Spire", tier: 2, parentId: "expert", shardCost: 15,
+    description: "Stall-pressure timer scales down smoothly by floor.", altitudeMult: 1.16, hardMod: true,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), stall_pressure_ticks: Math.max(210, 660 - f * 32) }; },
+  },
+  {
+    id: "heavy-oi", code: "WT", name: "Heavy O/I Weights", category: "Velocity Spire", tier: 2, parentId: "grav-pulse", shardCost: 15,
+    description: "O and I pieces fall significantly faster than normal.", altitudeMult: 1.12,
+    applyMod: (rs) => { rs.mechanics = { ...(rs.mechanics ?? {}), heavy_piece_weights: true }; },
+  },
+  {
+    id: "no-soft-drop", code: "NS", name: "No Soft Drop", category: "Velocity Spire", tier: 3, parentId: "fast-lock", shardCost: 35,
+    description: "Disables soft drop; hard drop and natural gravity only.", altitudeMult: 1.2, hardMod: true,
+    applyMod: (rs) => { rs.mechanics = { ...(rs.mechanics ?? {}), no_soft_drop: true }; },
+  },
+  {
+    id: "rhythm-bpm", code: "BP", name: "Rhythm Beat Drop", category: "Velocity Spire", tier: 3, parentId: "anti-stall", shardCost: 35,
+    description: "Pieces auto-drop on a floor-scaled rhythmic pulse.", altitudeMult: 1.22, hardMod: true,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), bpm_auto_drop_ticks: Math.max(45, 115 - f * 5) }; },
+  },
+  {
+    id: "finesse-toll", code: "FT", name: "Strict Finesse Toll", category: "Velocity Spire", tier: 3, parentId: "combo-accel", shardCost: 35,
+    description: "Excessive moves per piece queue penalty garbage on upper floors.", altitudeMult: 1.2, hardMod: true,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), finesse_penalty_max_moves: Math.max(4, 8 - Math.floor(f / 4)) }; },
+  },
+  {
+    id: "momentum-slide", code: "SL", name: "Slippery Momentum", category: "Velocity Spire", tier: 3, parentId: "heavy-oi", shardCost: 30,
+    description: "Ice slide momentum carries extra movement on taps.", altitudeMult: 1.16,
+    applyMod: (rs) => { rs.mechanics = { ...(rs.mechanics ?? {}), slippery_floor: true }; },
+  },
+  {
+    id: "snap-20g", code: "20G", name: "Instant 20G Snap", category: "Velocity Spire", tier: 4, parentId: "no-soft-drop", shardCost: 70,
+    description: "Capstone: Instant 20G gravity from Floor 1.", altitudeMult: 1.32, hardMod: true,
+    applyMod: (rs) => { rs.gravity.curve = [{ at: 0, rows_per_tick: 1310720 }]; },
+  },
+  {
+    id: "singularity-mod", code: "SG", name: "Singularity Floor", category: "Velocity Spire", tier: 4, parentId: "rhythm-bpm", shardCost: 70,
+    description: "Capstone: A slow black-hole row deletes bottom rows past mid-climb.", altitudeMult: 1.28, hardMod: true,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), singularity_start_ticks: Math.max(1200, 4200 - f * 200) }; },
+  },
+
+  // ==================== BRANCH B: PHANTOM OBSERVATORY (12) ====================
+  {
+    id: "no-ghost", code: "NG", name: "No Ghost", category: "Phantom Observatory", tier: 1, shardCost: 0,
+    description: "Hides the landing ghost shadow.", altitudeMult: 1.12,
+    applyMod: (rs) => { rs.mechanics = { ...(rs.mechanics ?? {}), ghost_disabled: true }; },
+  },
+  {
+    id: "sticky-walls", code: "SW", name: "Sticky & Bounce Walls", category: "Phantom Observatory", tier: 1, shardCost: 0,
+    description: "Walls slow gravity on contact and wall-slams bounce slightly.", altitudeMult: 1.1,
+    applyMod: (rs) => { rs.mechanics = { ...(rs.mechanics ?? {}), sticky_walls: true, wall_bounce_on_sonic: true }; },
+  },
+  {
+    id: "blind-next", code: "BN", name: "Blind Next", category: "Phantom Observatory", tier: 2, parentId: "no-ghost", shardCost: 15,
+    description: "Hides the upcoming Next piece preview.", altitudeMult: 1.18, hardMod: true,
+    applyMod: (rs) => { rs.mechanics = { ...(rs.mechanics ?? {}), blind_next_queue: true }; },
+  },
+  {
+    id: "decay", code: "DC", name: "Fragile Decay", category: "Phantom Observatory", tier: 2, parentId: "no-ghost", shardCost: 15,
+    description: "Old locked blocks fade away over time (scales with floor).", altitudeMult: 1.14,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), decay_after_locks: Math.max(14, 34 - f) }; },
+  },
+  {
+    id: "quake-mod", code: "QK", name: "Earthquake Shift", category: "Phantom Observatory", tier: 2, parentId: "sticky-walls", shardCost: 15,
+    description: "Shifts the stack sideways periodically (scales with floor).", altitudeMult: 1.15,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), quake_shift_every_n_pieces: Math.max(7, 18 - Math.floor(f * 0.7)) }; },
+  },
+  {
+    id: "blackout-garb", code: "BG", name: "Stealth Garbage", category: "Phantom Observatory", tier: 2, parentId: "sticky-walls", shardCost: 15,
+    description: "Stealth hidden-hole garbage scales up with floor.", altitudeMult: 1.14,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), stealth_garbage_chance_pct: Math.min(60, 15 + f * 3) }; },
+  },
+  {
+    id: "mirror-chaos", code: "MC", name: "Mirror Flip", category: "Phantom Observatory", tier: 3, parentId: "quake-mod", shardCost: 35,
+    description: "Periodically mirrors the board horizontally (scales with floor).", altitudeMult: 1.18, hardMod: true,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), flip_board_every_n_pieces: Math.max(10, 26 - f) }; },
+  },
+  {
+    id: "phantom-fade", code: "PF", name: "Phantom Fade", category: "Phantom Observatory", tier: 3, parentId: "blind-next", shardCost: 35,
+    description: "Locked stack turns invisible after a floor-scaled delay.", altitudeMult: 1.24, hardMod: true,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), invisible_after_ticks: Math.max(30, 140 - f * 7) }; },
+  },
+  {
+    id: "rising-ceil", code: "RC", name: "Rising Ceiling", category: "Phantom Observatory", tier: 3, parentId: "decay", shardCost: 35,
+    description: "Ceiling gradually drops unless you keep clearing lines.", altitudeMult: 1.2, hardMod: true,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), shrink_ceiling_interval_ticks: Math.max(420, 960 - f * 35) }; },
+  },
+  {
+    id: "reverse-ctrl", code: "RV", name: "Mirrored Controls", category: "Phantom Observatory", tier: 3, parentId: "mirror-chaos", shardCost: 40,
+    description: "Left/Right controls periodically flip on a floor-scaled cadence.", altitudeMult: 1.22, hardMod: true,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), reverse_controls_every_n_pieces: Math.max(6, 16 - Math.floor(f * 0.6)) }; },
+  },
+  {
+    id: "twin-wells-mod", code: "TW", name: "Twin Wells", category: "Phantom Observatory", tier: 4, parentId: "rising-ceil", shardCost: 70,
+    description: "Capstone: Indestructible center divider splits the board in two.", altitudeMult: 1.28, hardMod: true,
+    applyMod: (rs) => { rs.mechanics = { ...(rs.mechanics ?? {}), split_column: 5 }; },
+  },
+  {
+    id: "total-eclipse", code: "EC", name: "Total Eclipse", category: "Phantom Observatory", tier: 4, parentId: "phantom-fade", shardCost: 70,
+    description: "Capstone: No Ghost + Blind Next + Rapid Invisible Stack.", altitudeMult: 1.38, hardMod: true,
+    applyMod: (rs, f) => {
       rs.mechanics = {
         ...(rs.mechanics ?? {}),
-        garbage_rises_per_n_ticks: Math.max(145, Math.floor(cur * Math.max(0.7, 0.94 - floor * 0.018))),
+        ghost_disabled: true,
+        blind_next_queue: true,
+        invisible_after_ticks: Math.max(20, 90 - f * 5),
       };
     },
   },
-  {
-    id: "fast-lock",
-    code: "FL",
-    name: "Quick Lock",
-    category: "Gravity & Speed",
-    description: "Lock delay tightens progressively as you climb higher floors.",
-    altitudeMult: 1.18,
-    hardMod: true,
-    applyMod: (rs, floor) => {
-      rs.lock.lock_delay_ticks = Math.max(10, 26 - floor);
-    },
-  },
-  {
-    id: "lock-shrink",
-    code: "LS",
-    name: "Shrinking Lock",
-    category: "Gravity & Speed",
-    description: "Lock delay gradually trims down as you clear lines on each floor.",
-    altitudeMult: 1.14,
-    applyMod: (rs, floor) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), lock_delay_shrink_per_10_lines: floor >= 8 ? 3 : 2 };
-    },
-  },
-  {
-    id: "combo-accel",
-    code: "CA",
-    name: "Combo Speedup",
-    category: "Gravity & Speed",
-    description: "Gravity surges whenever you hold an active combo.",
-    altitudeMult: 1.1,
-    applyMod: (rs) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), double_gravity_on_combo: true };
-    },
-  },
-  {
-    id: "grav-pulse",
-    code: "GP",
-    name: "Gravity Pulse",
-    category: "Gravity & Speed",
-    description: "Alternates between floaty 0G and fast drop—pulse rate scales with floor.",
-    altitudeMult: 1.14,
-    applyMod: (rs, floor) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), gravity_pulse_interval_ticks: Math.max(240, 620 - floor * 26) };
-    },
-  },
-  {
-    id: "anti-stall",
-    code: "ST",
-    name: "Keep Moving",
-    category: "Gravity & Speed",
-    description: "Going too long without a clear adds pressure—grace window scales by floor.",
-    altitudeMult: 1.16,
-    hardMod: true,
-    applyMod: (rs, floor) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), stall_pressure_ticks: Math.max(210, 660 - floor * 32) };
-    },
-  },
 
-  // --- BOARD & VISION ---
+  // ==================== BRANCH C: SIEGE ARSENAL (13) ====================
   {
-    id: "no-ghost",
-    code: "NG",
-    name: "No Ghost",
-    category: "Board & Vision",
-    description: "Hides the landing ghost shadow.",
-    altitudeMult: 1.12,
-    applyMod: (rs) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), ghost_disabled: true };
-    },
+    id: "multihole", code: "2H", name: "Multi-Hole Garbage", category: "Siege Arsenal", tier: 1, shardCost: 0,
+    description: "Garbage rows open extra holes for faster downstacking.", altitudeMult: 1.05,
+    applyMod: (rs) => { rs.mechanics = { ...(rs.mechanics ?? {}), garbage_holes_per_line: 2 }; },
   },
   {
-    id: "blind-next",
-    code: "BN",
-    name: "Blind Next",
-    category: "Board & Vision",
-    description: "Hides the upcoming Next piece preview.",
-    altitudeMult: 1.18,
-    hardMod: true,
-    applyMod: (rs) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), blind_next_queue: true };
-    },
+    id: "vampire-risk", code: "VR", name: "High-Risk Vampire", category: "Siege Arsenal", tier: 1, shardCost: 0,
+    description: "Big clears heal garbage; stacking high boosts attack.", altitudeMult: 1.08,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), vampire_heal_on_clear: true, danger_zone_row: Math.max(9, 14 - Math.floor(f / 3)) }; },
   },
   {
-    id: "mirror-chaos",
-    code: "MC",
-    name: "Mirror Flip",
-    category: "Board & Vision",
-    description: "Periodically mirrors the board horizontally—frequency scales with floor.",
-    altitudeMult: 1.16,
-    hardMod: true,
-    applyMod: (rs, floor) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), flip_board_every_n_pieces: Math.max(10, 26 - floor) };
-    },
+    id: "hazard-20", code: "HZ", name: "Hazard Garbage", category: "Siege Arsenal", tier: 1, shardCost: 0,
+    description: "Special hazard garbage chance scales up smoothly with floor.", altitudeMult: 1.15,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), special_garbage_chance_pct: Math.min(45, 10 + f * 2) }; },
   },
   {
-    id: "decay",
-    code: "DC",
-    name: "Fragile Decay",
-    category: "Board & Vision",
-    description: "Old locked blocks fade away over time—lifespan scales with floor.",
-    altitudeMult: 1.14,
-    applyMod: (rs, floor) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), decay_after_locks: Math.max(14, 34 - floor) };
-    },
+    id: "armored-mod", code: "AR", name: "Armored Siege", category: "Siege Arsenal", tier: 2, parentId: "hazard-20", shardCost: 15,
+    description: "2-hit Armored garbage chance scales with floor.", altitudeMult: 1.16,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), armored_garbage_chance_pct: Math.min(55, 14 + f * 3) }; },
   },
   {
-    id: "sticky-walls",
-    code: "SW",
-    name: "Sticky & Bounce Walls",
-    category: "Board & Vision",
-    description: "Walls slow gravity on contact, and wall-slams bounce back slightly.",
-    altitudeMult: 1.1,
-    applyMod: (rs) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), sticky_walls: true, wall_bounce_on_sonic: true };
-    },
-  },
-
-  // --- COMBAT & GARBAGE ---
-  {
-    id: "hazard-20",
-    code: "HZ",
-    name: "Hazard Garbage",
-    category: "Combat & Garbage",
-    description: "Special hazard garbage chance scales up smoothly with floor.",
-    altitudeMult: 1.15,
-    applyMod: (rs, floor) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), special_garbage_chance_pct: Math.min(45, 10 + floor * 2) };
-    },
+    id: "bomb-works", code: "BM", name: "Bomb Works", category: "Siege Arsenal", tier: 2, parentId: "multihole", shardCost: 15,
+    description: "3×3 explosive Bomb garbage + Cascade Gravity.", altitudeMult: 1.08,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), cascade_gravity: true, bomb_garbage_chance_pct: Math.min(45, 12 + f * 2) }; },
   },
   {
-    id: "allspin-only",
-    code: "AS",
-    name: "Quad & Spin Only",
-    category: "Combat & Garbage",
-    description: "Only Quads, Spins, Combos & PCs deal attack.",
-    altitudeMult: 1.2,
-    hardMod: true,
-    applyMod: (rs) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), quad_and_spin_only_attack: true };
-    },
+    id: "allspin-only", code: "AS", name: "Quad & Spin Only", category: "Siege Arsenal", tier: 2, parentId: "vampire-risk", shardCost: 15,
+    description: "Only Quads, Spins, Combos & PCs deal attack.", altitudeMult: 1.2, hardMod: true,
+    applyMod: (rs) => { rs.mechanics = { ...(rs.mechanics ?? {}), quad_and_spin_only_attack: true }; },
   },
   {
-    id: "multihole",
-    code: "2H",
-    name: "Multi-Hole Garbage",
-    category: "Combat & Garbage",
-    description: "Garbage rows open extra holes for faster downstacking.",
-    altitudeMult: 1.05,
-    applyMod: (rs) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), garbage_holes_per_line: 2 };
-    },
+    id: "greed-meter", code: "GR", name: "Greed Meter", category: "Siege Arsenal", tier: 2, parentId: "vampire-risk", shardCost: 15,
+    description: "Stacking high charges Greed; digging low detonates for burst attack.", altitudeMult: 1.14,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), greed_meter_row: Math.max(9, 13 - Math.floor(f / 4)) }; },
   },
   {
-    id: "vampire-risk",
-    code: "VR",
-    name: "High-Risk Vampire",
-    category: "Combat & Garbage",
-    description: "Big clears heal garbage; stacking high boosts attack (row scales by floor).",
-    altitudeMult: 1.08,
-    applyMod: (rs, floor) => {
+    id: "b2b-overcharge", code: "OC", name: "B2B Overcharge", category: "Siege Arsenal", tier: 3, parentId: "allspin-only", shardCost: 35,
+    description: "Sustaining high B2B chains fires +2 bonus surge every clear.", altitudeMult: 1.15,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), b2b_overcharge_bonus_at: Math.max(3, 7 - Math.floor(f / 4)) }; },
+  },
+  {
+    id: "clean-aura", code: "CL", name: "Clean-Stack Aura", category: "Siege Arsenal", tier: 3, parentId: "bomb-works", shardCost: 35,
+    description: "Zero-hole streaks grant bonus score and passive cancels.", altitudeMult: 1.14,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), clean_stack_aura_locks: Math.max(6, 12 - Math.floor(f / 3)) }; },
+  },
+  {
+    id: "overkill-mod", code: "OK", name: "Overkill Splash", category: "Siege Arsenal", tier: 3, parentId: "greed-meter", shardCost: 35,
+    description: "Excess cancel attack gets a floor-scaled bonus multiplier.", altitudeMult: 1.14,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), overkill_carry_pct: Math.min(120, 30 + f * 6) }; },
+  },
+  {
+    id: "ice-siege", code: "IC", name: "Cryo Siege", category: "Siege Arsenal", tier: 3, parentId: "armored-mod", shardCost: 35,
+    description: "Frozen 2-hit Ice & Heavy garbage scale up by floor.", altitudeMult: 1.18, hardMod: true,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), ice_garbage_chance_pct: Math.min(50, 15 + f * 2), heavy_garbage_chance_pct: Math.min(40, 10 + f * 2) }; },
+  },
+  {
+    id: "glass-cannon", code: "GC", name: "Glass Cannon", category: "Siege Arsenal", tier: 4, parentId: "overkill-mod", shardCost: 70,
+    description: "Capstone: 175% Overdrive attack, 0-tick garbage delay.", altitudeMult: 1.3, hardMod: true,
+    applyMod: (rs) => { rs.combat.garbage_delay_ticks = 0; rs.mechanics = { ...(rs.mechanics ?? {}), overdrive_attack_mult_pct: 175 }; },
+  },
+  {
+    id: "siege-titan", code: "TT", name: "Siege Titan", category: "Siege Arsenal", tier: 4, parentId: "ice-siege", shardCost: 70,
+    description: "Capstone: Uncapped garbage + Armored + Spark + Vampire Heal.", altitudeMult: 1.32, hardMod: true,
+    applyMod: (rs, f) => {
       rs.mechanics = {
         ...(rs.mechanics ?? {}),
+        sd_uncaps_garbage: true,
+        armored_garbage_chance_pct: Math.min(50, 20 + f * 2),
+        spark_garbage_chance_pct: 25,
         vampire_heal_on_clear: true,
-        danger_zone_row: Math.max(9, 14 - Math.floor(floor / 3)),
       };
-    },
-  },
-  {
-    id: "blueprint",
-    code: "BP",
-    name: "Blueprint Forge",
-    category: "Combat & Garbage",
-    description: "Build colored premade piece setups anywhere on the board for bonus spikes.",
-    altitudeMult: 1.12,
-    applyMod: (rs) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), colored_setup_mode: true };
     },
   },
 
-  // --- PIECES & RULES ---
+  // ==================== BRANCH D: POLYOMINO ALCHEMY (12) ====================
   {
-    id: "altrs",
-    code: "ALT",
-    name: "ALTRS + O-Spin",
-    category: "Pieces & Rules",
-    description: "Permissive kicks and O-Spin morphing on every floor.",
-    altitudeMult: 1.05,
+    id: "altrs", code: "ALT", name: "ALTRS + O-Spin", category: "Polyomino Alchemy", tier: 1, shardCost: 0,
+    description: "Permissive kicks and O-Spin morphing on every floor.", altitudeMult: 1.05,
+    applyMod: (rs) => { rs.rotation.kick_table = { type: "altrs" }; rs.mechanics = { ...(rs.mechanics ?? {}), o_spin_morph: true }; },
+  },
+  {
+    id: "blueprint", code: "BP", name: "Blueprint Forge", category: "Polyomino Alchemy", tier: 1, shardCost: 0,
+    description: "Build colored 6-tier premade setups anywhere on the board.", altitudeMult: 1.12,
+    applyMod: (rs) => { rs.mechanics = { ...(rs.mechanics ?? {}), colored_setup_mode: true }; },
+  },
+  {
+    id: "special-pieces", code: "SP", name: "Special Pieces", category: "Polyomino Alchemy", tier: 1, shardCost: 0,
+    description: "Drill, Bomb, Anvil, Eraser, Echo & Purify piece chance scales by floor.", altitudeMult: 1.1,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), special_pieces_chance_pct: Math.min(35, 10 + f * 2) }; },
+  },
+  {
+    id: "mirror-spawn", code: "MS", name: "Mirrored Spawns", category: "Polyomino Alchemy", tier: 2, parentId: "altrs", shardCost: 15,
+    description: "Swaps S/Z and J/L pieces when they spawn.", altitudeMult: 1.12,
+    applyMod: (rs) => { rs.mechanics = { ...(rs.mechanics ?? {}), mirror_piece_spawn: true }; },
+  },
+  {
+    id: "queue-rev", code: "QR", name: "Queue Shuffle", category: "Polyomino Alchemy", tier: 2, parentId: "blueprint", shardCost: 15,
+    description: "Periodically reverses your Next queue order (scales with floor).", altitudeMult: 1.12,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), auto_reverse_queue_every_n: Math.max(6, 18 - Math.floor(f * 0.8)) }; },
+  },
+  {
+    id: "morph-hold", code: "MH", name: "Morph Hold", category: "Polyomino Alchemy", tier: 2, parentId: "special-pieces", shardCost: 15,
+    description: "Holding a piece morphs it into a different polyomino.", altitudeMult: 1.14,
+    applyMod: (rs) => { rs.mechanics = { ...(rs.mechanics ?? {}), morph_on_hold: true }; },
+  },
+  {
+    id: "limited-rot", code: "LR", name: "Limited Rotations", category: "Polyomino Alchemy", tier: 3, parentId: "mirror-spawn", shardCost: 35,
+    description: "Caps rotations per piece (tightens slightly on upper floors).", altitudeMult: 1.18, hardMod: true,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), limited_rotations_per_piece: f >= 10 ? 2 : 3 }; },
+  },
+  {
+    id: "quantum-mod", code: "QT", name: "Quantum Superposition", category: "Polyomino Alchemy", tier: 3, parentId: "morph-hold", shardCost: 35,
+    description: "Periodic pieces flicker between 2 shapes on rotation until locked.", altitudeMult: 1.2, hardMod: true,
+    applyMod: (rs, f) => { rs.mechanics = { ...(rs.mechanics ?? {}), quantum_superposition_every_n: Math.max(3, 8 - Math.floor(f / 3)) }; },
+  },
+  {
+    id: "no-hold-mod", code: "NH", name: "No Hold", category: "Polyomino Alchemy", tier: 3, parentId: "queue-rev", shardCost: 35,
+    description: "Disables Hold completely for pure queue-reading climbs.", altitudeMult: 1.2, hardMod: true,
+    applyMod: (rs) => { rs.hold.enabled = false; },
+  },
+  {
+    id: "i-drought-mod", code: "ID", name: "I-Drought Bag", category: "Polyomino Alchemy", tier: 3, parentId: "queue-rev", shardCost: 35,
+    description: "I-pieces only appear every second bag.", altitudeMult: 1.16,
+    applyMod: (rs) => { rs.randomizer = { type: "drought_i" }; },
+  },
+  {
+    id: "zero-rot", code: "0R", name: "Zero-Rotation", category: "Polyomino Alchemy", tier: 4, parentId: "limited-rot", shardCost: 70,
+    description: "Capstone: No rotation, balanced with 3 Morph-Hold slots + Cascade.", altitudeMult: 1.26, hardMod: true,
     applyMod: (rs) => {
-      rs.rotation.kick_table = { type: "altrs" };
-      rs.mechanics = { ...(rs.mechanics ?? {}), o_spin_morph: true };
+      rs.mechanics = { ...(rs.mechanics ?? {}), rotation_disabled: true, morph_on_hold: true, hold_slots: 3, cascade_gravity: true };
     },
   },
   {
-    id: "zero-rot",
-    code: "0R",
-    name: "Zero-Rotation",
-    category: "Pieces & Rules",
-    description: "No rotation, balanced with multi-slot Morph-Hold + Cascade.",
-    altitudeMult: 1.24,
-    hardMod: true,
-    applyMod: (rs) => {
-      rs.mechanics = {
-        ...(rs.mechanics ?? {}),
-        rotation_disabled: true,
-        morph_on_hold: true,
-        hold_slots: 3,
-        cascade_gravity: true,
-      };
-    },
-  },
-  {
-    id: "special-pieces",
-    code: "SP",
-    name: "Special Pieces",
-    category: "Pieces & Rules",
-    description: "Drill, Bomb, Anvil, Eraser, Echo & Purify piece chance scales by floor.",
-    altitudeMult: 1.1,
-    applyMod: (rs, floor) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), special_pieces_chance_pct: Math.min(35, 10 + floor * 2) };
-    },
-  },
-  {
-    id: "mirror-spawn",
-    code: "MS",
-    name: "Mirrored Spawns",
-    category: "Pieces & Rules",
-    description: "Swaps S/Z and J/L pieces when they spawn.",
-    altitudeMult: 1.12,
-    applyMod: (rs) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), mirror_piece_spawn: true };
-    },
-  },
-  {
-    id: "limited-rot",
-    code: "LR",
-    name: "Limited Rotations",
-    category: "Pieces & Rules",
-    description: "Caps rotations per piece—tightens slightly on upper floors.",
-    altitudeMult: 1.18,
-    hardMod: true,
-    applyMod: (rs, floor) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), limited_rotations_per_piece: floor >= 10 ? 2 : 3 };
-    },
-  },
-  {
-    id: "queue-rev",
-    code: "QR",
-    name: "Queue Shuffle",
-    category: "Pieces & Rules",
-    description: "Periodically reverses your Next queue order—scales with floor.",
-    altitudeMult: 1.1,
-    applyMod: (rs, floor) => {
-      rs.mechanics = { ...(rs.mechanics ?? {}), auto_reverse_queue_every_n: Math.max(6, 18 - Math.floor(floor * 0.8)) };
+    id: "pentomino-infuse", code: "5P", name: "Chaos Bag Alchemy", category: "Polyomino Alchemy", tier: 4, parentId: "quantum-mod", shardCost: 70,
+    description: "Capstone: Chaos-Weights bag + Quantum pieces + Colored Blueprints.", altitudeMult: 1.32, hardMod: true,
+    applyMod: (rs, f) => {
+      rs.randomizer = { type: "chaos_weights" };
+      rs.mechanics = { ...(rs.mechanics ?? {}), colored_setup_mode: true, quantum_superposition_every_n: Math.max(3, 6 - Math.floor(f / 4)) };
     },
   },
 ];
 
 const TOWER_RECORD_KEY = "alt-f-tetra.tower-record.v1";
 const TOWER_LOADOUTS_KEY = "alt-f-tetra.tower-loadouts.v1";
+const TOWER_TECH_KEY = "alt-f-tetra.tower-tech.v1";
+
+export interface TowerTechState {
+  shards: number;
+  unlockedIds: string[];
+  sandboxAllUnlocked?: boolean;
+}
+
+export function loadTowerTech(): TowerTechState {
+  const defaultUnlocked = TOWER_MODS.filter((m) => m.tier === 1).map((m) => m.id);
+  try {
+    const raw = localStorage.getItem(TOWER_TECH_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as TowerTechState;
+      const merged = Array.from(new Set([...defaultUnlocked, ...(parsed.unlockedIds ?? [])]));
+      return { shards: parsed.shards ?? 0, unlockedIds: merged, sandboxAllUnlocked: Boolean(parsed.sandboxAllUnlocked) };
+    }
+  } catch {
+    // ignore
+  }
+  return { shards: 60, unlockedIds: defaultUnlocked, sandboxAllUnlocked: false };
+}
+
+export function saveTowerTech(st: TowerTechState): void {
+  localStorage.setItem(TOWER_TECH_KEY, JSON.stringify(st));
+}
+
+export function awardTowerShards(altitude: number): number {
+  const earned = Math.max(5, Math.floor(altitude / 20));
+  const st = loadTowerTech();
+  st.shards += earned;
+  saveTowerTech(st);
+  return earned;
+}
+
+export function isModUnlocked(mod: TowerMod, st: TowerTechState): boolean {
+  if (st.sandboxAllUnlocked || mod.tier === 1) return true;
+  return st.unlockedIds.includes(mod.id);
+}
+
+export function canUnlockMod(mod: TowerMod, st: TowerTechState): boolean {
+  if (isModUnlocked(mod, st)) return false;
+  if (mod.parentId && !st.unlockedIds.includes(mod.parentId)) return false;
+  return st.shards >= mod.shardCost;
+}
+
+export function getActiveSynergyBonuses(activeModIds: Set<string>): { name: string; bonus: number }[] {
+  const out: { name: string; bonus: number }[] = [];
+  if (activeModIds.has("blind-next") && activeModIds.has("phantom-fade")) {
+    out.push({ name: "Sixth Sense", bonus: 0.3 });
+  }
+  if (activeModIds.has("expert") && activeModIds.has("fast-lock") && activeModIds.has("anti-stall")) {
+    out.push({ name: "Hyper-Velocity", bonus: 0.35 });
+  }
+  if (activeModIds.has("blueprint") && activeModIds.has("special-pieces") && activeModIds.has("altrs")) {
+    out.push({ name: "Alchemist's Forge", bonus: 0.25 });
+  }
+  if (activeModIds.has("glass-cannon") && activeModIds.has("greed-meter")) {
+    out.push({ name: "Glass Overlord", bonus: 0.3 });
+  }
+  return out;
+}
 
 export interface TowerRecord {
   bestAltitude: number;
@@ -573,9 +646,9 @@ export interface TowerPreset {
 
 export const TOWER_PRESETS: TowerPreset[] = [
   { id: "clean", name: "Clean Climb", description: "Pure 14-floor ascent (0 mods)", modIds: [] },
-  { id: "spin", name: "Spin Ascent", description: "High-skill spin & vampire build", modIds: ["vampire-risk", "lock-shrink"] },
-  { id: "speed", name: "Speed Demon", description: "Fast anti-stall tempo climb", modIds: ["anti-stall", "lock-shrink", "queue-rev"] },
-  { id: "chaos", name: "Chaos Summit", description: "High-multiplier stacked mods", modIds: ["anti-stall", "queue-rev", "vampire-risk", "lock-shrink"] },
+  { id: "spin", name: "Spin Ascent", description: "High-skill spin & vampire build", modIds: ["vampire-risk", "altrs"] },
+  { id: "speed", name: "Speed Demon", description: "Fast escalating tempo climb", modIds: ["expert", "combo-accel", "grav-pulse"] },
+  { id: "chaos", name: "Alchemy Summit", description: "Blueprint & Special Pieces climb", modIds: ["blueprint", "special-pieces", "altrs"] },
 ];
 
 export function loadTowerLoadouts(): Record<string, string[]> {
@@ -601,8 +674,9 @@ export function dailyTowerInfo(): { dateStr: string; seedHex: string; modIds: st
   for (let i = 0; i < 32; i++) {
     seedHex += ((i * 37 + num * 19 + 11) & 0xff).toString(16).padStart(2, "0");
   }
-  const m1 = TOWER_MODS[num % TOWER_MODS.length].id;
-  const m2 = TOWER_MODS[(num * 7 + 3) % TOWER_MODS.length].id;
+  const t1 = TOWER_MODS.filter((m) => m.tier === 1);
+  const m1 = t1[num % t1.length].id;
+  const m2 = t1[(num * 7 + 3) % t1.length].id;
   return { dateStr, seedHex, modIds: m1 === m2 ? [m1] : [m1, m2] };
 }
 
@@ -642,7 +716,7 @@ export function floorForAltitude(altitude: number): TowerFloor {
   return chosen;
 }
 
-/** Balanced multiplier with diminishing returns on easy mods + Synergy Bonus for 3+ hard mods. */
+/** Balanced multiplier with diminishing returns on easy mods + Cross-Branch Synergy Bridges! */
 export function computeModsMultiplier(activeModIds: Set<string>): number {
   let mult = 1.0;
   let hardCount = 0;
@@ -658,7 +732,10 @@ export function computeModsMultiplier(activeModIds: Set<string>): number {
       mult *= 1 + bonus;
     }
   }
-  if (hardCount >= 3) mult += 0.25; // Named Synergy Bonus!
+  if (hardCount >= 3) mult += 0.25;
+  for (const syn of getActiveSynergyBonuses(activeModIds)) {
+    mult += syn.bonus;
+  }
   return Number(mult.toFixed(2));
 }
 
@@ -667,7 +744,7 @@ export function buildTowerRuleset(floorNum: number, activeModIds: Set<string>): 
   const floor = TOWER_FLOORS.find((f) => f.floor === floorNum) ?? TOWER_FLOORS[0];
   rs.name = `ALT-TOWER F${floor.floor}: ${floor.name}`;
   rs.win_condition = { type: "survival" };
-  rs.hud_stats = ["time", "attack", "lines", "b2b", "combo", "pps"];
+  rs.hud_stats = ["time", "attack", "apm", "lines", "b2b", "combo", "pps"];
   floor.applyFloorMechanics(rs);
   for (const m of TOWER_MODS) {
     if (activeModIds.has(m.id)) m.applyMod(rs, floor.floor);

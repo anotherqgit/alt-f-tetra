@@ -375,6 +375,16 @@ pub enum ClientMessage {
         #[serde(default)]
         target: Option<String>,
     },
+    /// Enters the server-side Casual 1v1 (FT5 Standard Modern) atomic matchmaking queue.
+    MatchmakingJoin {
+        pubkey: String,
+        #[serde(default)]
+        player_config: Option<PlayerConfig>,
+    },
+    /// Leaves the server-side Casual 1v1 matchmaking queue.
+    MatchmakingCancel {
+        pubkey: String,
+    },
 }
 
 fn default_first_to() -> u32 {

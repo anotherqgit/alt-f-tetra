@@ -41,6 +41,13 @@ import {
   type OpenerDef,
 } from "./openers";
 import { RulesetStudioController } from "./rulesetStudio";
+import { decodeAltftReplayFile, encodeAltftReplay } from "./replayCodec";
+import { computeAdvancedReplayStats } from "./replayStats";
+import {
+  deleteReplayFromCollection,
+  listSavedReplays,
+  saveReplayToCollection,
+} from "./replayStore";
 import { pickRandomSplash } from "./splashes";
 import { TouchControlsOverlay } from "./touchControls";
 import { UIEngineController, uiToast } from "./uiEngine";
@@ -50,8 +57,11 @@ import {
   decodePuzzleShareCode,
   encodePuzzleShareCode,
   evaluatePuzzleSuccess,
+  exportPuzzlePackJson,
   generateProceduralPuzzle,
   generateStreakPuzzle,
+  getPuzzleTieredHint,
+  importPuzzlePackJson,
   loadPuzzleStats,
   loadUserPuzzles,
   savePuzzleStats,
@@ -83,16 +93,22 @@ import {
   TOWER_MODS,
   TOWER_MOD_CATEGORIES,
   TOWER_PRESETS,
+  awardTowerShards,
   buildTowerRuleset,
+  canUnlockMod,
   computeModsMultiplier,
   dailyTowerInfo,
   floorForAltitude,
+  getActiveSynergyBonuses,
   getTowerMedal,
+  isModUnlocked,
   loadTowerLoadouts,
   loadTowerRecord,
+  loadTowerTech,
   nextFloorTarget,
   saveTowerLoadoutSlot,
   saveTowerRecord,
+  saveTowerTech,
   type TowerRecord,
 } from "./tower";
 import {
@@ -265,12 +281,14 @@ class AltFTetraApp {
   private restartCooldownUntil = 0;
   private isRestarting = false;
 
-  // Hold-Esc to exit in-game + 3-second Hold-R to reset in Quickplay
+  // Hold-Esc to exit in-game + 3-second Hold-R to reset in Quickplay & Campaign (uses same bar!)
   private escHoldStart: number | null = null;
   private escHintUntil = 0;
   private towerResetHoldStart: number | null = null;
   private towerHypeGraceMs = 0;
   private fpPrevPieceIdx = 0;
+  private puzzleHintTier = 0;
+  private campaignFilter: "all" | "unconquered" | "boss" | "missing3" = "all";
 
   // Custom puzzle painter & streak state
   private painterRows: boolean[][] = Array.from({ length: 20 }, () => Array(10).fill(false));
@@ -348,7 +366,13 @@ class AltFTetraApp {
       }
     }
 
-    this.translator = new WasmInputTranslator(JSON.stringify(this.handling));
+    this.translator = new WasmInputTranslator(JSON.stringify(this.getEffectiveHandling()));
+    void assetPacks.restorePersisted().then((s) => {
+      const pill = document.getElementById("menu-pack-pill");
+      if (pill) pill.textContent = `Skin: ${s.packName}`;
+      const st = document.getElementById("pack-status-text");
+      if (st) st.textContent = `Active: ${s.packName}`;
+    });
     this.setupNavigation();
     this.setupModeMenu();
     this.setupQuickplayTowerUI();
@@ -424,6 +448,15 @@ class AltFTetraApp {
     if (splashEl) splashEl.textContent = pickRandomSplash();
 
     const renderMods = () => {
+      const tech = loadTowerTech();
+      const shardsBadge = document.getElementById("qp-shards-badge");
+      if (shardsBadge) shardsBadge.textContent = `◆ ${tech.shards} Shards`;
+      const unlockAllBtn = document.getElementById("btn-qp-unlock-all");
+      if (unlockAllBtn) {
+        unlockAllBtn.textContent = tech.sandboxAllUnlocked ? "All Unlocked ✓" : "Unlock All";
+        unlockAllBtn.classList.toggle("primary", Boolean(tech.sandboxAllUnlocked));
+      }
+
       modsEl.innerHTML = "";
       for (const cat of TOWER_MOD_CATEGORIES) {
         const heading = document.createElement("div");
@@ -434,18 +467,40 @@ class AltFTetraApp {
         const groupGrid = document.createElement("div");
         groupGrid.className = "tower-mod-grid";
         for (const mod of TOWER_MODS.filter((m) => m.category === cat)) {
-          const active = this.towerActiveMods.has(mod.id);
+          const unlocked = isModUnlocked(mod, tech);
+          const unlockable = canUnlockMod(mod, tech);
+          const active = unlocked && this.towerActiveMods.has(mod.id);
           const btn = document.createElement("button");
           btn.className = `tower-mod-btn${active ? " active" : ""}`;
           btn.dataset.modId = mod.id;
+          if (!unlocked) btn.style.opacity = unlockable ? "0.82" : "0.45";
+          const parentName = mod.parentId ? TOWER_MODS.find((x) => x.id === mod.parentId)?.name : "";
+          const tierTag = `T${mod.tier}`;
           btn.innerHTML = `
-            <div style="display:flex;justify-content:space-between;align-items:center">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
               <strong>[${mod.code}] ${mod.name}</strong>
-              <span class="mono-sm">×${mod.altitudeMult.toFixed(2)}</span>
+              <span class="mono-sm">${unlocked ? `×${mod.altitudeMult.toFixed(2)}` : `🔒 ${mod.shardCost}◆`}</span>
             </div>
-            <span class="status-msg" style="margin:0;font-size:12px">${mod.description}</span>
+            <span class="status-msg" style="margin:0;font-size:11px">${tierTag}${parentName && !unlocked ? ` · Needs ${parentName}` : ""} · ${mod.description}</span>
           `;
           btn.addEventListener("click", () => {
+            if (!unlocked) {
+              if (unlockable) {
+                tech.shards -= mod.shardCost;
+                tech.unlockedIds.push(mod.id);
+                saveTowerTech(tech);
+                uiToast.show(`Unlocked ${mod.name}!`, "ok");
+                renderMods();
+              } else {
+                uiToast.show(
+                  parentName && !tech.unlockedIds.includes(mod.parentId!)
+                    ? `Unlock "${parentName}" first!`
+                    : `Need ${mod.shardCost} Climb Shards (you have ${tech.shards})`,
+                  "warn"
+                );
+              }
+              return;
+            }
             if (this.towerActiveMods.has(mod.id)) this.towerActiveMods.delete(mod.id);
             else this.towerActiveMods.add(mod.id);
             renderMods();
@@ -457,8 +512,23 @@ class AltFTetraApp {
       if (multBadge) {
         multBadge.textContent = `×${computeModsMultiplier(this.towerActiveMods).toFixed(2)} Altitude`;
       }
+      const synBar = document.getElementById("qp-synergy-bar");
+      if (synBar) {
+        const syns = getActiveSynergyBonuses(this.towerActiveMods);
+        synBar.innerHTML = syns
+          .map((s) => `<span class="badge badge-ok">★ Synergy: ${s.name} (+${s.bonus.toFixed(2)}×)</span>`)
+          .join("");
+      }
     };
     renderMods();
+
+    document.getElementById("btn-qp-unlock-all")?.addEventListener("click", () => {
+      const tech = loadTowerTech();
+      tech.sandboxAllUnlocked = !tech.sandboxAllUnlocked;
+      saveTowerTech(tech);
+      renderMods();
+      uiToast.show(tech.sandboxAllUnlocked ? "All 50 Quickplay Mods unlocked!" : "Tech Tree progression active", "info");
+    });
 
     // Quick Mod Loadout Slots (1, 2, 3)
     let activeSlot = 1;
@@ -913,6 +983,7 @@ class AltFTetraApp {
     this.openerPrevActiveName = "";
     this.puzzleDidQuad = false;
     this.showPuzzleSolutionGhost = false;
+    this.puzzleHintTier = 0;
     this.matchOutcomeHandled = false;
     this.missionFailedReason = null;
     this.hadB2b = false;
@@ -936,7 +1007,7 @@ class AltFTetraApp {
       this.game = new WasmGame(this.rulesetJson, this.seedHex);
     }
 
-    this.translator = new WasmInputTranslator(JSON.stringify(this.handling));
+    this.translator = new WasmInputTranslator(JSON.stringify(this.getEffectiveHandling()));
     this.recordedInputs = [];
     this.paused = this.activeTab !== "play";
     this.justSpawned = true;
@@ -1653,8 +1724,42 @@ class AltFTetraApp {
       if (!this.activePuzzle || (this.isPuzzleStreak && !streakCheats)) return;
       const box = document.getElementById("ingame-puz-hint-box");
       if (!box) return;
+      this.puzzleHintTier = ((this.puzzleHintTier % 3) + 1) as 1 | 2 | 3;
+      const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      const h = getPuzzleTieredHint(this.activePuzzle, this.puzzleHintTier as 1 | 2 | 3, snap.stats.pieces_locked);
       box.style.display = "block";
-      box.textContent = `Hint: ${this.activePuzzle.hint || this.activePuzzle.description}`;
+      box.textContent = h.text;
+      if (h.showGhost) this.showPuzzleSolutionGhost = true;
+    });
+    document.getElementById("btn-puz-export-pack")?.addEventListener("click", () => {
+      if (this.userPuzzles.length === 0) {
+        uiToast.show("No saved puzzles to export yet.", "warn");
+        return;
+      }
+      const blob = new Blob([exportPuzzlePackJson(this.userPuzzles)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `alt-f-tetra-pack-${this.userPuzzles.length}puzzles.altftpuz`;
+      a.click();
+      URL.revokeObjectURL(url);
+      uiToast.show(`Exported ${this.userPuzzles.length} puzzles (.altftpuz)`, "ok");
+    });
+    const packImp = document.getElementById("puz-import-pack") as HTMLInputElement | null;
+    packImp?.addEventListener("change", async () => {
+      const f = packImp.files?.[0];
+      if (!f) return;
+      try {
+        const imported = importPuzzlePackJson(await f.text());
+        if (imported.length === 0) throw new Error("Empty pack");
+        this.userPuzzles = [...imported, ...this.userPuzzles];
+        saveUserPuzzles(this.userPuzzles);
+        uiToast.show(`Imported ${imported.length} puzzle(s) from .altftpuz!`, "ok");
+        this.switchTab("training");
+      } catch {
+        uiToast.show("Could not import .altftpuz pack.", "danger");
+      }
+      packImp.value = "";
     });
     document.getElementById("btn-ingame-puz-solution")?.addEventListener("click", () => {
       const streakCheats = (document.getElementById("puz-streak-cheats") as HTMLInputElement | null)?.checked ?? false;
@@ -1929,9 +2034,9 @@ class AltFTetraApp {
     const allStars = totalEarnedStars(this.campaignProgress);
 
     const packLabelMap: Record<CampaignPackId, string> = {
-      easy: "Easy Galaxy (A Rank)",
-      normal: "Normal Galaxy (S+–SS)",
-      expert: "Expert Galaxy (X–X+)",
+      easy: "A",
+      normal: "SS",
+      expert: "X",
     };
     const headerTitle = document.getElementById("campaign-header-title");
     if (headerTitle) {
@@ -2065,6 +2170,9 @@ class AltFTetraApp {
       const unlocked = isMissionUnlocked(m, this.campaignProgress);
       const prog = this.campaignProgress[m.id];
       const st = prog?.stars ?? 0;
+      if (this.campaignFilter === "unconquered" && prog?.cleared) continue;
+      if (this.campaignFilter === "boss" && !m.scenario?.boss) continue;
+      if (this.campaignFilter === "missing3" && st >= 3) continue;
       const btn = document.createElement("button");
       btn.className = [
         "region-node-btn",
@@ -2100,8 +2208,66 @@ class AltFTetraApp {
         ? `Fail: ${selectedMission.failureMode.label}`
         : "Fail: Top-Out";
     }
+    const pb = this.campaignProgress[selectedMission.id];
+    const pbText = pb?.cleared
+      ? `   ·   PB: ${pb.stars}★${pb.bestScore ? ` (${pb.bestScore} pts)` : ""}`
+      : "";
     document.getElementById("cd-brief")!.textContent = selectedMission.briefing;
-    document.getElementById("cd-stars")!.textContent = `★★ ${selectedMission.twoStar.label}   ·   ★★★ ${selectedMission.threeStar.label}`;
+    document.getElementById("cd-stars")!.textContent =
+      `★★ ${selectedMission.twoStar.label}   ·   ★★★ ${selectedMission.threeStar.label}${pbText}`;
+
+    // Wire Campaign QOL Filter Pills & 1-Click "Next Unconquered" jump
+    const filterBtns = document.querySelectorAll<HTMLButtonElement>("#camp-filter-bar button[data-camp-filter]");
+    filterBtns.forEach((fb) => {
+      fb.classList.toggle("primary", fb.dataset.campFilter === this.campaignFilter);
+      fb.onclick = () => {
+        this.campaignFilter = (fb.dataset.campFilter ?? "all") as typeof this.campaignFilter;
+        this.renderCampaignTree();
+      };
+    });
+    const nextUnconqBtn = document.getElementById("btn-camp-next-unconquered") as HTMLButtonElement | null;
+    if (nextUnconqBtn) {
+      nextUnconqBtn.onclick = () => {
+        for (let si = 0; si < sectors.length; si++) {
+          for (const m of sectors[si].missions) {
+            if (isMissionUnlocked(m, this.campaignProgress) && !this.campaignProgress[m.id]?.cleared) {
+              this.selectedSectorIdx = si;
+              this.selectedMissionId = m.id;
+              this.galaxy3d?.focusPlanet(si);
+              this.renderCampaignTree();
+              uiToast.show(`Jumped to ${m.planetName} · ${m.regionName}`, "info");
+              return;
+            }
+          }
+        }
+        uiToast.show("All unlocked regions in this galaxy are conquered!", "ok");
+      };
+    }
+
+    const pracBtn = document.getElementById("btn-cd-practice") as HTMLButtonElement | null;
+    if (pracBtn) {
+      pracBtn.disabled = !unlocked;
+      pracBtn.onclick = () => {
+        if (!unlocked || !selectedMission) return;
+        const practiceMission: CampaignMission = {
+          ...selectedMission,
+          failureMode: undefined,
+        };
+        const rs = buildMissionRuleset(practiceMission);
+        rs.name = `[Practice 0.75×] ${rs.name}`;
+        rs.gravity.curve = rs.gravity.curve.map((g) => ({
+          at: g.at,
+          rows_per_tick: Math.floor(g.rows_per_tick * 0.75),
+        }));
+        const sc = buildMissionScenarioWithConquest(practiceMission, this.campaignProgress);
+        this.clearAllModeFlags();
+        this.returnTab = "campaign";
+        this.setChessTurnState(0, true);
+        this.resetMatch(practiceMission.seed, JSON.stringify(rs, null, 2), sc, null, null, null);
+        this.switchTab("play");
+        this.showCallout("CAMPAIGN PRACTICE (0.75× · NO FAIL RULE)");
+      };
+    }
 
     const startBtn = document.getElementById("btn-cd-start") as HTMLButtonElement;
     startBtn.disabled = !unlocked;
@@ -2302,7 +2468,7 @@ class AltFTetraApp {
       this.game.step(bits);
     }
     this.recordedInputs = savedInputs;
-    this.translator = new WasmInputTranslator(JSON.stringify(this.handling));
+    this.translator = new WasmInputTranslator(JSON.stringify(this.getEffectiveHandling()));
   }
 
   private triggerRestartWithCooldown(): void {
@@ -2374,9 +2540,11 @@ class AltFTetraApp {
     }
   }
 
-  private updateHoldEscUI(progress: number, visible: boolean): void {
+  private updateHoldEscUI(progress: number, visible: boolean, label = "Hold ESC to exit"): void {
     const bar = document.getElementById("hold-esc-bar")!;
     const fill = document.getElementById("hold-esc-fill")!;
+    const txt = document.getElementById("hold-esc-text");
+    if (txt) txt.textContent = label;
     bar.classList.toggle("visible", visible);
     fill.style.width = `${Math.min(100, Math.max(0, progress * 100))}%`;
   }
@@ -2401,9 +2569,8 @@ class AltFTetraApp {
       if (this.activeTab !== "play" || this.isRestarting) return;
 
       if (this.keybinds.restart.includes(e.code) && !e.repeat) {
-        if (this.isTowerRun) {
+        if (this.isTowerRun || this.activeMission) {
           this.towerResetHoldStart = performance.now();
-          this.showCallout("HOLD RESTART (3.0s)...");
         } else {
           this.triggerRestartWithCooldown();
         }
@@ -2792,6 +2959,37 @@ class AltFTetraApp {
     });
   }
 
+  private getEffectiveHandling(): HandlingConfig {
+    const m = this.ruleset?.mechanics;
+    if (m?.enforce_handling) {
+      return {
+        ...this.handling,
+        das_ticks: Number(m.enforced_das_ticks ?? 10),
+        arr_ticks: Number(m.enforced_arr_ticks ?? 2),
+        sdf: Number(m.enforced_sdf ?? 20),
+      };
+    }
+    return this.handling;
+  }
+
+  private applyBoardSize(): void {
+    const autoSize = localStorage.getItem("alt-f-tetra.boardAutoSize") !== "off";
+    const scalePct = Math.max(50, Math.min(150, Number(localStorage.getItem("alt-f-tetra.boardScale") ?? "100") || 100));
+    const baseW = 560;
+    const baseH = 680;
+    if (autoSize) {
+      const maxH = Math.max(360, window.innerHeight - 96);
+      const maxW = Math.max(300, window.innerWidth - 40);
+      const fit = Math.min(maxW / baseW, maxH / baseH) * (scalePct / 100);
+      this.canvas.style.width = `${Math.round(baseW * fit)}px`;
+      this.canvas.style.height = `${Math.round(baseH * fit)}px`;
+    } else {
+      const k = scalePct / 100;
+      this.canvas.style.width = `${Math.round(baseW * k)}px`;
+      this.canvas.style.height = `${Math.round(baseH * k)}px`;
+    }
+  }
+
   private setupHandlingUI(): void {
     const getTenths = (
       tenthsKey: "das_tenths" | "arr_tenths" | "sdf_tenths" | "dcd_tenths",
@@ -2898,6 +3096,37 @@ class AltFTetraApp {
     bindOpacitySlider("opt-grid-opacity", "val-grid-opacity", "gridOpacity", "alt-f-tetra.gridOpacity");
     bindOpacitySlider("opt-board-opacity", "val-board-opacity", "boardOpacity", "alt-f-tetra.boardOpacity");
     bindOpacitySlider("opt-bg-opacity", "val-bg-opacity", "boardBgOpacity", "alt-f-tetra.bgOpacity");
+
+    const scaleInp = document.getElementById("opt-board-scale") as HTMLInputElement | null;
+    const scaleLbl = document.getElementById("val-board-scale");
+    const autoCb = document.getElementById("opt-board-autosize") as HTMLInputElement | null;
+    if (scaleInp) {
+      const cur = localStorage.getItem("alt-f-tetra.boardScale") ?? "100";
+      scaleInp.value = cur;
+      if (scaleLbl) scaleLbl.textContent = `${cur}%`;
+      scaleInp.addEventListener("input", () => {
+        localStorage.setItem("alt-f-tetra.boardScale", scaleInp.value);
+        if (scaleLbl) scaleLbl.textContent = `${scaleInp.value}%`;
+        this.applyBoardSize();
+      });
+    }
+    if (autoCb) {
+      autoCb.checked = localStorage.getItem("alt-f-tetra.boardAutoSize") !== "off";
+      autoCb.addEventListener("change", () => {
+        localStorage.setItem("alt-f-tetra.boardAutoSize", autoCb.checked ? "on" : "off");
+        this.applyBoardSize();
+      });
+    }
+    const autosaveCb = document.getElementById("opt-autosave-replays") as HTMLInputElement | null;
+    if (autosaveCb) {
+      autosaveCb.checked = localStorage.getItem("alt-f-tetra.autosaveReplays") === "on";
+      autosaveCb.addEventListener("change", () => {
+        localStorage.setItem("alt-f-tetra.autosaveReplays", autosaveCb.checked ? "on" : "off");
+        uiToast.show(autosaveCb.checked ? "Autosave All Replays enabled" : "Autosave All Replays off", "info");
+      });
+    }
+    window.addEventListener("resize", () => this.applyBoardSize());
+    this.applyBoardSize();
 
     const sfxCheck = document.getElementById("opt-sfx") as HTMLInputElement;
     sfxCheck.checked = this.sfx.enabled;
@@ -3154,7 +3383,7 @@ class AltFTetraApp {
     });
   }
 
-  private downloadCurrentReplay(): void {
+  private buildCurrentReplayJson(): { finalJson: string; filename: string } {
     const u16 = new Uint16Array(this.recordedInputs);
     const pubkey = localStorage.getItem("alt-f-tetra.pubkey") ?? "local-player";
     const scenarioStr = this.currentScenario ? JSON.stringify(this.currentScenario) : "";
@@ -3184,13 +3413,52 @@ class AltFTetraApp {
       finalJson = JSON.stringify(parsed, null, 2);
       filename = `alt-f-tetra-streak-${allLevels.length}levels-${Date.now()}.altftreplay`;
     }
-    const blob = new Blob([finalJson], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    return { finalJson, filename };
+  }
+
+  private async persistCurrentReplay(titleOverride?: string): Promise<void> {
+    if (this.recordedInputs.length === 0) return;
+    try {
+      const { finalJson } = this.buildCurrentReplayJson();
+      const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      const secs = Math.max(0.1, snap.tick / Math.max(1, this.ruleset.tick_rate_hz));
+      await saveReplayToCollection({
+        id: `rep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: titleOverride || this.ruleset.name || "Match",
+        rulesetName: this.ruleset.name,
+        dateIso: new Date().toISOString(),
+        lines: snap.stats.lines_cleared,
+        score: snap.stats.score,
+        pps: Number((snap.stats.pieces_locked / secs).toFixed(2)),
+        apm: Number(((snap.stats.attack_sent / secs) * 60).toFixed(1)),
+        jsonText: finalJson,
+      });
+      await this.refreshReplayCollectionUI?.();
+    } catch {
+      // ignore
+    }
+  }
+
+  private refreshReplayCollectionUI: (() => Promise<void>) | null = null;
+
+  private downloadCurrentReplay(): void {
+    try {
+      const { finalJson, filename } = this.buildCurrentReplayJson();
+      void this.persistCurrentReplay();
+      void encodeAltftReplay(finalJson).then((blob) => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        uiToast.show(`Saved ${filename}`, "ok");
+      });
+    } catch (err) {
+      uiToast.show(`Save replay failed: ${String(err)}`, "danger");
+    }
   }
 
   private openGridRunDraft(): void {
@@ -3268,6 +3536,13 @@ class AltFTetraApp {
   }
 
   private openPostGameModal(title: string, subtitle: string, snap: RenderSnapshot): void {
+    if (this.isTowerRun && this.towerAltitude > 0) {
+      const earned = awardTowerShards(this.towerAltitude);
+      uiToast.show(`Earned +${earned} Climb Shards ◆ for Tech Tree!`, "ok");
+    }
+    if (localStorage.getItem("alt-f-tetra.autosaveReplays") === "on" && !this.playbackMode) {
+      void this.persistCurrentReplay(`${this.ruleset.name} (${title})`);
+    }
     if (this.autoContinueTimer !== null) {
       window.clearTimeout(this.autoContinueTimer);
       this.autoContinueTimer = null;
@@ -3408,6 +3683,77 @@ class AltFTetraApp {
     const report = document.getElementById("replay-report")!;
     const watchBtn = document.getElementById("btn-replay-watch") as HTMLButtonElement;
     const speedSel = document.getElementById("replay-speed") as HTMLSelectElement;
+    const roundWrap = document.getElementById("replay-round-wrap");
+    const roundSel = document.getElementById("replay-round-select") as HTMLSelectElement | null;
+    const playerWrap = document.getElementById("replay-player-wrap");
+    const playerSel = document.getElementById("replay-player-select") as HTMLSelectElement | null;
+    const advToggle = document.getElementById("replay-toggle-adv-stats") as HTMLInputElement | null;
+    const advGrid = document.getElementById("replay-adv-stats-grid");
+
+    let multiRounds: Array<{
+      round: number;
+      seed: string;
+      ruleset_json: string;
+      winner?: string;
+      players: Array<{ pubkey: string; callsign: string; inputs: number[] }>;
+    }> | null = null;
+
+    const renderAdvStats = () => {
+      if (!advGrid) return;
+      if (!advToggle?.checked || !this.loadedReplay) {
+        advGrid.style.display = "none";
+        return;
+      }
+      const cats = computeAdvancedReplayStats(
+        this.loadedReplay.ruleset_json,
+        this.loadedReplay.seed,
+        this.loadedReplay.frames,
+        this.loadedReplay.scenario
+      );
+      advGrid.innerHTML = cats
+        .map(
+          (cat) => `
+          <div class="replay-stat-cat">
+            <h4>${cat.title}</h4>
+            ${cat.items.map(([k, v]) => `<div class="replay-stat-row"><span>${k}</span><span>${v}</span></div>`).join("")}
+          </div>`
+        )
+        .join("");
+      advGrid.style.display = "grid";
+    };
+
+    advToggle?.addEventListener("change", renderAdvStats);
+
+    const selectMultiRoundAndPlayer = () => {
+      if (!multiRounds || !roundSel || !playerSel) return;
+      const rIdx = Math.max(0, Number(roundSel.value) || 0);
+      const r = multiRounds[rIdx];
+      if (!r) return;
+      const prevP = Number(playerSel.value) || 0;
+      playerSel.innerHTML = r.players
+        .map((p, i) => `<option value="${i}">${p.callsign} (${p.inputs.length}t)</option>`)
+        .join("");
+      const pIdx = Math.min(prevP, Math.max(0, r.players.length - 1));
+      playerSel.value = String(pIdx);
+      const pl = r.players[pIdx];
+      if (!pl) return;
+      this.loadedReplay = {
+        ruleset_json: r.ruleset_json,
+        scenario: null,
+        seed: r.seed,
+        frames: pl.inputs,
+        total_ticks: pl.inputs.length,
+      };
+      report.textContent =
+        `VERSUS SET REPLAY · Round ${r.round}/${multiRounds.length} · Player: ${pl.callsign}` +
+        (r.winner ? ` · Round Winner: ${r.winner}` : "") +
+        `\nPlayers in Round (${r.players.length}): ${r.players.map((p) => p.callsign).join(", ")}\nTicks: ${pl.inputs.length}`;
+      watchBtn.disabled = false;
+      renderAdvStats();
+    };
+
+    roundSel?.addEventListener("change", selectMultiRoundAndPlayer);
+    playerSel?.addEventListener("change", selectMultiRoundAndPlayer);
 
     document.getElementById("btn-export-replay")!.addEventListener("click", () => {
       this.downloadCurrentReplay();
@@ -3415,9 +3761,27 @@ class AltFTetraApp {
 
     const loadReplayText = (text: string) => {
       try {
+        const parsed = JSON.parse(text);
+        if (parsed.kind === "versus_set" && Array.isArray(parsed.rounds) && parsed.rounds.length > 0) {
+          multiRounds = parsed.rounds;
+          if (roundWrap) roundWrap.style.display = "inline-flex";
+          if (playerWrap) playerWrap.style.display = "inline-flex";
+          if (roundSel) {
+            roundSel.innerHTML = multiRounds!
+              .map((r, i) => `<option value="${i}">Round ${r.round}${r.winner ? ` (${r.winner})` : ""}</option>`)
+              .join("");
+            roundSel.value = "0";
+          }
+          selectMultiRoundAndPlayer();
+          return;
+        }
+
+        multiRounds = null;
+        if (roundWrap) roundWrap.style.display = "none";
+        if (playerWrap) playerWrap.style.display = "none";
+
         const resJson = verify_replay(text);
         const res = JSON.parse(resJson);
-        const parsed = JSON.parse(text);
         report.textContent =
           `STATUS: ${res.passed ? "VERIFIED PASS" : "FAILED"}\n` +
           (res.error ? `Reason: ${res.error}\n` : "") +
@@ -3445,6 +3809,7 @@ class AltFTetraApp {
             (res.error ? `Reason: ${res.error}\n` : "") +
             JSON.stringify(res.player_stats, null, 2);
           watchBtn.disabled = false;
+          renderAdvStats();
         }
       } catch (err) {
         report.textContent = `Could not read replay: ${String(err)}`;
@@ -3454,8 +3819,64 @@ class AltFTetraApp {
 
     fileInput.addEventListener("change", async () => {
       const f = fileInput.files?.[0];
-      if (f) loadReplayText(await f.text());
+      if (f) loadReplayText(await decodeAltftReplayFile(f));
     });
+
+    // Persistent Replay Collection list (IndexedDB)
+    this.refreshReplayCollectionUI = async () => {
+      const listEl = document.getElementById("replay-collection-list");
+      const cntEl = document.getElementById("replay-collection-count");
+      if (!listEl) return;
+      const items = await listSavedReplays();
+      if (cntEl) cntEl.textContent = `${items.length} saved`;
+      if (items.length === 0) {
+        listEl.innerHTML = `<div class="status-msg">No saved replays yet. Save a game or enable Autosave All Replays in Settings.</div>`;
+        return;
+      }
+      listEl.innerHTML = "";
+      for (const item of items) {
+        const row = document.createElement("div");
+        row.className = "list-item-card";
+        const dt = new Date(item.dateIso).toLocaleString();
+        row.innerHTML = `<div><strong>${item.title}</strong><div class="status-msg" style="margin:2px 0 0 0">${item.lines}L · ${item.pps} PPS · ${item.apm} APM · ${dt}</div></div>`;
+        const btns = document.createElement("div");
+        btns.className = "btn-row";
+        btns.style.margin = "0";
+        const loadBtn = document.createElement("button");
+        loadBtn.className = "btn primary btn-sm";
+        loadBtn.textContent = "Load";
+        loadBtn.addEventListener("click", () => {
+          loadReplayText(item.jsonText);
+          uiToast.show(`Loaded "${item.title}"`, "info");
+        });
+        const dlBtn = document.createElement("button");
+        dlBtn.className = "btn btn-sm";
+        dlBtn.textContent = "Download";
+        dlBtn.addEventListener("click", () => {
+          void encodeAltftReplay(item.jsonText).then((blob) => {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `${item.id}.altftreplay`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+          });
+        });
+        const delBtn = document.createElement("button");
+        delBtn.className = "btn btn-sm";
+        delBtn.textContent = "×";
+        delBtn.addEventListener("click", async () => {
+          await deleteReplayFromCollection(item.id);
+          await this.refreshReplayCollectionUI?.();
+        });
+        btns.append(loadBtn, dlBtn, delBtn);
+        row.appendChild(btns);
+        listEl.appendChild(row);
+      }
+    };
+    void this.refreshReplayCollectionUI();
     dropzone.addEventListener("dragover", (e) => {
       e.preventDefault();
       dropzone.classList.add("dragover");
@@ -3465,7 +3886,7 @@ class AltFTetraApp {
       e.preventDefault();
       dropzone.classList.remove("dragover");
       const f = e.dataTransfer?.files?.[0];
-      if (f) loadReplayText(await f.text());
+      if (f) loadReplayText(await decodeAltftReplayFile(f));
     });
 
     speedSel.addEventListener("change", () => {
@@ -3740,13 +4161,27 @@ class AltFTetraApp {
       if (this.activeTab === "play") {
         if (this.escHoldStart !== null) {
           const progress = (now - this.escHoldStart) / HOLD_ESC_MS;
-          this.updateHoldEscUI(progress, true);
+          this.updateHoldEscUI(progress, true, "Hold ESC to exit");
           if (progress >= 1) {
             this.escHoldStart = null;
             this.switchTab(this.returnTab || "menu");
           }
+        } else if ((this.isTowerRun || this.activeMission) && this.towerResetHoldStart !== null) {
+          const heldMs = now - this.towerResetHoldStart;
+          const progress = heldMs / 3000;
+          const rem = Math.max(0, (3000 - heldMs) / 1000).toFixed(1);
+          this.updateHoldEscUI(progress, true, `Hold R to restart (${rem}s)`);
+          if (heldMs >= 3000) {
+            this.towerResetHoldStart = null;
+            this.updateHoldEscUI(0, false);
+            if (this.isTowerRun) {
+              this.startTowerClimb(undefined, false, this.towerIsLiveRoom);
+            } else {
+              this.triggerRestartWithCooldown();
+            }
+          }
         } else if (now < this.escHintUntil) {
-          this.updateHoldEscUI(0, true);
+          this.updateHoldEscUI(0, true, "Hold ESC to exit");
         } else {
           this.updateHoldEscUI(0, false);
         }
@@ -3761,18 +4196,6 @@ class AltFTetraApp {
           if (evs.length > 0) stepEvents = stepEvents.concat(evs);
           accMs -= tickMs;
           steps++;
-        }
-
-        // 3-second Hold-to-Reset in Quickplay (preserves active mods & live room!)
-        if (this.isTowerRun && this.towerResetHoldStart !== null) {
-          const heldMs = now - this.towerResetHoldStart;
-          if (heldMs >= 3000) {
-            this.towerResetHoldStart = null;
-            this.startTowerClimb(undefined, false, this.towerIsLiveRoom);
-          } else {
-            const rem = ((3000 - heldMs) / 1000).toFixed(1);
-            this.showCallout(`HOLD RESTART (${rem}s)...`);
-          }
         }
 
         if (this.calloutTimer > 0) {

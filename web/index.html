@@ -23,7 +23,6 @@
       </div>
     </div>
 
-    <div class="bg-grid-fx" aria-hidden="true"></div>
     <div id="app">
       <!-- 1. MAIN MENU (No top navbar — pure full-screen menu) -->
       <section class="screen active" id="tab-menu">
@@ -49,14 +48,14 @@
             </button>
 
             <button class="menu-card indev-card" data-goto="campaign">
-              <span class="indev-tape" aria-hidden="true">INDEV</span>
+              <span class="indev-tape" aria-hidden="true">UNSTABLE</span>
               <span class="menu-tag">3 GALAXIES · 300 WORLDS</span>
               <h2>CAMPAIGN</h2>
-              <p>Conquer planets in Easy (A), Normal (S+/SS), and Expert (X/X+).</p>
+              <p>Conquer planets across A, SS, and X galaxies.</p>
             </button>
 
             <button class="menu-card indev-card" data-goto="quickplay">
-              <span class="indev-tape" aria-hidden="true">INDEV</span>
+              <span class="indev-tape" aria-hidden="true">UNSTABLE</span>
               <span class="menu-tag">14 FLOORS · 22 MODS</span>
               <h2>QUICKPLAY</h2>
               <p>Climb ALT-TOWER with floor-scaled mods and custom floor music.</p>
@@ -202,6 +201,31 @@
               <span class="menu-tag">COLORED SETUPS</span>
               <h3>Blueprint Forge</h3>
               <p>Build colored premade piece setups anywhere on the board—matched setups vanish &amp; fire escalating attack.</p>
+            </button>
+            <button class="mode-card" data-solo="guideline-classic">
+              <span class="menu-tag">REGULAR · SRS</span>
+              <h3>Guideline Classic</h3>
+              <p>Pure 2009 Guideline SRS: no 180°, 3-corner T-Spin only, 5-next, clean 0% messiness.</p>
+            </button>
+            <button class="mode-card" data-solo="quickdraw-modern">
+              <span class="menu-tag">REGULAR · FAST</span>
+              <h3>Quick-Draw Modern</h3>
+              <p>Snappy SRS+ with 180°, crisp 20-tick lock &amp; garbage delay, high-tempo 1v1 feel.</p>
+            </button>
+            <button class="mode-card" data-solo="tgm-arcade">
+              <span class="menu-tag">REGULAR · ARCADE</span>
+              <h3>TGM Arcade</h3>
+              <p>Authentic ARS kicks, 4-history reroll bag, no Hold, 3-next, step-reset &amp; 20G curve.</p>
+            </button>
+            <button class="mode-card" data-solo="combo-lite">
+              <span class="menu-tag">REGULAR · CLEAN</span>
+              <h3>Combo-Lite Clean</h3>
+              <p>Capped low combos so Quads and T-Spins shine—ideal for pure downstack duels.</p>
+            </button>
+            <button class="mode-card" data-solo="marathon-endurance">
+              <span class="menu-tag">REGULAR · 150L</span>
+              <h3>Marathon Endurance</h3>
+              <p>Classic 150-line escalating gravity marathon with smooth 15-level speed curve.</p>
             </button>
             <button class="mode-card" data-solo="altrs-ospin">
               <span class="menu-tag">ALTRS + O-SPIN</span>
@@ -458,7 +482,7 @@
                 <span>Live Bot Engine Coach</span>
               </label>
               <div class="status-msg" id="fp-ai-critic-box" style="display:none;margin:0;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);font-size:11px">
-                Lock a piece to receive XGBoost move critique.
+                Lock a piece to receive Engine Coach critique.
               </div>
             </div>
 
@@ -466,13 +490,16 @@
             <div class="opp-ingame-wrap" id="opp-ingame-wrap" style="display:none">
               <div class="opp-boards-grid duel-1v1" id="opp-boards-grid"></div>
               <div class="ingame-chat-box">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px">
                   <span class="mono-sm">Room Chat</span>
-                  <button id="btn-ingame-abort" class="btn btn-sm" style="display:none">Abort Match</button>
+                  <div style="display:flex;gap:4px">
+                    <button id="btn-ingame-return-lobby" class="btn btn-sm" style="display:none">Return to Lobby</button>
+                    <button id="btn-ingame-abort" class="btn btn-sm" style="display:none">Abort Match</button>
+                  </div>
                 </div>
                 <pre class="ingame-chat-log" id="ingame-chat-log"></pre>
                 <div class="chat-input-row" style="margin:0">
-                  <input type="text" id="ingame-chat-input" placeholder="Chat or /abort..." />
+                  <input type="text" id="ingame-chat-input" placeholder="Chat, /savereplay, or /abort..." />
                   <button id="btn-ingame-chat-send" class="btn btn-sm">Send</button>
                 </div>
               </div>
@@ -593,11 +620,12 @@
         <div class="screen-shell">
           <header class="screen-header">
             <button class="btn btn-sm" data-goto="menu">← Menu</button>
-            <h2 id="campaign-header-title">Galactic Conquest · Easy (A Rank)</h2>
+            <h2 id="campaign-header-title">Galactic Conquest · A</h2>
             <div class="btn-row" style="margin:0;align-items:center;flex-wrap:wrap">
-              <button class="btn btn-sm primary" id="btn-pack-easy" title="A Rank: Casual to Intermediate (~0.8–1.3 PPS)">Easy (A)</button>
-              <button class="btn btn-sm" id="btn-pack-normal" title="S+ to SS Rank: Strong Competitive (~1.6–2.6 PPS)">Normal (S+–SS)</button>
-              <button class="btn btn-sm" id="btn-pack-expert" title="X to X+ Rank: Grandmaster (~3.0–4.5+ PPS)">Expert (X–X+)</button>
+              <button class="btn btn-sm primary" id="btn-pack-easy" title="A: Casual to Intermediate (~0.8–1.3 PPS)">A</button>
+              <button class="btn btn-sm" id="btn-pack-normal" title="SS: Strong Competitive (~1.6–2.6 PPS)">SS</button>
+              <button class="btn btn-sm" id="btn-pack-expert" title="X: Grandmaster (~3.0–4.5+ PPS)">X</button>
+              <button class="btn btn-sm primary" id="btn-camp-next-unconquered" title="Jump directly to the next unconquered region">Next Unconquered →</button>
               <span class="pill" id="campaign-total-stars">0 / 101 Worlds · ★ 0</span>
             </div>
           </header>
@@ -606,11 +634,17 @@
             <span><strong>Rank Guide:</strong></span>
             <span><code>A</code> = Casual/Intermediate (~0.8–1.3 PPS)</span>
             <span>·</span>
-            <span><code>S+–SS</code> = Strong Competitive (~1.6–2.6 PPS)</span>
+            <span><code>SS</code> = Strong Competitive (~1.6–2.6 PPS)</span>
             <span>·</span>
-            <span><code>X–X+</code> = Grandmaster (~3.0–4.5+ PPS)</span>
+            <span><code>X</code> = Grandmaster (~3.0–4.5+ PPS)</span>
             <span>·</span>
             <span style="color:#fde047"><code>★ Hyperion Star</code> = Beyond Hardest</span>
+            <span style="margin-left:auto;display:inline-flex;gap:4px" id="camp-filter-bar">
+              <button class="btn btn-sm primary" data-camp-filter="all">All</button>
+              <button class="btn btn-sm" data-camp-filter="unconquered">Unconquered</button>
+              <button class="btn btn-sm" data-camp-filter="boss">Bosses</button>
+              <button class="btn btn-sm" data-camp-filter="missing3">Missing 3★</button>
+            </span>
           </div>
 
           <div class="sector-tabs" id="campaign-sector-tabs" style="align-items:center"></div>
@@ -640,7 +674,10 @@
               <p class="status-msg" id="cd-brief"></p>
               <div class="mono-sm" id="cd-stars" style="margin-top:4px"></div>
             </div>
-            <button class="btn primary" id="btn-cd-start">Deploy</button>
+            <div class="btn-row" style="margin:0;gap:6px">
+              <button class="btn btn-sm" id="btn-cd-practice" title="Practice this mission at 0.75x speed with no fail rule">Practice (0.75×)</button>
+              <button class="btn primary" id="btn-cd-start">Deploy</button>
+            </div>
           </div>
         </div>
       </section>
@@ -656,8 +693,15 @@
 
           <div class="editor-grid">
             <div class="card">
-              <h3>Stackable Mod Badges <span class="badge" id="qp-mult-badge">×1.00 Altitude</span></h3>
-              <p class="status-msg">Mix and match up to 22 balanced mods to boost your climb score across 15 floors.</p>
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+                <h3 style="margin:0">Mod Tech Tree (50 Mods) <span class="badge" id="qp-mult-badge">×1.00 Altitude</span></h3>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span class="pill" id="qp-shards-badge">◆ 60 Shards</span>
+                  <button class="btn btn-sm" id="btn-qp-unlock-all" title="Toggle all 50 mods unlocked">Unlock All</button>
+                </div>
+              </div>
+              <p class="status-msg">Unlock T2–T4 nodes with Climb Shards earned from climbing. All mods scale smoothly by floor.</p>
+              <div id="qp-synergy-bar" style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px"></div>
               <div class="btn-row" id="qp-presets-row" style="margin-top:8px;flex-wrap:wrap">
                 <button class="btn btn-sm" data-qp-preset="clean">Clean</button>
                 <button class="btn btn-sm" data-qp-preset="spin">Spin Ascent</button>
@@ -728,6 +772,11 @@
                     <span>Ruleset</span>
                     <select id="mp-vs-preset">
                       <option value="standard-modern">Standard Modern</option>
+                      <option value="guideline-classic">Guideline Classic (SRS)</option>
+                      <option value="quickdraw-modern">Quick-Draw Modern (Fast)</option>
+                      <option value="tgm-arcade">TGM Arcade (ARS)</option>
+                      <option value="combo-lite">Combo-Lite Clean</option>
+                      <option value="marathon-endurance">Marathon Endurance (150L)</option>
                       <option value="tetra-league-s2">Tetra League S2 (1:1)</option>
                       <option value="four-wide">4-Wide Arena (4W)</option>
                       <option value="randomizer-chaos">Randomizer Chaos</option>
@@ -867,22 +916,19 @@
             </div>
 
             <div class="card">
-              <h3>Players &amp; Opponent Boards</h3>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                <h3 style="margin:0">Players &amp; Room Chat</h3>
+                <button id="btn-mp-spectate-all" class="btn primary btn-sm" style="display:none">Spectate All Players</button>
+              </div>
               <div id="mp-roster" class="roster-list">
                 <div class="status-msg">No players in room yet.</div>
               </div>
-              <div class="mp-split">
-                <div>
-                  <h4>Opponent Board</h4>
-                  <canvas id="opponent-canvas" width="210" height="310"></canvas>
-                </div>
-                <div class="mp-chat-col">
-                  <h4>Room Chat (try /help, /abort, /kick)</h4>
-                  <pre id="mp-log" class="log-box" style="height:240px"></pre>
-                  <div class="chat-input-row">
-                    <input type="text" id="mp-chat-input" placeholder="Message or /command..." />
-                    <button id="btn-mp-chat-send" class="btn btn-sm" disabled>Send</button>
-                  </div>
+              <div class="mp-chat-col" style="margin-top:10px">
+                <h4>Room Chat (try /help, /savereplay, /abort, /kick)</h4>
+                <pre id="mp-log" class="log-box" style="height:260px"></pre>
+                <div class="chat-input-row">
+                  <input type="text" id="mp-chat-input" placeholder="Message or /command (e.g. /savereplay)..." />
+                  <button id="btn-mp-chat-send" class="btn btn-sm" disabled>Send</button>
                 </div>
               </div>
             </div>
@@ -905,14 +951,14 @@
               <div id="training-mode-list" class="stack-list"></div>
 
               <div class="indev-card" style="margin-top:14px;padding:10px;border:1px solid var(--border);border-radius:10px">
-                <span class="indev-tape" aria-hidden="true">INDEV</span>
+                <span class="indev-tape" aria-hidden="true">UNSTABLE</span>
                 <h3 style="margin:0 0 6px 0">Opener Practice</h3>
                 <div id="opener-preset-list" class="btn-row" style="margin:0;flex-wrap:wrap"></div>
               </div>
             </div>
 
             <div class="card indev-card">
-              <span class="indev-tape" aria-hidden="true">INDEV</span>
+              <span class="indev-tape" aria-hidden="true">UNSTABLE</span>
               <h3>Puzzle Generator &amp; Streak Mode</h3>
               <p class="status-msg" id="puz-stats-line">Solved: 0 · Best Streak: 0</p>
               <div class="btn-row" style="margin-top:8px;align-items:center">
@@ -1002,7 +1048,13 @@
                 <button id="btn-puz-next-seed" class="btn btn-sm">Next #</button>
               </div>
 
-              <h3 style="margin-top:16px">Your Saved Puzzles</h3>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px">
+                <h3 style="margin:0">Your Saved Puzzles</h3>
+                <div class="btn-row" style="margin:0;gap:4px">
+                  <button id="btn-puz-export-pack" class="btn btn-sm">Export .altftpuz</button>
+                  <label class="btn btn-sm file-btn">Import .altftpuz<input type="file" id="puz-import-pack" accept=".altftpuz,.json" hidden /></label>
+                </div>
+              </div>
               <div id="user-puzzle-list" class="stack-list"></div>
             </div>
           </div>
@@ -1255,6 +1307,7 @@
                 <label class="field checkbox"><input type="checkbox" value="b2b" checked /><span>B2B</span></label>
                 <label class="field checkbox"><input type="checkbox" value="combo" checked /><span>Combo</span></label>
                 <label class="field checkbox"><input type="checkbox" value="attack" /><span>Attack</span></label>
+                <label class="field checkbox"><input type="checkbox" value="apm" checked /><span>APM</span></label>
               </div>
 
               <h4>All 51 Game Mechanics</h4>
@@ -1428,6 +1481,12 @@
                 <span>Board Background Opacity: <strong id="val-bg-opacity">100%</strong></span>
                 <input type="range" id="opt-bg-opacity" min="0" max="100" value="100" />
               </label>
+              <label class="field">
+                <span>Board Size: <strong id="val-board-scale">100%</strong></span>
+                <input type="range" id="opt-board-scale" min="50" max="150" value="100" />
+              </label>
+              <label class="field checkbox"><input type="checkbox" id="opt-board-autosize" checked /><span>Auto-Size Board to Fit Screen</span></label>
+              <label class="field checkbox"><input type="checkbox" id="opt-autosave-replays" /><span>Autosave All Replays to Collection</span></label>
               <label class="field checkbox"><input type="checkbox" id="opt-sfx" checked /><span>Sound Effects</span></label>
               <label class="field checkbox"><input type="checkbox" id="opt-hear-opp" checked /><span>Hear Opponent Board in 1v1</span></label>
               <label class="field checkbox"><input type="checkbox" id="opt-reduced-motion" /><span>Reduced Motion</span></label>
@@ -1446,8 +1505,8 @@
         </div>
       </section>
 
-      <!-- 9. REPLAYS SCREEN (Fits 100vh without scroll) -->
-      <section class="screen" id="tab-replay">
+      <!-- 9. REPLAYS SCREEN (Multi-Round, Multi-Player & 105 Advanced Stats) -->
+      <section class="screen screen-scroll" id="tab-replay">
         <div class="screen-shell">
           <header class="screen-header">
             <button class="btn btn-sm" data-goto="menu">← Menu</button>
@@ -1460,9 +1519,9 @@
               <p>Drop a <code>.altftreplay</code> file here to verify &amp; watch it:</p>
               <input type="file" id="replay-file-input" accept=".altftreplay,.json" />
             </div>
-            <div class="btn-row" style="margin-top: 12px">
+            <div class="btn-row" style="margin-top: 12px;flex-wrap:wrap;align-items:center">
               <button id="btn-replay-watch" class="btn primary" disabled>Watch Replay</button>
-              <label class="field" style="display:inline-flex;flex-direction:row;align-items:center;gap:8px;margin:0">
+              <label class="field" style="display:inline-flex;flex-direction:row;align-items:center;gap:6px;margin:0">
                 <span>Speed</span>
                 <select id="replay-speed">
                   <option value="1">1x</option>
@@ -1470,8 +1529,31 @@
                   <option value="4">4x</option>
                 </select>
               </label>
+              <label class="field" id="replay-round-wrap" style="display:none;flex-direction:row;align-items:center;gap:6px;margin:0">
+                <span>Round</span>
+                <select id="replay-round-select"></select>
+              </label>
+              <label class="field" id="replay-player-wrap" style="display:none;flex-direction:row;align-items:center;gap:6px;margin:0">
+                <span>Player</span>
+                <select id="replay-player-select"></select>
+              </label>
+              <label class="field checkbox" style="margin:0 0 0 6px">
+                <input type="checkbox" id="replay-toggle-adv-stats" />
+                <span>Show Advanced Stats (105 Metrics)</span>
+              </label>
             </div>
             <pre id="replay-report" class="log-box" style="margin-top:12px">No replay loaded yet.</pre>
+            <div id="replay-adv-stats-grid" class="replay-adv-grid" style="display:none;margin-top:12px"></div>
+          </div>
+
+          <div class="card" style="margin-top:12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <h3 style="margin:0">Saved Replay Collection</h3>
+              <span class="mono-sm" id="replay-collection-count">0 saved</span>
+            </div>
+            <div id="replay-collection-list" class="stack-list">
+              <div class="status-msg">No saved replays yet. Save a game or enable Autosave All Replays in Settings.</div>
+            </div>
           </div>
         </div>
       </section>

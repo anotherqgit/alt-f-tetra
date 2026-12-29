@@ -235,6 +235,15 @@ pub struct MechanicsConfig {
     /// Mechanic #52: Sudden-Death Singularity — after N ticks, a black-hole row deletes the bottom row every 300 ticks (0 = off).
     #[serde(default)]
     pub singularity_start_ticks: u64,
+    /// Enforced Handling: when true, overrides player DAS/ARR/SDF with ruleset-defined values (e.g. Guideline Classic).
+    #[serde(default)]
+    pub enforce_handling: bool,
+    #[serde(default)]
+    pub enforced_das_ticks: u32,
+    #[serde(default)]
+    pub enforced_arr_ticks: u32,
+    #[serde(default)]
+    pub enforced_sdf: u32,
     /// 53. O-Spin Morph: rotating O-piece when grounded/walled morphs it into T/I/L/J (also auto-on in ALTRS).
     #[serde(default)]
     pub o_spin_morph: bool,
@@ -400,6 +409,10 @@ impl Default for MechanicsConfig {
             b2b_overcharge_bonus_at: 0,
             clean_stack_aura_locks: 0,
             singularity_start_ticks: 0,
+            enforce_handling: false,
+            enforced_das_ticks: 10,
+            enforced_arr_ticks: 2,
+            enforced_sdf: 20,
             o_spin_morph: false,
             finesse_repeat_on_fault: false,
             gravity_pulse_interval_ticks: 0,

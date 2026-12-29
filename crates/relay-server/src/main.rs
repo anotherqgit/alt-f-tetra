@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::env;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
@@ -18,7 +19,19 @@ use alt_f_tetra_protocol::{
 use tokio::sync::{mpsc, RwLock};
 use tower_http::cors::{Any, CorsLayer};
 
-type Tx = mpsc::UnboundedSender<ServerMessage>;
+/// Bounded per-peer outbound channel (backpressure protection: slow peers never block a room).
+type Tx = mpsc::Sender<ServerMessage>;
+
+#[inline]
+fn try_send_msg(tx: &Tx, msg: ServerMessage) {
+    let _ = tx.try_send(msg);
+}
+
+struct MatchmakingTicket {
+    pubkey: String,
+    tx: Tx,
+    _config: PlayerConfig,
+}
 
 struct PeerConn {
     tx: Tx,
@@ -101,7 +114,7 @@ impl Room {
             if exclude_pubkey == Some(pk.as_str()) {
                 continue;
             }
-            let _ = peer.tx.send(msg.clone());
+            let _ = peer.tx.try_send(msg.clone());
         }
     }
 }
@@ -110,7 +123,11 @@ struct AppState {
     server_id: String,
     rooms: RwLock<HashMap<String, Room>>,
     federated_rooms: RwLock<HashMap<String, Vec<RoomSummary>>>,
+    matchmaking_queue: RwLock<VecDeque<MatchmakingTicket>>,
     peer_urls: Vec<String>,
+    active_ws: AtomicU64,
+    relayed_frames: AtomicU64,
+    mm_seq: AtomicU64,
 }
 
 impl AppState {
@@ -119,9 +136,26 @@ impl AppState {
             server_id,
             rooms: RwLock::new(HashMap::new()),
             federated_rooms: RwLock::new(HashMap::new()),
+            matchmaking_queue: RwLock::new(VecDeque::new()),
             peer_urls,
+            active_ws: AtomicU64::new(0),
+            relayed_frames: AtomicU64::new(0),
+            mm_seq: AtomicU64::new(1),
         }
     }
+}
+
+async fn metrics_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let rooms_count = state.rooms.read().await.len();
+    let mm_count = state.matchmaking_queue.read().await.len();
+    let ws_count = state.active_ws.load(Ordering::Relaxed);
+    let frames = state.relayed_frames.load(Ordering::Relaxed);
+    format!(
+        "# TYPE alt_f_tetra_active_rooms gauge\nalt_f_tetra_active_rooms {rooms_count}\n\
+         # TYPE alt_f_tetra_active_ws_connections gauge\nalt_f_tetra_active_ws_connections {ws_count}\n\
+         # TYPE alt_f_tetra_matchmaking_queue gauge\nalt_f_tetra_matchmaking_queue {mm_count}\n\
+         # TYPE alt_f_tetra_relayed_frames_total counter\nalt_f_tetra_relayed_frames_total {frames}\n"
+    )
 }
 
 fn build_router(state: Arc<AppState>) -> Router {
@@ -133,6 +167,7 @@ fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(health_handler))
         .route("/health", get(health_handler))
+        .route("/metrics", get(metrics_handler))
         .route("/rooms/public", get(federation_rooms_handler))
         .route("/federation/rooms", get(federation_rooms_handler))
         .route("/ws", get(ws_handler))
@@ -189,8 +224,10 @@ async fn ws_handler(
 }
 
 async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
+    state.active_ws.fetch_add(1, Ordering::Relaxed);
     let (mut ws_tx, mut ws_rx) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<ServerMessage>();
+    // Bounded channel (256 frames) prevents slow clients from causing unbounded memory growth
+    let (tx, mut rx) = mpsc::channel::<ServerMessage>(256);
 
     let writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
@@ -204,10 +241,48 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 
     let mut current_room: Option<String> = None;
     let mut current_pubkey: Option<String> = None;
+    // Token-bucket rate limiter (up to 300 frames/sec burst for 240Hz play, protects against floods)
+    let mut bucket_tokens: f64 = 300.0;
+    let mut last_refill = Instant::now();
 
     while let Some(Ok(frame)) = ws_rx.next().await {
+        let now = Instant::now();
+        let elapsed = now.duration_since(last_refill).as_secs_f64();
+        last_refill = now;
+        bucket_tokens = (bucket_tokens + elapsed * 300.0).min(300.0);
+        if bucket_tokens < 1.0 {
+            continue;
+        }
+        bucket_tokens -= 1.0;
+
+        // Compact 7-byte Binary WebSocket Input Frame fast path: [tick_u32_le, bits_u16_le, garbage_u8]
         let text = match frame {
             Message::Text(t) => t,
+            Message::Binary(bin) => {
+                if bin.len() >= 7 {
+                    if let (Some(rid), Some(pk)) = (&current_room, &current_pubkey) {
+                        let tick = u32::from_le_bytes([bin[0], bin[1], bin[2], bin[3]]) as u64;
+                        let input_bits = u16::from_le_bytes([bin[4], bin[5]]);
+                        let garbage_queued = bin[6] as u32;
+                        state.relayed_frames.fetch_add(1, Ordering::Relaxed);
+                        let rooms = state.rooms.read().await;
+                        if let Some(room) = rooms.get(rid) {
+                            room.broadcast(
+                                &ServerMessage::RelayInput {
+                                    room_id: rid.clone(),
+                                    pubkey: pk.clone(),
+                                    tick,
+                                    input_bits,
+                                    state_hash: None,
+                                    garbage_queued,
+                                },
+                                Some(pk.as_str()),
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
             Message::Close(_) => break,
             _ => continue,
         };
@@ -215,7 +290,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         let client_msg: ClientMessage = match serde_json::from_str(&text) {
             Ok(m) => m,
             Err(e) => {
-                let _ = tx.send(ServerMessage::Error {
+                try_send_msg(&tx, ServerMessage::Error {
                     message: format!("invalid message json: {e}"),
                 });
                 continue;
@@ -235,7 +310,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 if let Some(sig) = &signature_hex {
                     let payload = join_signing_payload(&room_id, &ruleset_hash);
                     if let Err(e) = verify_ed25519(&pubkey, &payload, sig) {
-                        let _ = tx.send(ServerMessage::Error {
+                        let _ = tx.try_send(ServerMessage::Error {
                             message: format!("join signature rejected: {e}"),
                         });
                         continue;
@@ -255,7 +330,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let mut rooms = state.rooms.write().await;
                 if let Some(existing) = rooms.get(&room_id) {
                     if existing.banned.contains(&pubkey) {
-                        let _ = tx.send(ServerMessage::Kicked {
+                        let _ = tx.try_send(ServerMessage::Kicked {
                             room_id,
                             reason: String::from("You are banned from this room."),
                         });
@@ -302,7 +377,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 
                 let peers = room.peer_pubkeys();
                 let players = room.lobby_players();
-                let _ = tx.send(ServerMessage::RoomState {
+                let _ = tx.try_send(ServerMessage::RoomState {
                     room_id: room.room_id.clone(),
                     host_pubkey: room.host_pubkey.clone(),
                     ruleset_hash: room.ruleset_hash.clone(),
@@ -376,7 +451,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let rooms = state.rooms.read().await;
                 if let Some(room) = rooms.get(&room_id) {
                     if room.muted.contains(&auth_pk) {
-                        let _ = tx.send(ServerMessage::SystemNotice {
+                        let _ = tx.try_send(ServerMessage::SystemNotice {
                             room_id,
                             text: String::from("You are muted in this room."),
                         });
@@ -413,7 +488,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 if let Some(sig) = &signature_hex {
                     let payload = commit_signing_payload(&room_id, &commit_hex);
                     if let Err(e) = verify_ed25519(&auth_pk, &payload, sig) {
-                        let _ = tx.send(ServerMessage::Error {
+                        let _ = tx.try_send(ServerMessage::Error {
                             message: format!("commit signature rejected: {e}"),
                         });
                         continue;
@@ -426,7 +501,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     }
                     let expected = room.active_player_pubkeys();
                     if expected.is_empty() {
-                        let _ = tx.send(ServerMessage::SystemNotice {
+                        let _ = tx.try_send(ServerMessage::SystemNotice {
                             room_id,
                             text: String::from("Need at least 1 active (non-spectator) player to start."),
                         });
@@ -434,7 +509,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     }
                     // Only the room host may initiate a fresh match start
                     if room.commit_reveal.commits.is_empty() && auth_pk != room.host_pubkey {
-                        let _ = tx.send(ServerMessage::SystemNotice {
+                        let _ = tx.try_send(ServerMessage::SystemNotice {
                             room_id,
                             text: String::from("Only the host can start the match."),
                         });
@@ -471,7 +546,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 if let Some(sig) = &signature_hex {
                     let payload = reveal_signing_payload(&room_id, &nonce_hex);
                     if let Err(e) = verify_ed25519(&auth_pk, &payload, sig) {
-                        let _ = tx.send(ServerMessage::Error {
+                        let _ = tx.try_send(ServerMessage::Error {
                             message: format!("reveal signature rejected: {e}"),
                         });
                         continue;
@@ -484,7 +559,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         continue;
                     }
                     if let Err(e) = room.commit_reveal.record_reveal(&auth_pk, nonce_hex) {
-                        let _ = tx.send(ServerMessage::Error {
+                        let _ = tx.try_send(ServerMessage::Error {
                             message: format!("seed reveal error: {e}"),
                         });
                         continue;
@@ -534,7 +609,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         }
                         Ok(None) => {}
                         Err(e) => {
-                            let _ = tx.send(ServerMessage::Error {
+                            let _ = tx.try_send(ServerMessage::Error {
                                 message: format!("seed finalize error: {e}"),
                             });
                         }
@@ -554,7 +629,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let rooms = state.rooms.read().await;
                 if let Some(room) = rooms.get(&room_id) {
                     if let Some(target) = room.peers.get(&target_pubkey) {
-                        let _ = target.tx.send(ServerMessage::RtcSignal {
+                        let _ = target.tx.try_send(ServerMessage::RtcSignal {
                             room_id,
                             from_pubkey: from_pk,
                             signal_type,
@@ -666,7 +741,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
 
                     if let Some(target_peer) = room.peers.get_mut(&chosen_pk) {
                         target_peer.last_attacker = Some(auth_pk.clone());
-                        let _ = target_peer.tx.send(ServerMessage::RelayAttack {
+                        let _ = target_peer.tx.try_send(ServerMessage::RelayAttack {
                             room_id,
                             from_pubkey: auth_pk,
                             lines: capped_lines,
@@ -691,7 +766,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let mut rooms = state.rooms.write().await;
                 if let Some(room) = rooms.get_mut(&room_id) {
                     if room.host_pubkey != auth_pk {
-                        let _ = tx.send(ServerMessage::Error {
+                        let _ = tx.try_send(ServerMessage::Error {
                             message: String::from("only the room host can change versus rules"),
                         });
                         continue;
@@ -772,7 +847,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     continue;
                 };
                 if room.host_pubkey != auth_pk {
-                    let _ = tx.send(ServerMessage::SystemNotice {
+                    let _ = tx.try_send(ServerMessage::SystemNotice {
                         room_id,
                         text: String::from("Host permission required for this command."),
                     });
@@ -796,7 +871,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     "kick" | "ban" => {
                         let Some(q) = target.as_deref() else { continue };
                         let Some(target_pk) = room.resolve_target(q) else {
-                            let _ = tx.send(ServerMessage::SystemNotice {
+                            let _ = tx.try_send(ServerMessage::SystemNotice {
                                 room_id,
                                 text: format!("Player '{q}' not found."),
                             });
@@ -809,7 +884,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                             room.banned.insert(target_pk.clone());
                         }
                         if let Some(removed) = room.peers.remove(&target_pk) {
-                            let _ = removed.tx.send(ServerMessage::Kicked {
+                            let _ = removed.tx.try_send(ServerMessage::Kicked {
                                 room_id: room_id.clone(),
                                 reason: if command == "ban" {
                                     String::from("You were banned by the host.")
@@ -854,7 +929,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     "mute" | "unmute" => {
                         let Some(q) = target.as_deref() else { continue };
                         let Some(target_pk) = room.resolve_target(q) else {
-                            let _ = tx.send(ServerMessage::SystemNotice {
+                            let _ = tx.try_send(ServerMessage::SystemNotice {
                                 room_id,
                                 text: format!("Player '{q}' not found."),
                             });
@@ -884,7 +959,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     "host" => {
                         let Some(q) = target.as_deref() else { continue };
                         let Some(target_pk) = room.resolve_target(q) else {
-                            let _ = tx.send(ServerMessage::SystemNotice {
+                            let _ = tx.try_send(ServerMessage::SystemNotice {
                                 room_id,
                                 text: format!("Player '{q}' not found."),
                             });
@@ -953,12 +1028,62 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     }
                 }
             }
+            ClientMessage::MatchmakingJoin {
+                pubkey,
+                player_config,
+            } => {
+                let cfg = player_config.unwrap_or_default();
+                let mut mm = state.matchmaking_queue.write().await;
+                mm.retain(|t| t.pubkey != pubkey);
+                if let Some(opponent) = mm.pop_front() {
+                    let seq = state.mm_seq.fetch_add(1, Ordering::Relaxed);
+                    let room_id = format!("CASUAL-MM{seq:04}");
+                    let notice = format!("Casual 1v1 Matched! Join room {room_id} (FT5 Standard Modern)");
+                    try_send_msg(
+                        &opponent.tx,
+                        ServerMessage::SystemNotice {
+                            room_id: room_id.clone(),
+                            text: notice.clone(),
+                        },
+                    );
+                    try_send_msg(
+                        &tx,
+                        ServerMessage::SystemNotice {
+                            room_id,
+                            text: notice,
+                        },
+                    );
+                } else {
+                    mm.push_back(MatchmakingTicket {
+                        pubkey: pubkey.clone(),
+                        tx: tx.clone(),
+                        _config: cfg,
+                    });
+                    current_pubkey = Some(pubkey);
+                    try_send_msg(
+                        &tx,
+                        ServerMessage::SystemNotice {
+                            room_id: String::from("MATCHMAKING"),
+                            text: String::from("Queued for Casual 1v1 (FT5 Standard Modern)..."),
+                        },
+                    );
+                }
+            }
+            ClientMessage::MatchmakingCancel { pubkey } => {
+                let mut mm = state.matchmaking_queue.write().await;
+                mm.retain(|t| t.pubkey != pubkey);
+            }
         }
     }
 
+    if let Some(ref pk) = current_pubkey {
+        let mut mm = state.matchmaking_queue.write().await;
+        mm.retain(|t| t.pubkey != *pk);
+    }
     if let (Some(room_id), Some(pubkey)) = (current_room, current_pubkey) {
         leave_room(&state, &room_id, &pubkey).await;
     }
+    state.active_ws.fetch_sub(1, Ordering::Relaxed);
     writer.abort();
 }
 
@@ -1120,7 +1245,13 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("failed to bind TCP listener");
-    axum::serve(listener, app).await.expect("server error");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+            println!("Alt-F-Tetra relay-server shutting down gracefully...");
+        })
+        .await
+        .expect("server error");
 }
 
 #[cfg(test)]
@@ -1131,7 +1262,7 @@ mod tests {
     async fn federation_rooms_returns_local_and_gossipped_rooms() {
         let state = Arc::new(AppState::new("node-a".to_string(), vec![]));
         {
-            let (tx, _rx) = mpsc::unbounded_channel();
+            let (tx, _rx) = mpsc::channel(32);
             let mut rooms = state.rooms.write().await;
             let mut peers = HashMap::new();
             peers.insert(

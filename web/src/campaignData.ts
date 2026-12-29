@@ -150,10 +150,94 @@ export function isMissionUnlocked(mission: CampaignMission, map: CampaignProgres
   return mission.requires.some((reqId) => Boolean(map[reqId]?.cleared));
 }
 
+/**
+ * Applies signature Planetary Showcase Mechanics across worlds so EVERY engine mechanic
+ * (Quantum Superposition, Greed Meter, B2B Overcharge, Clean-Stack Aura, Singularity,
+ * Colored Blueprints, Enforced Classic Relics, Bag-Mastery generators, & all 20 Special Garbage
+ * / 10 Special Piece types) has dedicated Campaign showcase planets!
+ */
+function applyPlanetaryShowcaseMechanics(mission: CampaignMission, rs: Ruleset): void {
+  const p = mission.sectorNum;
+  const isExpert = mission.pack === "expert";
+  const isNormal = mission.pack === "normal";
+  const m = { ...(rs.mechanics ?? {}) };
+
+  // Keep Planet 1 (intro) clean so new players ease in gently
+  if (p <= 1) return;
+
+  switch (p % 18) {
+    case 2: // Quantum Sector
+      m.quantum_superposition_every_n = isExpert ? 3 : isNormal ? 4 : 6;
+      break;
+    case 3: // Avarice Belt (Greed Meter)
+      m.greed_meter_row = isExpert ? 12 : 10;
+      m.high_stack_score_mult_pct = 160;
+      break;
+    case 4: // Overcharge Core
+      m.b2b_overcharge_bonus_at = isExpert ? 5 : 3;
+      m.heal_on_b2b_level = 3;
+      break;
+    case 5: // Purist Sanctum (Clean-Stack Aura)
+      m.clean_stack_aura_locks = isExpert ? 10 : 6;
+      break;
+    case 6: // Event Horizon (Singularity + Gravity Pulse)
+      m.singularity_start_ticks = isExpert ? 2400 : 3600;
+      m.gravity_pulse_interval_ticks = 480;
+      break;
+    case 7: // Blueprint Citadel (6-Star Colored Blueprints)
+      m.colored_setup_mode = true;
+      break;
+    case 8: // Enforced Classic Relic (Guideline / TGM3 ARS)
+      m.enforce_handling = true;
+      m.enforced_das_ticks = isExpert ? 9 : 11;
+      m.enforced_arr_ticks = 2;
+      m.enforced_sdf = 20;
+      rs.rotation.kick_table = { type: isExpert ? "tgm3_ars" : "dtet" };
+      break;
+    case 9: // Classic Arcade Relic (Cultris II / SRS-X)
+      rs.rotation.kick_table = { type: isNormal ? "cultris2" : "srs_x" };
+      rs.randomizer = { type: "mirror_bag" };
+      break;
+    case 10: // Bag-Mastery: Pairs & Flood-T
+      rs.randomizer = { type: isExpert ? "pairs" : "flood_t" };
+      break;
+    case 11: // Bag-Mastery: I-Drought & 7+x Opener Bag
+      rs.randomizer = { type: isExpert ? "drought_i" : "7+x-bag" };
+      break;
+    case 12: // Bag-Mastery: Chaos Weights & Triples
+      rs.randomizer = { type: isExpert ? "chaos_weights" : "triples" };
+      break;
+    case 13: // Special Pieces Foundry (all 10 special pieces)
+      m.special_pieces_chance_pct = isExpert ? 30 : 22;
+      break;
+    case 14: // Special Garbage Vault (cycles all 20 special garbage kinds by planet!)
+      m.special_garbage_chance_pct = isExpert ? 40 : 25;
+      m.special_garbage_kind = ((p % 20) + 1);
+      break;
+    case 15: // Experimental Rotation Lab (Quantum Kick / Gravity Snap)
+      rs.rotation.kick_table = { type: isExpert ? "quantum_kick" : "gravity_snap" };
+      break;
+    case 16: // ALTRS O-Spin & Flood-I Spire
+      rs.rotation.kick_table = { type: "altrs" };
+      m.o_spin_morph = true;
+      rs.randomizer = { type: "flood_i" };
+      break;
+    case 17: // Ascension Floor-Kick Sanctum
+      rs.rotation.kick_table = { type: "asc" };
+      m.overkill_carry_pct = 50;
+      break;
+    default: // Classic Retro (Akira / Tengen)
+      rs.rotation.kick_table = { type: isExpert ? "tengen" : "akira" };
+      break;
+  }
+  rs.mechanics = m;
+}
+
 export function buildMissionRuleset(mission: CampaignMission): Ruleset {
   const rs = structuredClone(BUILTIN_RULESETS[mission.rulesetRef]);
   rs.name = `${mission.code} ${mission.title}`;
   mission.rulesetPatch?.(rs);
+  applyPlanetaryShowcaseMechanics(mission, rs);
   return rs;
 }
 

@@ -43,6 +43,7 @@ struct RenderSnapshot {
     arrangements_completed: u32,
     arrangement_cells: Vec<(usize, usize)>,
     colored_setups_completed: u32,
+    colored_setup_tier: u8,
     colored_setup_cells: Vec<(usize, usize, u16)>,
     campaign_mods: Vec<u16>,
     hazard_col: i32,
@@ -68,6 +69,7 @@ fn parse_seed(seed_hex: &str) -> Result<[u8; 32], JsValue> {
 #[wasm_bindgen]
 pub struct WasmGame {
     state: GameState,
+    cell_buf: Vec<u16>,
 }
 
 #[wasm_bindgen]
@@ -79,7 +81,11 @@ impl WasmGame {
         let seed = parse_seed(seed_hex)?;
         let state = GameState::new(ruleset, seed)
             .map_err(|e| JsValue::from_str(&format!("{e}")))?;
-        Ok(Self { state })
+        let cap = state.board.width * state.board.height;
+        Ok(Self {
+            state,
+            cell_buf: vec![0u16; cap],
+        })
     }
 
     pub fn new_with_scenario(
@@ -100,7 +106,11 @@ impl WasmGame {
         };
         let state = GameState::new_with_scenario(ruleset, seed, scenario)
             .map_err(|e| JsValue::from_str(&format!("{e}")))?;
-        Ok(Self { state })
+        let cap = state.board.width * state.board.height;
+        Ok(Self {
+            state,
+            cell_buf: vec![0u16; cap],
+        })
     }
 
     pub fn step(&mut self, input_bits: u16) -> Result<String, JsValue> {
@@ -181,6 +191,36 @@ impl WasmGame {
             .collect()
     }
 
+    /// Refreshes internal WASM linear-memory cell buffer and returns length for zero-copy `Uint16Array` views.
+    pub fn sync_cells_u16(&mut self) -> usize {
+        let cells = self.state.board.cells();
+        if self.cell_buf.len() != cells.len() {
+            self.cell_buf.resize(cells.len(), 0);
+        }
+        for (dst, c) in self.cell_buf.iter_mut().zip(cells.iter()) {
+            *dst = match *c {
+                Cell::Empty => 0u16,
+                Cell::Piece(id) => id.saturating_add(1),
+                Cell::SpecialGarbage(k) => 65500u16.saturating_add(k as u16),
+                Cell::IceGarbage => 65527u16,
+                Cell::HeavyGarbage => 65528u16,
+                Cell::SparkGarbage => 65529u16,
+                Cell::StealthGarbage => 65530u16,
+                Cell::ShiftGarbage => 65531u16,
+                Cell::Divider => 65532u16,
+                Cell::Bomb => 65533u16,
+                Cell::ArmoredGarbage => 65534u16,
+                Cell::Garbage => u16::MAX,
+            };
+        }
+        self.cell_buf.len()
+    }
+
+    /// Raw pointer into WASM linear memory for zero-copy JS `Uint16Array` views.
+    pub fn cells_ptr(&self) -> *const u16 {
+        self.cell_buf.as_ptr()
+    }
+
     pub fn snapshot_json(&self) -> Result<String, JsValue> {
         let cells: Vec<u16> = self
             .state
@@ -254,6 +294,7 @@ impl WasmGame {
             arrangements_completed: self.state.arrangements_completed,
             arrangement_cells: self.state.arrangement_cells.clone(),
             colored_setups_completed: self.state.colored_setups_completed,
+            colored_setup_tier: self.state.colored_setup_tier,
             colored_setup_cells: self.state.colored_setup_cells.clone(),
             campaign_mods: self.state.ruleset.mechanics.campaign_mods.clone(),
             hazard_col: self.state.hazard_col,

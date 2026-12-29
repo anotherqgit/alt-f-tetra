@@ -149,6 +149,7 @@ export interface RenderSnapshot {
   arrangements_completed?: number;
   arrangement_cells?: [number, number][];
   colored_setups_completed?: number;
+  colored_setup_tier?: number;
   colored_setup_cells?: [number, number, number][];
   campaign_mods?: number[];
   hazard_col?: number;
@@ -210,6 +211,11 @@ export type SoloModeId =
   | "randomizer-chaos"
   | "arrangement-rush"
   | "blueprint-forge"
+  | "guideline-classic"
+  | "quickdraw-modern"
+  | "tgm-arcade"
+  | "combo-lite"
+  | "marathon-endurance"
   | "altrs-ospin"
   | "hazard-gauntlet"
   | "gravity-pulse"

@@ -341,6 +341,14 @@ export class WasmGame {
         }
     }
     /**
+     * Refreshes internal WASM linear-memory cell buffer and returns length for zero-copy `Uint16Array` views.
+     * @returns {number}
+     */
+    sync_cells_u16() {
+        const ret = wasm.wasmgame_sync_cells_u16(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * @param {string} name
      */
     set_hold_by_name(name) {
@@ -430,6 +438,14 @@ export class WasmGame {
     tick() {
         const ret = wasm.wasmgame_tick(this.__wbg_ptr);
         return BigInt.asUintN(64, ret);
+    }
+    /**
+     * Raw pointer into WASM linear memory for zero-copy JS `Uint16Array` views.
+     * @returns {number}
+     */
+    cells_ptr() {
+        const ret = wasm.wasmgame_cells_ptr(this.__wbg_ptr);
+        return ret >>> 0;
     }
 }
 
