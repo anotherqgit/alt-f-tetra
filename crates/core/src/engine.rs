@@ -190,6 +190,10 @@ pub struct GameState {
     pub finesse_last_move_dir: i8,
     pub finesse_last_move_tick: u64,
     pub finesse_das_active: bool,
+    pub finesse_tuck_used: bool,
+    pub greed_charge: u32,
+    pub clean_stack_streak: u32,
+    pub quantum_alt_piece_idx: Option<usize>,
     pub piece_rotations_count: u32,
     pub combo_shield_left: u32,
     pub ticks_since_b2b: u32,
@@ -200,6 +204,8 @@ pub struct GameState {
     pub last_attack_tick: u64,
     pub arrangements_completed: u32,
     pub arrangement_cells: Vec<(usize, usize)>,
+    pub colored_setups_completed: u32,
+    pub colored_setup_cells: Vec<(usize, usize, u16)>,
     pub hazard_col: i32,
     pub solar_flare_ticks: u32,
     pub hazard_freeze_ticks: u32,
@@ -313,6 +319,10 @@ impl GameState {
             finesse_last_move_dir: 0,
             finesse_last_move_tick: 0,
             finesse_das_active: false,
+            finesse_tuck_used: false,
+            greed_charge: 0,
+            clean_stack_streak: 0,
+            quantum_alt_piece_idx: None,
             piece_rotations_count: 0,
             combo_shield_left: 0,
             ticks_since_b2b: 0,
@@ -323,6 +333,8 @@ impl GameState {
             last_attack_tick: 0,
             arrangements_completed: 0,
             arrangement_cells: Vec::new(),
+            colored_setups_completed: 0,
+            colored_setup_cells: Vec::new(),
             hazard_col: -1,
             solar_flare_ticks: 0,
             hazard_freeze_ticks: 0,
@@ -346,9 +358,68 @@ impl GameState {
         if state.ruleset.mechanics.arrangement_mode {
             state.generate_next_arrangement();
         }
+        if state.ruleset.mechanics.colored_setup_mode {
+            state.generate_next_colored_setup();
+        }
         let mut init_events = Vec::new();
         state.spawn_next_piece(&mut init_events);
         Ok(state)
+    }
+
+    /// Deterministically picks the next colored premade piece setup (searched anywhere on the board!).
+    /// Piece indices follow standard 7-piece order: 0=I, 1=O, 2=T, 3=S, 4=Z, 5=J, 6=L.
+    fn generate_next_colored_setup(&mut self) {
+        let num_pieces = self.ruleset.pieces.len() as u16;
+        if num_pieces < 7 || self.board.width < 4 || self.board.height < 6 {
+            self.colored_setup_cells.clear();
+            return;
+        }
+        let level = self.colored_setups_completed;
+        let tier1: &[&[(usize, usize, u16)]] = &[
+            // J + L flat 4x2 Arch (J=5, L=6)
+            &[
+                (0, 0, 5), (1, 0, 5), (2, 0, 5), (0, 1, 5),
+                (1, 1, 6), (2, 1, 6), (3, 1, 6), (3, 0, 6),
+            ],
+            // I flat base + O centered pedestal (I=0, O=1)
+            &[
+                (0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0),
+                (1, 1, 1), (2, 1, 1), (1, 2, 1), (2, 2, 1),
+            ],
+            // S + Z Twin Lock (S=3, Z=4)
+            &[
+                (0, 0, 3), (1, 0, 3), (1, 1, 3), (2, 1, 3),
+                (2, 0, 4), (3, 0, 4), (1, 2, 4), (2, 2, 4),
+            ],
+            // T + O Pillar (T=2, O=1)
+            &[
+                (0, 0, 2), (1, 0, 2), (2, 0, 2), (1, 1, 2),
+                (2, 1, 1), (3, 1, 1), (2, 2, 1), (3, 2, 1),
+            ],
+        ];
+        let tier2: &[&[(usize, usize, u16)]] = &[
+            // Classic J + L + T TSD Pocket Base (J=5, L=6, T=2)
+            &[
+                (0, 0, 5), (0, 1, 5), (1, 0, 5), (2, 0, 5),
+                (3, 0, 6), (3, 1, 6), (2, 1, 6), (1, 1, 6),
+                (0, 2, 2), (1, 2, 2), (2, 2, 2), (1, 3, 2),
+            ],
+            // O + J + L 4x3 Fortress (O=1, J=5, L=6)
+            &[
+                (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1),
+                (2, 0, 6), (3, 0, 6), (2, 1, 6), (2, 2, 6),
+                (0, 2, 5), (1, 2, 5), (3, 1, 5), (3, 2, 5),
+            ],
+            // I + S + Z Step Bridge (I=0, S=3, Z=4)
+            &[
+                (0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0),
+                (0, 1, 3), (1, 1, 3), (1, 2, 3), (2, 2, 3),
+                (2, 1, 4), (3, 1, 4), (3, 2, 4), (4, 2, 4),
+            ],
+        ];
+        let pool = if level < 3 { tier1 } else { tier2 };
+        let idx = (self.piece_rng.gen_range(pool.len() as u32) as usize) % pool.len();
+        self.colored_setup_cells = pool[idx].to_vec();
     }
 
     /// Deterministically generates the next escalating piece arrangement blueprint.
@@ -715,6 +786,11 @@ impl GameState {
             && (rot_cap == 0 || self.piece_rotations_count < rot_cap);
         if can_rot {
             if input.has(InputFrame::ROTATE_CW) {
+                if let (Some(alt), Some(act)) = (self.quantum_alt_piece_idx, self.active.as_mut()) {
+                    let prev_idx = act.piece_idx;
+                    act.piece_idx = alt;
+                    self.quantum_alt_piece_idx = Some(prev_idx);
+                }
                 if self.try_rotate(RotationDir::Cw, &mut events) {
                     self.finesse_inputs = self.finesse_inputs.saturating_add(1);
                 }
@@ -762,6 +838,7 @@ impl GameState {
                 if let Some(active) = self.active.as_mut() {
                     let drop_dist = (active.y - gy).max(0);
                     if drop_dist > 0 {
+                        self.finesse_tuck_used = true;
                         active.y = gy;
                         if gy < active.lowest_y {
                             active.lowest_y = gy;
@@ -852,6 +929,7 @@ impl GameState {
                 }
                 if dropped > 0 {
                     if input.has(InputFrame::SOFT_DROP) {
+                        self.finesse_tuck_used = true;
                         self.stats.score = self.stats.score.saturating_add(dropped as u64);
                     }
                     events.push(SimEvent::PieceMoved {
@@ -1037,6 +1115,13 @@ impl GameState {
         self.finesse_last_move_dir = 0;
         self.finesse_last_move_tick = 0;
         self.finesse_das_active = false;
+        self.finesse_tuck_used = false;
+        let qn = self.ruleset.mechanics.quantum_superposition_every_n;
+        self.quantum_alt_piece_idx = if qn > 0 && (self.stats.pieces_locked + 1) % (qn as u64) == 0 && self.ruleset.pieces.len() > 1 {
+            Some((piece_idx + 1 + (self.piece_rng.gen_range((self.ruleset.pieces.len() - 1) as u32) as usize)) % self.ruleset.pieces.len())
+        } else {
+            None
+        };
         self.piece_rotations_count = 0;
         // 10 Special Piece behaviors (1=Drill, 2=Bomb, 3=Phase, 4=Anvil, 5=Magnet, 6=Bouncer, 7=Eraser, 8=Glue, 9=Echo, 10=Purify)
         let sp_pct = self.ruleset.mechanics.special_pieces_chance_pct as u32;
@@ -1453,10 +1538,21 @@ impl GameState {
         };
 
         // Strict Finesse Repeat Trainer: compute true 2-step optimal finesse moves for (piece_idx, x, rotation).
-        // If player exceeded optimal moves, DO NOT lock — emit FinesseFaultRepeat with target placement and respawn!
+        // Tucks (any overhang above piece, spin placement, or soft-drop tuck) are completely ignored!
         if self.ruleset.mechanics.finesse_repeat_on_fault {
+            let offsets_chk = &self.ruleset.pieces[active.piece_idx].orientations[active.rotation as usize];
+            let is_tuck_or_spin = self.finesse_tuck_used
+                || active.last_spin != SpinKind::None
+                || active.last_kick_index > 0
+                || offsets_chk.iter().any(|c| {
+                    let cx = active.x + c.x;
+                    let cy = active.y + c.y;
+                    ((cy + 1)..(self.board.height as i32)).any(|ay| {
+                        !matches!(self.board.get(cx, ay), None | Some(Cell::Empty))
+                    })
+                });
             let opt = self.optimal_finesse_moves(active.piece_idx, active.x, active.rotation);
-            if self.finesse_inputs > opt {
+            if !is_tuck_or_spin && self.finesse_inputs > opt {
                 events.push(SimEvent::FinesseFaultRepeat {
                     moves_used: self.finesse_inputs,
                     max_moves: opt,
@@ -2063,6 +2159,139 @@ impl GameState {
             }
         }
 
+        // Colored Premade Piece Setups (Blueprint Forge): search ANYWHERE on the board per piece lock; remove matched cells & send escalating attack!
+        if self.ruleset.mechanics.colored_setup_mode && !self.colored_setup_cells.is_empty() {
+            let max_dx = self.colored_setup_cells.iter().map(|c| c.0).max().unwrap_or(0);
+            let max_dy = self.colored_setup_cells.iter().map(|c| c.1).max().unwrap_or(0);
+            let w = self.board.width;
+            let h = self.board.height;
+            let mut found_origin: Option<(usize, usize)> = None;
+            if w > max_dx && h > max_dy {
+                'search: for oy in 0..=(h - 1 - max_dy) {
+                    for ox in 0..=(w - 1 - max_dx) {
+                        let matched = self.colored_setup_cells.iter().all(|&(dx, dy, p_idx)| {
+                            matches!(
+                                self.board.get((ox + dx) as i32, (oy + dy) as i32),
+                                Some(Cell::Piece(id)) if id == p_idx
+                            )
+                        });
+                        if matched {
+                            found_origin = Some((ox, oy));
+                            break 'search;
+                        }
+                    }
+                }
+            }
+            if let Some((ox, oy)) = found_origin {
+                for &(dx, dy, _) in &self.colored_setup_cells {
+                    self.board.set((ox + dx) as i32, (oy + dy) as i32, Cell::Empty);
+                }
+                self.colored_setups_completed = self.colored_setups_completed.saturating_add(1);
+                let complexity = self.colored_setups_completed;
+                let raw_atk = 3u32.saturating_add(complexity.saturating_mul(2));
+                let atk_sent = if self.ruleset.combat.canceling && raw_atk > 0 {
+                    let (canceled, remaining) = self.cancel_pending_garbage(raw_atk);
+                    if canceled > 0 {
+                        self.stats.garbage_canceled =
+                            self.stats.garbage_canceled.saturating_add(canceled as u64);
+                        events.push(SimEvent::GarbageCanceled { lines: canceled });
+                    }
+                    remaining
+                } else {
+                    raw_atk
+                };
+                self.stats.attack_sent = self.stats.attack_sent.saturating_add(atk_sent as u64);
+                self.stats.score = self
+                    .stats
+                    .score
+                    .saturating_add((complexity as u64).saturating_mul(1800));
+                events.push(SimEvent::ArrangementCompleted {
+                    complexity,
+                    attack_sent: atk_sent,
+                });
+                self.generate_next_colored_setup();
+            }
+        }
+
+        // Mechanic #43 (Greed Meter), #46 (B2B Overcharge), #48 (Clean-Stack Aura), #52 (Singularity)
+        let mut extra_mech_atk: u32 = 0;
+        let greed_row = self.ruleset.mechanics.greed_meter_row as usize;
+        if greed_row > 0 {
+            let mut max_h = 0usize;
+            for y in (0..self.board.height).rev() {
+                if (0..self.board.width).any(|x| !matches!(self.board.get(x as i32, y as i32), None | Some(Cell::Empty))) {
+                    max_h = y + 1;
+                    break;
+                }
+            }
+            if max_h >= greed_row {
+                self.greed_charge = self.greed_charge.saturating_add(1).min(12);
+            } else if max_h <= (greed_row / 2).max(2) && self.greed_charge >= 2 {
+                extra_mech_atk = extra_mech_atk.saturating_add(self.greed_charge);
+                self.stats.score = self.stats.score.saturating_add((self.greed_charge as u64) * 500);
+                self.greed_charge = 0;
+            }
+        }
+        let b2b_oc = self.ruleset.mechanics.b2b_overcharge_bonus_at;
+        if b2b_oc > 0 && count > 0 && self.b2b_count >= b2b_oc {
+            extra_mech_atk = extra_mech_atk.saturating_add(2);
+        }
+        let csa_n = self.ruleset.mechanics.clean_stack_aura_locks;
+        if csa_n > 0 {
+            let mut has_hole = false;
+            for x in 0..self.board.width {
+                let mut seen_top = false;
+                for y in (0..self.board.height).rev() {
+                    let occ = !matches!(self.board.get(x as i32, y as i32), None | Some(Cell::Empty));
+                    if occ {
+                        seen_top = true;
+                    } else if seen_top {
+                        has_hole = true;
+                        break;
+                    }
+                }
+                if has_hole {
+                    break;
+                }
+            }
+            if has_hole {
+                self.clean_stack_streak = 0;
+            } else {
+                self.clean_stack_streak = self.clean_stack_streak.saturating_add(1);
+                if self.clean_stack_streak >= csa_n && count > 0 {
+                    self.stats.score = self.stats.score.saturating_add((count as u64) * 150);
+                    let (canc, _) = self.cancel_pending_garbage(1);
+                    if canc > 0 {
+                        self.stats.garbage_canceled = self.stats.garbage_canceled.saturating_add(canc as u64);
+                    }
+                }
+            }
+        }
+        let sing_t = self.ruleset.mechanics.singularity_start_ticks;
+        if sing_t > 0 && self.tick >= sing_t && self.stats.pieces_locked % 5 == 0 {
+            // Black-hole row deletes bottom row cleanly!
+            for y in 0..(self.board.height.saturating_sub(1)) {
+                for x in 0..self.board.width {
+                    let above = self.board.get(x as i32, (y + 1) as i32).unwrap_or(Cell::Empty);
+                    self.board.set(x as i32, y as i32, above);
+                }
+            }
+            for x in 0..self.board.width {
+                self.board.set(x as i32, (self.board.height - 1) as i32, Cell::Empty);
+            }
+        }
+        if extra_mech_atk > 0 {
+            let (canc, rem) = if self.ruleset.combat.canceling {
+                self.cancel_pending_garbage(extra_mech_atk)
+            } else {
+                (0, extra_mech_atk)
+            };
+            if canc > 0 {
+                self.stats.garbage_canceled = self.stats.garbage_canceled.saturating_add(canc as u64);
+            }
+            self.stats.attack_sent = self.stats.attack_sent.saturating_add(rem as u64);
+        }
+
         if all_above_visible && count == 0 {
             self.status = MatchStatus::ToppedOut;
             events.push(SimEvent::ToppedOut { tick: self.tick });
@@ -2394,6 +2623,13 @@ impl GameState {
         for &(ax, ay) in &self.arrangement_cells {
             h.update((ax as u32).to_le_bytes());
             h.update((ay as u32).to_le_bytes());
+        }
+        h.update(self.colored_setups_completed.to_le_bytes());
+        h.update((self.colored_setup_cells.len() as u32).to_le_bytes());
+        for &(dx, dy, p) in &self.colored_setup_cells {
+            h.update((dx as u32).to_le_bytes());
+            h.update((dy as u32).to_le_bytes());
+            h.update(p.to_le_bytes());
         }
         h.update(self.stats.score.to_le_bytes());
         h.update(self.stats.lines_cleared.to_le_bytes());

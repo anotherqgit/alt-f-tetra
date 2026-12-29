@@ -2,7 +2,6 @@ import { BUILTIN_RULESETS } from "./rulesets";
 import type { Ruleset, ScenarioConfig } from "./types";
 
 export type TrainingModeId =
-  | "finesse"
   | "finesse-repeat"
   | "downstack-inf"
   | "four-wide-3"
@@ -63,19 +62,6 @@ function makeRandom4wBoard(isFiveRes: boolean): string[] {
 }
 
 export const TRAINING_MODES: TrainingPreset[] = [
-  {
-    id: "finesse",
-    title: "Finesse & Speed Lab",
-    description: "Zero-gravity clean board tracking live KPP (Keys Per Piece) and PPS.",
-    tips: "Aim for ≤ 3.0 KPP by combining DAS wall-taps with clean rotations. Press Backspace to Undo last piece.",
-    build() {
-      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
-      rs.name = "Training: Finesse Lab";
-      rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
-      rs.win_condition = { type: "survival" };
-      return { ruleset: rs };
-    },
-  },
   {
     id: "downstack-inf",
     title: "Infinite Cheese Downstack",

@@ -1,7 +1,6 @@
 import { BUILTIN_RULESETS } from "./rulesets";
 import {
   generateReverseUnbuiltPuzzle,
-  isBoardAllGrounded,
   type ReverseGoalMode,
   type SolutionStep,
 } from "./reversePuzzleEngine";
@@ -537,7 +536,7 @@ export function generateProceduralPuzzle(
         targetSpins: rev.targetSpins || undefined,
         targetCombo: rev.targetCombo || undefined,
         requireQuad: rev.requireQuad,
-        requireNoHoles: rev.requireNoHoles,
+        requireNoHoles: false,
         requirePerfectClear: rev.requirePerfectClear,
         minB2b: rev.minB2b,
         limitedQueue: true,
@@ -698,11 +697,9 @@ export function buildPuzzlePlayConfig(puzzle: PuzzleDef): {
     arrangement_mode: Boolean(puzzle.arrangementMode),
   };
   rs.win_condition =
-    puzzle.limitedQueue && puzzle.fixedQueue.length > 0 && puzzle.requireNoHoles
-      ? { type: "last_standing" }
-      : puzzle.category === "downstack" || puzzle.category === "bomb" || puzzle.category === "armored"
-        ? { type: "cheese_race", target_garbage_lines: puzzle.targetLines }
-        : { type: "sprint_lines", target_lines: puzzle.targetLines };
+    puzzle.category === "downstack" || puzzle.category === "bomb" || puzzle.category === "armored"
+      ? { type: "cheese_race", target_garbage_lines: puzzle.targetLines }
+      : { type: "sprint_lines", target_lines: puzzle.targetLines };
 
   return {
     ruleset: rs,
@@ -760,12 +757,7 @@ export function evaluatePuzzleSuccess(
       note: `Need ${puzzle.targetCombo}+ Combo (got ${snap.stats.max_combo}).`,
     };
   }
-  if (puzzle.requireNoHoles && !isBoardAllGrounded(snap.cells, snap.width, snap.height)) {
-    return {
-      solved: false,
-      note: "No empty space below blocks allowed at the end!",
-    };
-  }
+  // "No empty space below blocks at end" criteria removed per user request.
   if (puzzle.strictPar && snap.stats.pieces_locked > puzzle.parPieces) {
     return {
       solved: false,

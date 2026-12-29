@@ -148,6 +148,8 @@ export interface RenderSnapshot {
   hot_zone_y?: number | null;
   arrangements_completed?: number;
   arrangement_cells?: [number, number][];
+  colored_setups_completed?: number;
+  colored_setup_cells?: [number, number, number][];
   campaign_mods?: number[];
   hazard_col?: number;
   solar_flare_ticks?: number;
@@ -207,6 +209,7 @@ export type SoloModeId =
   | "four-wide"
   | "randomizer-chaos"
   | "arrangement-rush"
+  | "blueprint-forge"
   | "altrs-ospin"
   | "hazard-gauntlet"
   | "gravity-pulse"

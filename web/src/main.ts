@@ -32,6 +32,7 @@ import { MultiplayerController } from "./multiplayer";
 import { musicPlayer } from "./music";
 import { assetPacks } from "./packs";
 import { decodeFumen } from "./fumen";
+import { evaluateMoveWithEngineCoach } from "./botEngine";
 import { gameplayFx, type FxMode } from "./fxEngine";
 import {
   OPENER_DEFS,
@@ -40,6 +41,7 @@ import {
   type OpenerDef,
 } from "./openers";
 import { RulesetStudioController } from "./rulesetStudio";
+import { pickRandomSplash } from "./splashes";
 import { TouchControlsOverlay } from "./touchControls";
 import { UIEngineController, uiToast } from "./uiEngine";
 import {
@@ -62,7 +64,7 @@ import {
   type PuzzleGeneratorOptions,
   type PuzzleStats,
 } from "./puzzles";
-import { renderGame, type FinesseGuide } from "./renderer";
+import { boardGraphics, renderGame, type FinesseGuide } from "./renderer";
 import { pickDraftChoices } from "./roguelike";
 import {
   BUILTIN_RULESETS,
@@ -79,21 +81,23 @@ import { TRAINING_MODES, type TrainingPreset } from "./training";
 import {
   TOWER_FLOORS,
   TOWER_MODS,
+  TOWER_MOD_CATEGORIES,
   TOWER_PRESETS,
   buildTowerRuleset,
   computeModsMultiplier,
   dailyTowerInfo,
   floorForAltitude,
   getTowerMedal,
+  loadTowerLoadouts,
   loadTowerRecord,
   nextFloorTarget,
+  saveTowerLoadoutSlot,
   saveTowerRecord,
   type TowerRecord,
 } from "./tower";
 import {
   analyzeSmartCoachXGBoost,
   auditReplayXGBoost,
-  critiqueFreePlayMoveXGBoost,
   predictPuzzleDifficultyXGBoost,
   recordMatchForCoach,
 } from "./xgboost";
@@ -261,9 +265,12 @@ class AltFTetraApp {
   private restartCooldownUntil = 0;
   private isRestarting = false;
 
-  // Hold-Esc to exit in-game
+  // Hold-Esc to exit in-game + 3-second Hold-R to reset in Quickplay
   private escHoldStart: number | null = null;
   private escHintUntil = 0;
+  private towerResetHoldStart: number | null = null;
+  private towerHypeGraceMs = 0;
+  private fpPrevPieceIdx = 0;
 
   // Custom puzzle painter & streak state
   private painterRows: boolean[][] = Array.from({ length: 20 }, () => Array(10).fill(false));
@@ -413,31 +420,66 @@ class AltFTetraApp {
     };
     refreshRecord();
 
+    const splashEl = document.getElementById("title-splash");
+    if (splashEl) splashEl.textContent = pickRandomSplash();
+
     const renderMods = () => {
       modsEl.innerHTML = "";
-      for (const mod of TOWER_MODS) {
-        const active = this.towerActiveMods.has(mod.id);
-        const btn = document.createElement("button");
-        btn.className = `tower-mod-btn${active ? " active" : ""}`;
-        btn.innerHTML = `
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <strong>[${mod.code}] ${mod.name}</strong>
-            <span class="mono-sm">×${mod.altitudeMult.toFixed(2)}</span>
-          </div>
-          <span class="status-msg" style="margin:0;font-size:12px">${mod.description}</span>
-        `;
-        btn.addEventListener("click", () => {
-          if (this.towerActiveMods.has(mod.id)) this.towerActiveMods.delete(mod.id);
-          else this.towerActiveMods.add(mod.id);
-          renderMods();
-        });
-        modsEl.appendChild(btn);
+      for (const cat of TOWER_MOD_CATEGORIES) {
+        const heading = document.createElement("div");
+        heading.className = "tower-mod-cat-title";
+        heading.textContent = cat;
+        modsEl.appendChild(heading);
+
+        const groupGrid = document.createElement("div");
+        groupGrid.className = "tower-mod-grid";
+        for (const mod of TOWER_MODS.filter((m) => m.category === cat)) {
+          const active = this.towerActiveMods.has(mod.id);
+          const btn = document.createElement("button");
+          btn.className = `tower-mod-btn${active ? " active" : ""}`;
+          btn.dataset.modId = mod.id;
+          btn.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <strong>[${mod.code}] ${mod.name}</strong>
+              <span class="mono-sm">×${mod.altitudeMult.toFixed(2)}</span>
+            </div>
+            <span class="status-msg" style="margin:0;font-size:12px">${mod.description}</span>
+          `;
+          btn.addEventListener("click", () => {
+            if (this.towerActiveMods.has(mod.id)) this.towerActiveMods.delete(mod.id);
+            else this.towerActiveMods.add(mod.id);
+            renderMods();
+          });
+          groupGrid.appendChild(btn);
+        }
+        modsEl.appendChild(groupGrid);
       }
       if (multBadge) {
         multBadge.textContent = `×${computeModsMultiplier(this.towerActiveMods).toFixed(2)} Altitude`;
       }
     };
     renderMods();
+
+    // Quick Mod Loadout Slots (1, 2, 3)
+    let activeSlot = 1;
+    document.querySelectorAll<HTMLButtonElement>("[data-qp-slot-load]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeSlot = Number(btn.dataset.qpSlotLoad) || 1;
+        const saved = loadTowerLoadouts()[String(activeSlot)];
+        if (saved) {
+          this.towerActiveMods.clear();
+          for (const id of saved) this.towerActiveMods.add(id);
+          renderMods();
+          uiToast.show(`Loaded Quickplay Slot ${activeSlot}`, "info");
+        } else {
+          uiToast.show(`Slot ${activeSlot} is empty — click Save Slot`, "warn");
+        }
+      });
+    });
+    document.getElementById("btn-qp-save-slot")?.addEventListener("click", () => {
+      saveTowerLoadoutSlot(activeSlot, Array.from(this.towerActiveMods));
+      uiToast.show(`Saved ${this.towerActiveMods.size} mods to Slot ${activeSlot}`, "ok");
+    });
 
     floorsEl.innerHTML = "";
     for (const f of TOWER_FLOORS) {
@@ -803,6 +845,11 @@ class AltFTetraApp {
     this.uiEngine?.recordNavigation(target);
     this.touchControls?.setVisibleForPlay(target === "play");
     this.escHoldStart = null;
+    this.towerResetHoldStart = null;
+    if (target === "menu") {
+      const sp = document.getElementById("title-splash");
+      if (sp) sp.textContent = pickRandomSplash();
+    }
     this.updateHoldEscUI(0, false);
 
     document.querySelectorAll<HTMLElement>(".screen").forEach((s) => {
@@ -1019,9 +1066,6 @@ class AltFTetraApp {
     }
     if (p.requirePerfectClear) {
       items.push({ text: "Perfect Clear (Empty Board)", done: (snap?.stats.perfect_clears ?? 0) >= 1 });
-    }
-    if (p.requireNoHoles) {
-      items.push({ text: "No empty space below blocks at end", done: false });
     }
     if (p.strictPar) {
       items.push({ text: `Strict Par: ≤ ${p.parPieces} pieces`, done: false });
@@ -1537,9 +1581,11 @@ class AltFTetraApp {
     };
     refreshPuzzleStatsUI();
 
-    const readGenOptions = (): PuzzleGeneratorOptions => ({
+    const readGenOptions = (): PuzzleGeneratorOptions => {
+      const rawSeed = (document.getElementById("puz-gen-seed") as HTMLInputElement).value.trim();
+      return {
       category: (document.getElementById("puz-gen-cat") as HTMLSelectElement).value as PuzzleCategory,
-      seedNum: Number((document.getElementById("puz-gen-seed") as HTMLInputElement).value) || 1,
+      seedNum: rawSeed ? (Number(rawSeed) || 1) : (Math.floor(Math.random() * 999999) + 1),
       difficulty: Number((document.getElementById("puz-gen-diff") as HTMLInputElement).value) || 3,
       difficultyTier: ((document.getElementById("puz-gen-tier") as HTMLSelectElement | null)?.value ?? "any") as PuzzleDifficultyTier,
       kickTable: (document.getElementById("puz-gen-rot") as HTMLSelectElement | null)?.value ?? "srs_plus",
@@ -1557,7 +1603,8 @@ class AltFTetraApp {
       injectArmored: (document.getElementById("puz-gen-armored") as HTMLInputElement).checked,
       invisibleStack: (document.getElementById("puz-gen-invis") as HTMLInputElement).checked,
       liveGravity: (document.getElementById("puz-gen-grav") as HTMLInputElement).checked,
-    });
+      };
+    };
 
     this.refreshCoachCard();
     const launchPuzzle = (p: PuzzleDef, streakMode = false) => {
@@ -2354,7 +2401,12 @@ class AltFTetraApp {
       if (this.activeTab !== "play" || this.isRestarting) return;
 
       if (this.keybinds.restart.includes(e.code) && !e.repeat) {
-        this.triggerRestartWithCooldown();
+        if (this.isTowerRun) {
+          this.towerResetHoldStart = performance.now();
+          this.showCallout("HOLD RESTART (3.0s)...");
+        } else {
+          this.triggerRestartWithCooldown();
+        }
         return;
       }
       if (this.keybinds.pause.includes(e.code) && !e.repeat) {
@@ -2390,6 +2442,9 @@ class AltFTetraApp {
     });
 
     window.addEventListener("keyup", (e) => {
+      if (this.keybinds.restart.includes(e.code) && this.towerResetHoldStart !== null) {
+        this.towerResetHoldStart = null;
+      }
       if (this.keybinds.exit.includes(e.code) && this.activeTab === "play") {
         if (this.escHoldStart !== null) {
           const held = performance.now() - this.escHoldStart;
@@ -2821,6 +2876,29 @@ class AltFTetraApp {
       });
     }
 
+    const bindOpacitySlider = (
+      id: string,
+      valId: string,
+      key: "gridOpacity" | "boardOpacity" | "boardBgOpacity",
+      storageKey: string
+    ) => {
+      const inp = document.getElementById(id) as HTMLInputElement | null;
+      const lbl = document.getElementById(valId);
+      if (!inp) return;
+      const pct = Math.round(boardGraphics[key] * 100);
+      inp.value = String(pct);
+      if (lbl) lbl.textContent = `${pct}%`;
+      inp.addEventListener("input", () => {
+        const v = Number(inp.value) / 100;
+        boardGraphics[key] = v;
+        localStorage.setItem(storageKey, String(v));
+        if (lbl) lbl.textContent = `${Math.round(v * 100)}%`;
+      });
+    };
+    bindOpacitySlider("opt-grid-opacity", "val-grid-opacity", "gridOpacity", "alt-f-tetra.gridOpacity");
+    bindOpacitySlider("opt-board-opacity", "val-board-opacity", "boardOpacity", "alt-f-tetra.boardOpacity");
+    bindOpacitySlider("opt-bg-opacity", "val-bg-opacity", "boardBgOpacity", "alt-f-tetra.bgOpacity");
+
     const sfxCheck = document.getElementById("opt-sfx") as HTMLInputElement;
     sfxCheck.checked = this.sfx.enabled;
     sfxCheck.addEventListener("change", () => {
@@ -3089,7 +3167,7 @@ class AltFTetraApp {
       scenarioStr
     );
     let finalJson = replayJson;
-    let filename = `alt-f-tetra-${this.rulesetHash.slice(0, 8)}-${Date.now()}.replay.json`;
+    let filename = `alt-f-tetra-${this.rulesetHash.slice(0, 8)}-${Date.now()}.altftreplay`;
     if (this.streakReplayLevels.length > 0) {
       const parsed = JSON.parse(replayJson) as Record<string, unknown>;
       const allLevels = [
@@ -3104,7 +3182,7 @@ class AltFTetraApp {
         replay: JSON.parse(lv.replay_json),
       }));
       finalJson = JSON.stringify(parsed, null, 2);
-      filename = `alt-f-tetra-streak-${allLevels.length}levels-${Date.now()}.replay.json`;
+      filename = `alt-f-tetra-streak-${allLevels.length}levels-${Date.now()}.altftreplay`;
     }
     const blob = new Blob([finalJson], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -3489,8 +3567,9 @@ class AltFTetraApp {
         }
       } else if (ev.type === "garbage_canceled") {
         if (this.isTowerRun && !this.playbackMode && (ev.lines ?? 0) >= 2 && this.towerFloor >= 3) {
-          this.towerAltitude += 12;
-          this.showCallout("GUARDIAN COUNTER! +12m");
+          this.towerAltitude += 6; // 50% climb speed nerf applied cleanly
+          this.towerHype = Math.min(100, this.towerHype + 15);
+          this.showCallout("GUARDIAN COUNTER! +6m");
           this.updateTowerHud();
         }
       } else if (ev.type === "boss_attack") {
@@ -3561,16 +3640,17 @@ class AltFTetraApp {
             (ev.spin && ev.spin !== "none" ? 14 : 0) +
             ((ev.count ?? 0) >= 4 ? 16 : 0) +
             Math.min(18, (ev.combo ?? 0) * 4 + (ev.b2b ?? 0) * 3);
+          this.towerHypeGraceMs = 2000; // 2s drain grace after clears!
           this.towerHype = Math.min(100, this.towerHype + hypeGain);
           if (this.towerHype >= 100 && this.towerHypersurgeMs <= 0) {
             this.towerHypersurgeMs = 10000;
-            this.towerAltitude += 9;
-            this.showCallout("★ HYPERSURGE! ×2.0 CLIMB (+9m)");
+            this.towerAltitude += 4.5;
+            this.showCallout("★ HYPERSURGE! ×2.0 CLIMB (+4.5m)");
           }
           const modMult = computeModsMultiplier(this.towerActiveMods);
           const hypeMult = this.towerHypersurgeMs > 0 ? 2.0 : 1 + (this.towerHype / 100) * 0.75;
-          // 40% nerfed climbing speed for balanced progression
-          const gain = ((ev.attack_sent ?? 0) * 8 + (ev.count ?? 0) * 2.5) * 0.6 * modMult * hypeMult;
+          // 50% climb speed nerf (0.3x base) + balanced downstack clear credit
+          const gain = ((ev.attack_sent ?? 0) * 8 + (ev.count ?? 0) * 3.0) * 0.3 * modMult * hypeMult;
           this.towerAltitude += gain;
           const nextFloor = floorForAltitude(this.towerAltitude);
           if (nextFloor.floor > this.towerFloor) {
@@ -3683,6 +3763,18 @@ class AltFTetraApp {
           steps++;
         }
 
+        // 3-second Hold-to-Reset in Quickplay (preserves active mods & live room!)
+        if (this.isTowerRun && this.towerResetHoldStart !== null) {
+          const heldMs = now - this.towerResetHoldStart;
+          if (heldMs >= 3000) {
+            this.towerResetHoldStart = null;
+            this.startTowerClimb(undefined, false, this.towerIsLiveRoom);
+          } else {
+            const rem = ((3000 - heldMs) / 1000).toFixed(1);
+            this.showCallout(`HOLD RESTART (${rem}s)...`);
+          }
+        }
+
         if (this.calloutTimer > 0) {
           this.calloutTimer--;
           if (this.calloutTimer === 0) {
@@ -3745,9 +3837,13 @@ class AltFTetraApp {
             const lockedEv = stepEvents.some((e) => e.type === "piece_locked");
             if (lockedEv && this.fpPrevCells) {
               const clearEv = stepEvents.find((e) => e.type === "lines_cleared");
-              const res = critiqueFreePlayMoveXGBoost(
+              const res = evaluateMoveWithEngineCoach(
                 this.fpPrevCells,
                 snap.cells,
+                this.fpPrevPieceIdx,
+                snap.next_queue,
+                snap.hold_piece,
+                this.ruleset,
                 snap.width,
                 snap.height,
                 clearEv?.count ?? 0,
@@ -3761,6 +3857,7 @@ class AltFTetraApp {
             if (!this.fpPrevCells || lockedEv) {
               this.fpPrevCells = snap.cells.slice();
             }
+            if (snap.active) this.fpPrevPieceIdx = snap.active.piece_idx;
           }
         }
 
@@ -3769,6 +3866,8 @@ class AltFTetraApp {
           if (this.towerHypersurgeMs > 0) {
             this.towerHypersurgeMs = Math.max(0, this.towerHypersurgeMs - dt);
             if (this.towerHypersurgeMs === 0) this.towerHype = 35;
+          } else if (this.towerHypeGraceMs > 0) {
+            this.towerHypeGraceMs = Math.max(0, this.towerHypeGraceMs - dt);
           } else {
             this.towerHype = Math.max(0, this.towerHype - (dt / 1000) * 2.2);
           }

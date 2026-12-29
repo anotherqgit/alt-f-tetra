@@ -257,6 +257,17 @@ export async function buildSoloModeConfig(mode: SoloModeId): Promise<{
       rs.hud_stats = ["time", "attack", "score", "lines", "pps", "pieces"];
       return { ruleset: rs, label: "Arrangement Rush (7m)" };
     }
+    case "blueprint-forge": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Blueprint Forge (Colored Setups)";
+      rs.win_condition = { type: "survival" };
+      rs.gravity.curve = [{ at: 0, rows_per_tick: 546 }];
+      rs.mechanics = {
+        colored_setup_mode: true,
+      };
+      rs.hud_stats = ["time", "attack", "score", "lines", "pps", "pieces"];
+      return { ruleset: rs, label: "Blueprint Forge" };
+    }
     case "altrs-ospin": {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
       rs.name = "ALTRS O-Spin Playground";

@@ -1,8 +1,8 @@
 import { WasmGame } from "./wasm/alt_f_tetra_core_wasm.js";
+import { findBestEngineMove } from "./botEngine";
 import { hexToBytes, randomHex, sha256Hex } from "./identity";
 import type { PlayerConfig } from "./multiplayer";
 import type { RenderSnapshot, Ruleset, SimEvent } from "./types";
-import { scorePlacementXGBoost } from "./xgboost";
 
 const INPUT_MOVE_LEFT = 1 << 0;
 const INPUT_MOVE_RIGHT = 1 << 1;
@@ -325,230 +325,23 @@ export class QuadBotClient {
     }
   }
 
-  /** Evaluates all (rotation, x) landings with a Quad-stacking heuristic (rightmost col well). */
+  /** Delegates ALL multiplayer bot styles to the unified Bitboard + BFS + Beam-Search Bot Engine! */
   private planBestQuadMove(): void {
     if (!this.game) return;
     const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
     const active = snap.active;
     if (!active) return;
 
-    const piece = this.ruleset.pieces[active.piece_idx];
-    if (!piece) return;
-
-    const w = snap.width;
-    const h = snap.height;
-    const wellCol = w - 1;
-
-    // Build occupancy grid [y][x]
-    const baseGrid: Uint8Array[] = [];
-    for (let y = 0; y < h + 4; y++) {
-      const row = new Uint8Array(w);
-      if (y < h) {
-        for (let x = 0; x < w; x++) {
-          row[x] = snap.cells[y * w + x] !== 0 ? 1 : 0;
-        }
-      }
-      baseGrid.push(row);
-    }
-
-    // Current max height to switch into emergency downstack when high
-    let currentMaxH = 0;
-    for (let y = h - 1; y >= 0; y--) {
-      if (baseGrid[y].some((v) => v !== 0)) {
-        currentMaxH = y + 1;
-        break;
-      }
-    }
-    const emergencyDownstack = currentMaxH >= Math.floor(h * 0.65);
-
-    // Find lowest garbage hole column for InfDS targeting
-    let lowestHoleCol = -1;
-    for (let y = 0; y < currentMaxH; y++) {
-      let empties = 0;
-      let holeX = -1;
-      for (let x = 0; x < w; x++) {
-        if (baseGrid[y][x] === 0) {
-          empties++;
-          holeX = x;
-        }
-      }
-      if (empties >= 1 && empties <= 2 && holeX >= 0) {
-        lowestHoleCol = holeX;
-        break;
-      }
-    }
-
-    const evalPieceOnGrid = (
-      gridIn: Uint8Array[],
-      pIdx: number,
-      allowPly2: boolean
-    ): { score: number; rot: number; x: number; gridAfter: Uint8Array[] } => {
-      const pDef = this.ruleset.pieces[pIdx];
-      if (!pDef) return { score: -1e9, rot: 0, x: 3, gridAfter: gridIn };
-      const pIsI = pDef.name === "I";
-      const candidates: { score: number; rot: number; x: number; gridAfter: Uint8Array[] }[] = [];
-
-      for (let rot = 0; rot < 4; rot++) {
-        const offsets = pDef.orientations[rot];
-        if (!offsets) continue;
-        let minDx = Infinity;
-        let maxDx = -Infinity;
-        for (const c of offsets) {
-          if (c.x < minDx) minDx = c.x;
-          if (c.x > maxDx) maxDx = c.x;
-        }
-
-        for (let tx = -minDx; tx < w - maxDx; tx++) {
-          let ty = h;
-          const canPlaceAt = (px: number, py: number) => {
-            for (const c of offsets) {
-              const cx = px + c.x;
-              const cy = py + c.y;
-              if (cx < 0 || cx >= w || cy < 0) return false;
-              if (cy < gridIn.length && gridIn[cy][cx] !== 0) return false;
-            }
-            return true;
-          };
-          if (!canPlaceAt(tx, ty)) continue;
-          while (canPlaceAt(tx, ty - 1)) ty--;
-
-          const g = gridIn.map((r) => new Uint8Array(r));
-          let coversWell = false;
-          let coversLowestHole = false;
-          for (const c of offsets) {
-            const cx = tx + c.x;
-            const cy = ty + c.y;
-            if (cx === wellCol) coversWell = true;
-            if (cx === lowestHoleCol) coversLowestHole = true;
-            if (cy >= 0 && cy < g.length) g[cy][cx] = 1;
-          }
-
-          let linesCleared = 0;
-          const kept: Uint8Array[] = [];
-          for (let y = 0; y < g.length; y++) {
-            if (g[y].every((v) => v !== 0)) linesCleared++;
-            else kept.push(g[y]);
-          }
-          while (kept.length < g.length) kept.push(new Uint8Array(w));
-
-          const colH = new Int32Array(w);
-          let holes = 0;
-          let coveredCells = 0;
-          for (let x = 0; x < w; x++) {
-            let top = -1;
-            for (let y = h - 1; y >= 0; y--) {
-              if (kept[y][x] !== 0) {
-                if (top === -1) top = y + 1;
-              } else if (top !== -1) {
-                holes++;
-                coveredCells += top - y;
-              }
-            }
-            colH[x] = top === -1 ? 0 : top;
-          }
-
-          let aggH = 0;
-          let bumpiness = 0;
-          const stackLimitCol = w >= 6 ? wellCol : w;
-          for (let x = 0; x < stackLimitCol; x++) {
-            aggH += colH[x];
-            if (x > 0) bumpiness += Math.abs(colH[x] - colH[x - 1]);
-          }
-
-          let contacts = 0;
-          for (const c of offsets) {
-            const cx = tx + c.x;
-            const cy = ty + c.y;
-            if (cx === 0 || cx === w - 1 || (cx > 0 && gridIn[cy]?.[cx - 1])) contacts++;
-            if (cx + 1 < w && gridIn[cy]?.[cx + 1]) contacts++;
-            if (cy + 1 < gridIn.length && gridIn[cy + 1]?.[cx]) contacts += 3;
-          }
-
-          let score = -holes * 46 - coveredCells * 3.5 - aggH * 1.4 - bumpiness * 2.5 - ty * 0.6;
-          if (this.style === "xgboost") {
-            let parity = 0;
-            for (let x = 0; x < w; x++) {
-              for (let y = 0; y < h; y++) {
-                if (kept[y][x] !== 0) parity += (x + y) % 2 === 0 ? 1 : -1;
-              }
-            }
-            const wellDepth = w >= 6 ? Math.max(0, colH[wellCol - 1] - colH[wellCol]) : 0;
-            score = scorePlacementXGBoost([
-              holes, coveredCells, aggH, currentMaxH, bumpiness, wellDepth,
-              linesCleared, linesCleared >= 4 ? 1 : 0, contacts,
-              coversWell ? 1 : 0, pIsI ? 1 : 0, emergencyDownstack ? 1 : 0,
-              ty, Math.abs(parity),
-            ]);
-            if (snap.b2b_count >= 4 && linesCleared >= 4) score += 45;
-          } else if (this.style === "infds") {
-            score = -holes * 64 - coveredCells * 6 - aggH * 2.6 - bumpiness * 2.2 - ty * 1.8 + linesCleared * 52;
-            if (coversLowestHole && linesCleared === 0) score -= 34;
-            if (lowestHoleCol >= 0 && colH[lowestHoleCol] <= 2) score += 20;
-          } else if (this.style === "allspin") {
-            const isT = pDef.name === "T";
-            score = -holes * 36 - coveredCells * 2.5 - aggH * 1.2 - bumpiness * 1.6 + linesCleared * 42 + contacts * 8;
-            if (isT && contacts >= 4 && linesCleared >= 2) score += 95;
-            if (!isT && contacts >= 5 && linesCleared >= 1) score += 45;
-          } else {
-            if (linesCleared >= 4) {
-              score += 210 + (snap.b2b_count > 0 ? 40 : 0);
-            } else if (linesCleared > 0) {
-              score += emergencyDownstack ? linesCleared * 34 : -linesCleared * 12;
-            }
-            if (w >= 6 && !emergencyDownstack) {
-              if (coversWell && !pIsI) score -= 65;
-              if (coversWell && pIsI && linesCleared < 4) score -= 24;
-            }
-          }
-          candidates.push({ score, rot, x: tx, gridAfter: kept });
-        }
-      }
-
-      if (candidates.length === 0) return { score: -1e9, rot: 0, x: 3, gridAfter: gridIn };
-      candidates.sort((a, b) => b.score - a.score);
-
-      const nextP = snap.next_queue[0];
-      if (allowPly2 && nextP !== undefined && (this.style === "quad" || this.style === "allspin" || this.style === "xgboost")) {
-        let bestCombined = -1e9;
-        let bestCand = candidates[0];
-        for (let i = 0; i < Math.min(3, candidates.length); i++) {
-          const c1 = candidates[i];
-          const ply2 = evalPieceOnGrid(c1.gridAfter, nextP, false);
-          const combined = c1.score + ply2.score * 0.45;
-          if (combined > bestCombined) {
-            bestCombined = combined;
-            bestCand = { ...c1, score: combined };
-          }
-        }
-        return bestCand;
-      }
-      return candidates[0];
-    };
-
-    const activeBest = evalPieceOnGrid(baseGrid, active.piece_idx, true);
-    let useHold = false;
-    let chosen = activeBest;
-    let chosenPieceIdx = active.piece_idx;
-
-    if (this.ruleset.hold.enabled) {
-      const altIdx = snap.hold_piece !== null ? snap.hold_piece : snap.next_queue[0];
-      if (altIdx !== undefined && altIdx !== active.piece_idx) {
-        const holdBest = evalPieceOnGrid(baseGrid, altIdx, true);
-        if (holdBest.score > activeBest.score + 14) {
-          useHold = true;
-          chosen = holdBest;
-          chosenPieceIdx = altIdx;
-        }
-      }
-    }
+    const chosen = findBestEngineMove(snap, this.ruleset, this.style);
+    if (!chosen) return;
 
     const seq: number[] = [];
-    if (useHold) seq.push(INPUT_HOLD);
-    const chosenPiece = this.ruleset.pieces[chosenPieceIdx];
-    const startX = useHold
-      ? Math.floor(w / 2) - 1 + (chosenPiece?.spawn_offset.x ?? 0)
+    if (chosen.useHold) seq.push(INPUT_HOLD);
+    const chosenPiece = this.ruleset.pieces[chosen.pieceIdx];
+    const startX = chosen.useHold
+      ? Math.floor(snap.width / 2) - 1 + (chosenPiece?.spawn_offset.x ?? 0)
       : active.x;
-    const startRot = useHold ? 0 : active.rotation;
+    const startRot = chosen.useHold ? 0 : active.rotation;
 
     const rotDiff = (chosen.rot - startRot + 4) % 4;
     if (rotDiff === 1) seq.push(INPUT_ROTATE_CW);

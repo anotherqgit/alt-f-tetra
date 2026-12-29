@@ -217,6 +217,24 @@ pub struct MechanicsConfig {
     /// 52. Arrangement Crafting: build glowing piece arrangements to consume them & send escalating attack.
     #[serde(default)]
     pub arrangement_mode: bool,
+    /// 52b. Colored Blueprint Setups: build colored premade piece setups anywhere on the board; matched cells vanish & send escalating attack.
+    #[serde(default)]
+    pub colored_setup_mode: bool,
+    /// Mechanic #15: Quantum Superposition — every Nth piece flickers between 2 shapes on each rotation until locked (0 = off).
+    #[serde(default)]
+    pub quantum_superposition_every_n: u32,
+    /// Mechanic #43: Greed Meter — stacking at/above row N charges Greed; digging below row N/2 detonates for burst attack (0 = off).
+    #[serde(default)]
+    pub greed_meter_row: u32,
+    /// Mechanic #46: B2B Overcharge — at B2B >= N, each extra B2B clear adds +2 bonus attack (0 = off).
+    #[serde(default)]
+    pub b2b_overcharge_bonus_at: u32,
+    /// Mechanic #48: Clean-Stack Aura — zero holes for N consecutive locks grants +15% score & +1 passive cancel (0 = off).
+    #[serde(default)]
+    pub clean_stack_aura_locks: u32,
+    /// Mechanic #52: Sudden-Death Singularity — after N ticks, a black-hole row deletes the bottom row every 300 ticks (0 = off).
+    #[serde(default)]
+    pub singularity_start_ticks: u64,
     /// 53. O-Spin Morph: rotating O-piece when grounded/walled morphs it into T/I/L/J (also auto-on in ALTRS).
     #[serde(default)]
     pub o_spin_morph: bool,
@@ -376,6 +394,12 @@ impl Default for MechanicsConfig {
             mirror_piece_spawn: false,
             sudden_death_ticks: 0,
             arrangement_mode: false,
+            colored_setup_mode: false,
+            quantum_superposition_every_n: 0,
+            greed_meter_row: 0,
+            b2b_overcharge_bonus_at: 0,
+            clean_stack_aura_locks: 0,
+            singularity_start_ticks: 0,
             o_spin_morph: false,
             finesse_repeat_on_fault: false,
             gravity_pulse_interval_ticks: 0,

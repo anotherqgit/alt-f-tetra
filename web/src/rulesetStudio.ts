@@ -1,50 +1,24 @@
 import { WasmGame } from "./wasm/alt_f_tetra_core_wasm.js";
+import { findBestEngineMove } from "./botEngine";
 import { renderGame } from "./renderer";
 import { BUILTIN_RULESETS, describeRulesetDiff } from "./rulesets";
-import type { RenderSnapshot, Ruleset } from "./types";
+import type { Coord, RenderSnapshot, Ruleset } from "./types";
 import { uiToast } from "./uiEngine";
 
 const INPUT_LEFT = 1 << 0;
 const INPUT_RIGHT = 1 << 1;
-const INPUT_ROT_CW = 1 << 4;
-const INPUT_HARD_DROP = 1 << 3;
+const INPUT_HARD_DROP = 1 << 6;
+const INPUT_ROT_CW = 1 << 7;
+const INPUT_ROT_CCW = 1 << 8;
+const INPUT_ROT_180 = 1 << 9;
+const INPUT_HOLD = 1 << 10;
 
-const SRS_KICKS_PREVIEW: Record<string, [number, number][]> = {
-  srs: [
-    [0, 0],
-    [-1, 0],
-    [-1, 1],
-    [0, -2],
-    [-1, -2],
-  ],
-  srs_plus: [
-    [0, 0],
-    [-1, 0],
-    [-1, 1],
-    [0, -2],
-    [-1, -2],
-  ],
-  altrs: [
-    [0, 0],
-    [-1, 0],
-    [1, 0],
-    [0, -1],
-    [-1, -2],
-  ],
-  ars: [
-    [0, 0],
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ],
-  dtet: [
-    [0, 0],
-    [1, 0],
-    [-1, 0],
-    [0, -1],
-    [1, -1],
-  ],
+const DEFAULT_KICKS: Record<string, [number, number][]> = {
+  srs: [[0, 0], [-1, 0], [-1, 1], [0, -2], [-1, -2]],
+  srs_plus: [[0, 0], [-1, 0], [-1, 1], [0, -2], [-1, -2]],
+  altrs: [[0, 0], [-1, 0], [1, 0], [0, -1], [-1, -2]],
+  ars: [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]],
+  dtet: [[0, 0], [1, 0], [-1, 0], [0, -1], [1, -1]],
 };
 
 export interface RulesetStudioHost {
@@ -57,14 +31,19 @@ export interface RulesetStudioHost {
  * Ruleset Studio Overhaul Controller:
  * - Category tabs + live search + "Modified Only" diff filter
  * - Live hot-reloading Mini-Preview Sandbox (WasmGame)
- * - Visual Polyomino 5x5 Painter & Kick-Table Offset Visualizer
- * - 1-Click Preset Mixer (Combat / Rotation / Mutators) + Diff Viewer + Matrix Share Badge
+ * - Dynamic NxN Polyomino Painter (N = min(board.width, board.height)), NO mino limit,
+ *   Add Piece, Color Picker, Piece Center/Pivot selector, and editable Kick-Table Offsets!
+ * - 1-Click Preset Mixer (Combat / Rotation / Mutators) + Diff Viewer
  */
 export class RulesetStudioController {
   private previewGame: WasmGame | null = null;
   private previewTimer: number | null = null;
   private activeCat = "all";
   private selectedPieceIdx = 0;
+  private pivotSelectMode = false;
+  private piecePivots = new Map<number, { x: number; y: number }>();
+  private botPlaytestEnabled = false;
+  private botPlanQueue: number[] = [];
 
   constructor(private host: RulesetStudioHost) {}
 
@@ -163,17 +142,61 @@ export class RulesetStudioController {
       this.renderPreview();
     });
     document.getElementById("btn-rs-prev-reset")?.addEventListener("click", () => {
+      this.botPlanQueue = [];
       this.reloadPreview(this.host.getRuleset());
     });
+    const botBtn = document.getElementById("btn-rs-prev-bot") as HTMLButtonElement | null;
+    botBtn?.addEventListener("click", () => {
+      this.botPlaytestEnabled = !this.botPlaytestEnabled;
+      this.botPlanQueue = [];
+      botBtn.classList.toggle("primary", this.botPlaytestEnabled);
+      botBtn.textContent = this.botPlaytestEnabled ? "Bot: ON" : "Bot: OFF";
+    });
 
-    // Gentle auto-tick when Ruleset Studio tab is active so gravity/effects animate live
     if (this.previewTimer !== null) window.clearInterval(this.previewTimer);
     this.previewTimer = window.setInterval(() => {
       const tab = document.getElementById("tab-ruleset");
       if (!tab || !tab.classList.contains("active") || !this.previewGame) return;
-      this.previewGame.step(0);
+      if (this.botPlaytestEnabled) {
+        try {
+          const snap = JSON.parse(this.previewGame.snapshot_json()) as RenderSnapshot;
+          if (snap.status !== "playing") {
+            this.botPlanQueue = [];
+            this.reloadPreview(this.host.getRuleset());
+            return;
+          }
+          if (this.botPlanQueue.length === 0 && snap.active) {
+            const rs = this.host.getRuleset();
+            const move = findBestEngineMove(snap, rs, "xgboost");
+            if (move) {
+              const seq: number[] = [];
+              if (move.useHold) seq.push(INPUT_HOLD);
+              const pDef = rs.pieces[move.pieceIdx];
+              const startX = move.useHold
+                ? Math.floor(snap.width / 2) - 1 + (pDef?.spawn_offset.x ?? 0)
+                : snap.active.x;
+              const startRot = move.useHold ? 0 : snap.active.rotation;
+              const rDiff = (move.rot - startRot + 4) % 4;
+              if (rDiff === 1) seq.push(INPUT_ROT_CW);
+              else if (rDiff === 2) seq.push(INPUT_ROT_180);
+              else if (rDiff === 3) seq.push(INPUT_ROT_CCW);
+              const dx = move.x - startX;
+              const stepBit = dx < 0 ? INPUT_LEFT : INPUT_RIGHT;
+              for (let i = 0; i < Math.abs(dx); i++) seq.push(stepBit);
+              seq.push(INPUT_HARD_DROP);
+              this.botPlanQueue = seq;
+            }
+          }
+          const nextBit = this.botPlanQueue.shift() ?? 0;
+          this.previewGame.step(nextBit);
+        } catch {
+          this.previewGame.step(0);
+        }
+      } else {
+        this.previewGame.step(0);
+      }
       this.renderPreview();
-    }, 120);
+    }, 95);
   }
 
   private reloadPreview(rs: Ruleset): void {
@@ -184,7 +207,7 @@ export class RulesetStudioController {
       );
       this.renderPreview();
     } catch {
-      // ignore invalid intermediate JSON edits
+      // ignore intermediate invalid edits
     }
   }
 
@@ -207,38 +230,162 @@ export class RulesetStudioController {
       this.selectedPieceIdx = Math.max(0, Number(sel.value) || 0);
       this.renderPolyominoGrid(this.host.getRuleset());
     });
+
+    // Add Piece button
+    document.getElementById("btn-rs-poly-add")?.addEventListener("click", () => {
+      const nextRs = structuredClone(this.host.getRuleset());
+      const num = nextRs.pieces.length + 1;
+      const base: Coord[] = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 2, y: 0 }, { x: 1, y: 1 }];
+      const rot90 = (pts: Coord[]) => pts.map((p) => ({ x: 1 + (p.y - 1), y: 1 - (p.x - 1) }));
+      const r1 = rot90(base);
+      const r2 = rot90(r1);
+      const r3 = rot90(r2);
+      nextRs.pieces.push({
+        name: `P${num}`,
+        color: 0x38bdf8,
+        spawn_offset: { x: 0, y: 0 },
+        pivot_2x: { x: 2, y: 2 },
+        is_t_piece: false,
+        kick_group: "jlstz",
+        orientations: [base, r1, r2, r3],
+      });
+      this.selectedPieceIdx = nextRs.pieces.length - 1;
+      this.host.applyRuleset(nextRs, `Added custom piece P${num}`);
+    });
+
+    // Delete Piece button (keeps at least 1 piece so ruleset stays valid!)
+    document.getElementById("btn-rs-poly-del")?.addEventListener("click", () => {
+      const nextRs = structuredClone(this.host.getRuleset());
+      if (nextRs.pieces.length <= 1) {
+        uiToast.show("Cannot delete the last remaining piece!", "warn");
+        return;
+      }
+      const removed = nextRs.pieces.splice(this.selectedPieceIdx, 1)[0];
+      this.selectedPieceIdx = Math.max(0, Math.min(this.selectedPieceIdx, nextRs.pieces.length - 1));
+      this.host.applyRuleset(nextRs, `Deleted piece ${removed?.name ?? ""}`);
+    });
+
+    // Color picker
+    const colorInput = document.getElementById("rs-poly-color") as HTMLInputElement | null;
+    colorInput?.addEventListener("input", () => {
+      const nextRs = structuredClone(this.host.getRuleset());
+      const piece = nextRs.pieces[this.selectedPieceIdx];
+      if (!piece) return;
+      const parsed = parseInt(colorInput.value.replace("#", ""), 16);
+      if (Number.isFinite(parsed)) {
+        piece.color = parsed;
+        this.host.applyRuleset(nextRs);
+      }
+    });
+
+    // Piece Center / Pivot mode toggle
+    const pivotBtn = document.getElementById("btn-rs-poly-pivot") as HTMLButtonElement | null;
+    pivotBtn?.addEventListener("click", () => {
+      this.pivotSelectMode = !this.pivotSelectMode;
+      pivotBtn.classList.toggle("primary", this.pivotSelectMode);
+      pivotBtn.textContent = this.pivotSelectMode ? "Click Cell for Center..." : "Set Center";
+    });
+
+    // Apply Edited Kick-Table Offsets
+    document.getElementById("btn-rs-kick-apply")?.addEventListener("click", () => {
+      const nextRs = structuredClone(this.host.getRuleset());
+      const pairs: Coord[] = [];
+      for (let i = 0; i < 5; i++) {
+        const dx = Number((document.getElementById(`rs-kick-dx-${i}`) as HTMLInputElement | null)?.value) || 0;
+        const dy = Number((document.getElementById(`rs-kick-dy-${i}`) as HTMLInputElement | null)?.value) || 0;
+        pairs.push({ x: dx, y: dy });
+      }
+      const existingTables = nextRs.rotation.kick_table.tables ?? {};
+      const piece = nextRs.pieces[this.selectedPieceIdx];
+      const grp = piece?.kick_group || "jlstz";
+      const grpTable: Record<string, Coord[]> = {
+        ...(existingTables[grp] ?? {}),
+        "0>1": pairs,
+        "1>2": pairs,
+        "2>3": pairs,
+        "3>0": pairs,
+        "0>3": pairs.map((c) => ({ x: -c.x, y: c.y })),
+        "3>2": pairs.map((c) => ({ x: -c.x, y: c.y })),
+        "2>1": pairs.map((c) => ({ x: -c.x, y: c.y })),
+        "1>0": pairs.map((c) => ({ x: -c.x, y: c.y })),
+      };
+      nextRs.rotation.kick_table = {
+        type: "custom",
+        tables: { ...existingTables, [grp]: grpTable },
+      };
+      this.host.applyRuleset(nextRs, `Updated custom kick offsets (${grp})`);
+    });
   }
 
   private renderPolyominoGrid(rs: Ruleset): void {
     const sel = document.getElementById("rs-poly-select") as HTMLSelectElement | null;
     const grid = document.getElementById("rs-poly-grid");
+    const colorInput = document.getElementById("rs-poly-color") as HTMLInputElement | null;
+    const dimLabel = document.getElementById("rs-poly-dim-label");
     if (!sel || !grid) return;
 
-    if (sel.options.length !== rs.pieces.length) {
-      sel.innerHTML = "";
-      rs.pieces.forEach((p, i) => {
-        const opt = document.createElement("option");
-        opt.value = String(i);
-        opt.textContent = `${p.name} (${p.orientations[0]?.length ?? 4} cells)`;
-        sel.appendChild(opt);
-      });
-    }
+    sel.innerHTML = "";
+    rs.pieces.forEach((p, i) => {
+      const opt = document.createElement("option");
+      opt.value = String(i);
+      opt.textContent = `${p.name} (${p.orientations[0]?.length ?? 4} minos)`;
+      sel.appendChild(opt);
+    });
     this.selectedPieceIdx = Math.min(this.selectedPieceIdx, Math.max(0, rs.pieces.length - 1));
     sel.value = String(this.selectedPieceIdx);
     const piece = rs.pieces[this.selectedPieceIdx];
     if (!piece) return;
 
+    const hexColor = `#${piece.color.toString(16).padStart(6, "0")}`;
+    if (colorInput) colorInput.value = hexColor;
+
+    // Grid size = min(board.width, board.height) x itself (e.g., 20x10 -> 10x10, 22x12 -> 12x12)!
+    const gridN = Math.max(4, Math.min(20, Math.min(rs.board.width, rs.board.height)));
+    if (dimLabel) dimLabel.textContent = `${gridN}×${gridN} (No mino limit)`;
+    const cellPx = gridN <= 10 ? 18 : gridN <= 14 ? 14 : 11;
+    grid.style.gridTemplateColumns = `repeat(${gridN}, ${cellPx}px)`;
+
+    const pivot = this.piecePivots.get(this.selectedPieceIdx) ?? { x: 1, y: 1 };
+    const halfLow = -Math.floor((gridN - 4) / 2);
+    const halfHigh = halfLow + gridN - 1;
+
     const cells = piece.orientations[0] ?? [];
     const activeSet = new Set(cells.map((c) => `${c.x},${c.y}`));
     grid.innerHTML = "";
-    for (let y = 3; y >= -1; y--) {
-      for (let x = -1; x <= 3; x++) {
+    for (let y = halfHigh; y >= halfLow; y--) {
+      for (let x = halfLow; x <= halfHigh; x++) {
         const btn = document.createElement("button");
         const on = activeSet.has(`${x},${y}`);
-        btn.className = `rs-poly-cell${on ? " on" : ""}`;
-        btn.style.background = on ? `#${piece.color.toString(16).padStart(6, "0")}` : "";
-        btn.title = `(${x}, ${y})`;
+        const isPivot = x === pivot.x && y === pivot.y;
+        btn.className = `rs-poly-cell${on ? " on" : ""}${isPivot ? " pivot" : ""}`;
+        btn.style.width = `${cellPx}px`;
+        btn.style.height = `${cellPx}px`;
+        btn.style.background = on ? hexColor : "";
+        btn.title = isPivot ? `Center (${x}, ${y})` : `(${x}, ${y})`;
         btn.addEventListener("click", () => {
+          if (this.pivotSelectMode) {
+            this.piecePivots.set(this.selectedPieceIdx, { x, y });
+            this.pivotSelectMode = false;
+            const pb = document.getElementById("btn-rs-poly-pivot");
+            if (pb) {
+              pb.classList.remove("primary");
+              pb.textContent = "Set Center";
+            }
+            // Re-rotate current piece around new center!
+            const nextRs = structuredClone(this.host.getRuleset());
+            const target = nextRs.pieces[this.selectedPieceIdx];
+            if (target) {
+              const base = target.orientations[0].slice();
+              const rot90 = (pts: Coord[]) =>
+                pts.map((p) => ({ x: x + (p.y - y), y: y - (p.x - x) }));
+              const r1 = rot90(base);
+              const r2 = rot90(r1);
+              const r3 = rot90(r2);
+              target.orientations = [base, r1, r2, r3];
+              this.host.applyRuleset(nextRs, `Center set to (${x}, ${y})`);
+            }
+            return;
+          }
           const nextRs = structuredClone(this.host.getRuleset());
           const target = nextRs.pieces[this.selectedPieceIdx];
           if (!target) return;
@@ -246,17 +393,18 @@ export class RulesetStudioController {
           const idx = base.findIndex((c) => c.x === x && c.y === y);
           if (idx >= 0 && base.length > 1) {
             base.splice(idx, 1);
-          } else if (idx < 0 && base.length < 7) {
+          } else if (idx < 0) {
+            // NO mino limit!
             base.push({ x, y });
           }
-          // Rebuild 4 rotations cleanly around centroid (1, 1)
-          const rot90 = (pts: { x: number; y: number }[]) =>
-            pts.map((p) => ({ x: 1 + (p.y - 1), y: 1 - (p.x - 1) }));
+          const pv = this.piecePivots.get(this.selectedPieceIdx) ?? { x: 1, y: 1 };
+          const rot90 = (pts: Coord[]) =>
+            pts.map((p) => ({ x: pv.x + (p.y - pv.y), y: pv.y - (p.x - pv.x) }));
           const r1 = rot90(base);
           const r2 = rot90(r1);
           const r3 = rot90(r2);
           target.orientations = [base, r1, r2, r3];
-          this.host.applyRuleset(nextRs, `Updated ${target.name} shape (${base.length} cells)`);
+          this.host.applyRuleset(nextRs, `${target.name}: ${base.length} minos`);
         });
         grid.appendChild(btn);
       }
@@ -274,7 +422,7 @@ export class RulesetStudioController {
     ctx.fillStyle = "#0b0b0f";
     ctx.fillRect(0, 0, w, h);
 
-    const cells = 7; // -3..+3
+    const cells = 7;
     const cell = Math.floor(Math.min(w, h) / cells);
     const ox = Math.floor((w - cell * cells) / 2);
     const oy = Math.floor((h - cell * cells) / 2);
@@ -291,12 +439,24 @@ export class RulesetStudioController {
       ctx.stroke();
     }
 
-    const sys = rs.rotation.kick_table.type;
-    const kicks = SRS_KICKS_PREVIEW[sys] ?? SRS_KICKS_PREVIEW.srs;
-    kicks.forEach(([kx, ky], idx) => {
-      const cx = ox + (kx + 3 + 0.5) * cell;
-      const cy = oy + (3 - ky + 0.5) * cell;
-      ctx.fillStyle = idx === 0 ? "#ffffff" : "#38bdf8";
+    const piece = rs.pieces[this.selectedPieceIdx];
+    const grp = piece?.kick_group || "jlstz";
+    const customList = rs.rotation.kick_table.tables?.[grp]?.["0>1"];
+    const kicks: [number, number][] =
+      customList && customList.length > 0
+        ? customList.slice(0, 5).map((c) => [c.x, c.y])
+        : (DEFAULT_KICKS[rs.rotation.kick_table.type] ?? DEFAULT_KICKS.srs);
+
+    for (let i = 0; i < 5; i++) {
+      const [kx, ky] = kicks[i] ?? [0, 0];
+      const dxEl = document.getElementById(`rs-kick-dx-${i}`) as HTMLInputElement | null;
+      const dyEl = document.getElementById(`rs-kick-dy-${i}`) as HTMLInputElement | null;
+      if (dxEl && document.activeElement !== dxEl) dxEl.value = String(kx);
+      if (dyEl && document.activeElement !== dyEl) dyEl.value = String(ky);
+
+      const cx = ox + (Math.max(-3, Math.min(3, kx)) + 3 + 0.5) * cell;
+      const cy = oy + (3 - Math.max(-3, Math.min(3, ky)) + 0.5) * cell;
+      ctx.fillStyle = i === 0 ? "#ffffff" : "#38bdf8";
       ctx.beginPath();
       ctx.arc(cx, cy, cell * 0.34, 0, Math.PI * 2);
       ctx.fill();
@@ -304,8 +464,8 @@ export class RulesetStudioController {
       ctx.font = "700 10px JetBrains Mono, monospace";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(String(idx + 1), cx, cy);
-    });
+      ctx.fillText(String(i + 1), cx, cy);
+    }
   }
 
   private setupPresetMixer(): void {
@@ -328,7 +488,10 @@ export class RulesetStudioController {
 
   private renderDiffPanel(rs: Ruleset): void {
     const raw = describeRulesetDiff(rs);
-    const diffs = raw && !raw.startsWith("Matches") ? raw.split("·").map((s) => s.trim()).filter(Boolean) : [];
+    const diffs =
+      raw && !raw.startsWith("Matches")
+        ? raw.split("·").map((s) => s.trim()).filter(Boolean)
+        : [];
     const badge = document.getElementById("rs-diff-count");
     if (badge) badge.textContent = `${diffs.length} change${diffs.length === 1 ? "" : "s"} vs Standard`;
     const list = document.getElementById("rs-diff-list");

@@ -29,8 +29,11 @@
       <section class="screen active" id="tab-menu">
         <div class="menu-shell">
           <div class="hero-header">
-            <h1 class="hero-title">ALT-F-TETRA</h1>
-            <p class="hero-sub">Fast, clean block stacking. Play solo, conquer planets, or battle friends.</p>
+            <div class="hero-title-wrap">
+              <h1 class="hero-title">ALT-F-TETRA</h1>
+              <div class="title-splash" id="title-splash">Place ALL the blocks!</div>
+            </div>
+            <p class="hero-sub">block stacker with very many features</p>
             <div class="hero-pills">
               <span class="pill" id="menu-stars-pill">0 / 2000 Levels · ★ 0</span>
               <span class="pill" id="menu-pack-pill">Skin: Default</span>
@@ -45,16 +48,18 @@
               <p>Sprint, Blitz, Cheese, 4-Wide, Free Play, or your own custom modes.</p>
             </button>
 
-            <button class="menu-card" data-goto="campaign">
+            <button class="menu-card indev-card" data-goto="campaign">
+              <span class="indev-tape" aria-hidden="true">INDEV</span>
               <span class="menu-tag">3 GALAXIES · 300 WORLDS</span>
               <h2>CAMPAIGN</h2>
               <p>Conquer planets in Easy (A), Normal (S+/SS), and Expert (X/X+).</p>
             </button>
 
-            <button class="menu-card" data-goto="quickplay">
-              <span class="menu-tag">15 FLOORS · 22 MODS</span>
+            <button class="menu-card indev-card" data-goto="quickplay">
+              <span class="indev-tape" aria-hidden="true">INDEV</span>
+              <span class="menu-tag">14 FLOORS · 22 MODS</span>
               <h2>QUICKPLAY</h2>
-              <p>Climb ALT-TOWER with stackable mods and custom floor music.</p>
+              <p>Climb ALT-TOWER with floor-scaled mods and custom floor music.</p>
             </button>
 
             <button class="menu-card" data-goto="multiplayer">
@@ -192,6 +197,11 @@
               <span class="menu-tag">7-MIN CRAFTING</span>
               <h3>Arrangement Rush (7m)</h3>
               <p>Build glowing piece arrangements for 7 minutes! Completed patterns vanish &amp; send escalating attack.</p>
+            </button>
+            <button class="mode-card" data-solo="blueprint-forge">
+              <span class="menu-tag">COLORED SETUPS</span>
+              <h3>Blueprint Forge</h3>
+              <p>Build colored premade piece setups anywhere on the board—matched setups vanish &amp; fire escalating attack.</p>
             </button>
             <button class="mode-card" data-solo="altrs-ospin">
               <span class="menu-tag">ALTRS + O-SPIN</span>
@@ -442,10 +452,10 @@
                 </select>
               </label>
 
-              <h4 style="margin:6px 0 4px 0;font-size:11px;color:var(--muted)">XGBOOST AI CRITIC COACH</h4>
+              <h4 style="margin:6px 0 4px 0;font-size:11px;color:var(--muted)">ENGINE LIVE COACH</h4>
               <label class="field checkbox" style="margin:0 0 4px 0">
                 <input type="checkbox" id="fp-ai-critic-toggle" />
-                <span>Live AI Critic Coach</span>
+                <span>Live Bot Engine Coach</span>
               </label>
               <div class="status-msg" id="fp-ai-critic-box" style="display:none;margin:0;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);font-size:11px">
                 Lock a piece to receive XGBoost move critique.
@@ -655,7 +665,14 @@
                 <button class="btn btn-sm" data-qp-preset="chaos">Chaos Summit</button>
                 <button class="btn btn-sm" id="btn-qp-daily" style="border-color:#fde047;color:#fde047">★ Daily Tower</button>
               </div>
-              <div id="qp-mods-grid" class="tower-mod-grid" style="margin-top:10px"></div>
+              <div class="btn-row" style="margin-top:6px;flex-wrap:wrap;align-items:center">
+                <span class="mono-sm">Loadouts:</span>
+                <button class="btn btn-sm" data-qp-slot-load="1">Slot 1</button>
+                <button class="btn btn-sm" data-qp-slot-load="2">Slot 2</button>
+                <button class="btn btn-sm" data-qp-slot-load="3">Slot 3</button>
+                <button class="btn btn-sm" id="btn-qp-save-slot" title="Save current mods to Slot 1/2/3">Save Slot</button>
+              </div>
+              <div id="qp-mods-grid" style="margin-top:10px"></div>
               <div class="btn-row" style="margin-top:14px">
                 <button id="btn-qp-climb-solo" class="btn primary">Start Solo Climb</button>
                 <button id="btn-qp-climb-live" class="btn">Join Live Quickplay Room</button>
@@ -887,11 +904,15 @@
               <h3>Practice Modes</h3>
               <div id="training-mode-list" class="stack-list"></div>
 
-              <h3 style="margin-top:14px">Opener Practice</h3>
-              <div id="opener-preset-list" class="btn-row" style="margin:6px 0 0 0;flex-wrap:wrap"></div>
+              <div class="indev-card" style="margin-top:14px;padding:10px;border:1px solid var(--border);border-radius:10px">
+                <span class="indev-tape" aria-hidden="true">INDEV</span>
+                <h3 style="margin:0 0 6px 0">Opener Practice</h3>
+                <div id="opener-preset-list" class="btn-row" style="margin:0;flex-wrap:wrap"></div>
+              </div>
             </div>
 
-            <div class="card">
+            <div class="card indev-card">
+              <span class="indev-tape" aria-hidden="true">INDEV</span>
               <h3>Puzzle Generator &amp; Streak Mode</h3>
               <p class="status-msg" id="puz-stats-line">Solved: 0 · Best Streak: 0</p>
               <div class="btn-row" style="margin-top:8px;align-items:center">
@@ -956,7 +977,7 @@
                     <option value="gravity_snap">Gravity Snap (Experimental)</option>
                   </select>
                 </label>
-                <label class="field"><span>Seed #</span><input type="number" id="puz-gen-seed" value="1337" /></label>
+                <label class="field"><span>Seed # (Blank = Random)</span><input type="number" id="puz-gen-seed" placeholder="Random" value="" /></label>
                 <label class="field"><span>Difficulty (1-10)</span><input type="number" id="puz-gen-diff" min="1" max="10" value="3" /></label>
                 <label class="field"><span>Board Width</span><input type="number" id="puz-gen-width" min="6" max="12" value="10" /></label>
                 <label class="field"><span>Decoy Pieces</span><input type="number" id="puz-gen-decoys" min="0" max="5" value="2" /></label>
@@ -1258,15 +1279,35 @@
                     <button id="btn-rs-prev-r" class="btn btn-sm">→</button>
                     <button id="btn-rs-prev-hd" class="btn btn-sm primary">Drop</button>
                     <button id="btn-rs-prev-garb" class="btn btn-sm">+2G</button>
+                    <button id="btn-rs-prev-bot" class="btn btn-sm">Bot: OFF</button>
                     <button id="btn-rs-prev-reset" class="btn btn-sm">Reset</button>
                   </div>
                 </div>
-                <div style="flex:1;min-width:170px">
-                  <h4 style="margin:0 0 6px 0">Polyomino Painter (5×5)</h4>
-                  <select id="rs-poly-select" style="width:100%;margin-bottom:6px"></select>
+                <div style="flex:1;min-width:210px">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+                    <h4 style="margin:0">Polyomino Painter</h4>
+                    <span class="mono-sm" id="rs-poly-dim-label">10×10</span>
+                  </div>
+                  <div class="btn-row" style="margin:0 0 6px 0;gap:4px;flex-wrap:wrap;align-items:center">
+                    <select id="rs-poly-select" style="flex:1;min-width:110px"></select>
+                    <input type="color" id="rs-poly-color" value="#38bdf8" title="Piece Color" style="width:30px;height:28px;padding:1px;border-radius:6px" />
+                    <button id="btn-rs-poly-pivot" class="btn btn-sm" title="Click a cell to set rotation center">Set Center</button>
+                    <button id="btn-rs-poly-add" class="btn btn-sm primary">+ Piece</button>
+                    <button id="btn-rs-poly-del" class="btn btn-sm" title="Delete selected piece">- Delete</button>
+                  </div>
                   <div id="rs-poly-grid" class="rs-poly-grid"></div>
-                  <h4 style="margin:10px 0 4px 0">Kick-Table Offsets</h4>
-                  <canvas id="rs-kick-canvas" width="140" height="140" style="border:1px solid var(--border);border-radius:6px"></canvas>
+                  <h4 style="margin:10px 0 4px 0">Kick-Table Offsets (Editable)</h4>
+                  <div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap">
+                    <canvas id="rs-kick-canvas" width="126" height="126" style="border:1px solid var(--border);border-radius:6px"></canvas>
+                    <div style="display:flex;flex-direction:column;gap:3px;font-size:11px">
+                      <div style="display:flex;gap:4px;align-items:center"><span class="mono-sm">T1</span><input type="number" id="rs-kick-dx-0" value="0" style="width:42px;padding:2px" /><input type="number" id="rs-kick-dy-0" value="0" style="width:42px;padding:2px" /></div>
+                      <div style="display:flex;gap:4px;align-items:center"><span class="mono-sm">T2</span><input type="number" id="rs-kick-dx-1" value="-1" style="width:42px;padding:2px" /><input type="number" id="rs-kick-dy-1" value="0" style="width:42px;padding:2px" /></div>
+                      <div style="display:flex;gap:4px;align-items:center"><span class="mono-sm">T3</span><input type="number" id="rs-kick-dx-2" value="-1" style="width:42px;padding:2px" /><input type="number" id="rs-kick-dy-2" value="1" style="width:42px;padding:2px" /></div>
+                      <div style="display:flex;gap:4px;align-items:center"><span class="mono-sm">T4</span><input type="number" id="rs-kick-dx-3" value="0" style="width:42px;padding:2px" /><input type="number" id="rs-kick-dy-3" value="-2" style="width:42px;padding:2px" /></div>
+                      <div style="display:flex;gap:4px;align-items:center"><span class="mono-sm">T5</span><input type="number" id="rs-kick-dx-4" value="-1" style="width:42px;padding:2px" /><input type="number" id="rs-kick-dy-4" value="-2" style="width:42px;padding:2px" /></div>
+                      <button id="btn-rs-kick-apply" class="btn btn-sm primary" style="margin-top:2px">Apply Kicks</button>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -1375,6 +1416,18 @@
                   <option value="minimal">Minimal Pro (0 Distractions)</option>
                 </select>
               </label>
+              <label class="field">
+                <span>Grid Opacity: <strong id="val-grid-opacity">100%</strong></span>
+                <input type="range" id="opt-grid-opacity" min="0" max="100" value="100" />
+              </label>
+              <label class="field">
+                <span>Board Opacity: <strong id="val-board-opacity">100%</strong></span>
+                <input type="range" id="opt-board-opacity" min="10" max="100" value="100" />
+              </label>
+              <label class="field">
+                <span>Board Background Opacity: <strong id="val-bg-opacity">100%</strong></span>
+                <input type="range" id="opt-bg-opacity" min="0" max="100" value="100" />
+              </label>
               <label class="field checkbox"><input type="checkbox" id="opt-sfx" checked /><span>Sound Effects</span></label>
               <label class="field checkbox"><input type="checkbox" id="opt-hear-opp" checked /><span>Hear Opponent Board in 1v1</span></label>
               <label class="field checkbox"><input type="checkbox" id="opt-reduced-motion" /><span>Reduced Motion</span></label>
@@ -1404,8 +1457,8 @@
 
           <div class="card">
             <div id="replay-dropzone" class="dropzone">
-              <p>Drop a <code>.replay.json</code> file here to verify &amp; watch it:</p>
-              <input type="file" id="replay-file-input" accept=".json" />
+              <p>Drop a <code>.altftreplay</code> file here to verify &amp; watch it:</p>
+              <input type="file" id="replay-file-input" accept=".altftreplay,.json" />
             </div>
             <div class="btn-row" style="margin-top: 12px">
               <button id="btn-replay-watch" class="btn primary" disabled>Watch Replay</button>

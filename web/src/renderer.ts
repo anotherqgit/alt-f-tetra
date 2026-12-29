@@ -208,6 +208,18 @@ function formatHudStat(key: string, snap: RenderSnapshot, ruleset: Ruleset): [st
   }
 }
 
+export interface BoardGraphicsConfig {
+  gridOpacity: number; // 0..1
+  boardOpacity: number; // 0.1..1
+  boardBgOpacity: number; // 0..1
+}
+
+export const boardGraphics: BoardGraphicsConfig = {
+  gridOpacity: Number(localStorage.getItem("alt-f-tetra.gridOpacity") ?? "1"),
+  boardOpacity: Number(localStorage.getItem("alt-f-tetra.boardOpacity") ?? "1"),
+  boardBgOpacity: Number(localStorage.getItem("alt-f-tetra.bgOpacity") ?? "1"),
+};
+
 export function renderGame(
   ctx: CanvasRenderingContext2D,
   snap: RenderSnapshot,
@@ -220,10 +232,15 @@ export function renderGame(
   const W = ctx.canvas.width;
   const H = ctx.canvas.height;
   ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = "#090c10";
-  ctx.fillRect(0, 0, W, H);
+  if (boardGraphics.boardBgOpacity > 0.01) {
+    ctx.fillStyle = `rgba(9, 12, 16, ${(compact ? 1 : boardGraphics.boardBgOpacity).toFixed(2)})`;
+    ctx.fillRect(0, 0, W, H);
+  }
 
   ctx.save();
+  if (!compact && boardGraphics.boardOpacity < 0.99) {
+    ctx.globalAlpha = Math.max(0.1, boardGraphics.boardOpacity);
+  }
   const fxX = compact ? 0 : gameplayFx.springX + gameplayFx.shakeX;
   const fxY = compact ? nudgeY : nudgeY + gameplayFx.springY + gameplayFx.shakeY;
   if (fxX !== 0 || fxY !== 0) {
@@ -245,22 +262,28 @@ export function renderGame(
   const boardX = Math.floor((W - boardW) / 2);
   const boardY = Math.floor((H - boardH) / 2);
 
-  // Board background & grid
-  ctx.fillStyle = "#0d1117";
-  ctx.fillRect(boardX, boardY, boardW, boardH);
-  ctx.strokeStyle = "#1f2630";
-  ctx.lineWidth = 1;
-  for (let x = 0; x <= snap.width; x++) {
-    ctx.beginPath();
-    ctx.moveTo(boardX + x * cellSize, boardY);
-    ctx.lineTo(boardX + x * cellSize, boardY + boardH);
-    ctx.stroke();
+  // Board background & grid (respects Board Background Opacity & Grid Opacity settings)
+  const bgAlpha = compact ? 1 : boardGraphics.boardBgOpacity;
+  if (bgAlpha > 0.01) {
+    ctx.fillStyle = `rgba(13, 17, 23, ${bgAlpha.toFixed(2)})`;
+    ctx.fillRect(boardX, boardY, boardW, boardH);
   }
-  for (let y = 0; y <= snap.height; y++) {
-    ctx.beginPath();
-    ctx.moveTo(boardX, boardY + y * cellSize);
-    ctx.lineTo(boardX + boardW, boardY + y * cellSize);
-    ctx.stroke();
+  const gridAlpha = compact ? 1 : boardGraphics.gridOpacity;
+  if (gridAlpha > 0.01) {
+    ctx.strokeStyle = `rgba(31, 38, 48, ${gridAlpha.toFixed(2)})`;
+    ctx.lineWidth = 1;
+    for (let x = 0; x <= snap.width; x++) {
+      ctx.beginPath();
+      ctx.moveTo(boardX + x * cellSize, boardY);
+      ctx.lineTo(boardX + x * cellSize, boardY + boardH);
+      ctx.stroke();
+    }
+    for (let y = 0; y <= snap.height; y++) {
+      ctx.beginPath();
+      ctx.moveTo(boardX, boardY + y * cellSize);
+      ctx.lineTo(boardX + boardW, boardY + y * cellSize);
+      ctx.stroke();
+    }
   }
 
   // Bounty Hot-Zone row glow
@@ -523,12 +546,48 @@ export function renderGame(
       drawMiniPiece(ctx, ruleset.pieces[snap.hold_piece], snap.hold_piece, palette, holdX, holdY + 16, boxW, boxH - 18);
     }
 
-    // Configurable HUD stats cleanly rendered beside the grid (below HOLD on left column)
+    // Colored Blueprint Setup preview (build anywhere on the board -> cells vanish & send attack!)
+    let statY = holdY + boxH + 22;
+    const bpCells = snap.colored_setup_cells ?? [];
+    if (bpCells.length > 0) {
+      const bpY = holdY + boxH + 10;
+      const bpH = 88;
+      ctx.fillStyle = "#161b22";
+      ctx.fillRect(holdX, bpY, boxW, bpH);
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(holdX, bpY, boxW, bpH);
+      ctx.fillStyle = "#38bdf8";
+      ctx.font = "bold 10px 'JetBrains Mono', monospace";
+      ctx.textAlign = "left";
+      ctx.fillText(`BLUEPRINT #${(snap.colored_setups_completed ?? 0) + 1}`, holdX + 6, bpY + 13);
+
+      let maxDx = 0;
+      let maxDy = 0;
+      for (const [dx, dy] of bpCells) {
+        if (dx > maxDx) maxDx = dx;
+        if (dy > maxDy) maxDy = dy;
+      }
+      const cols = maxDx + 1;
+      const rows = maxDy + 1;
+      const cSz = Math.max(8, Math.floor(Math.min((boxW - 12) / cols, (bpH - 22) / rows)));
+      const ox = holdX + Math.floor((boxW - cols * cSz) / 2);
+      const oy = bpY + 18 + Math.floor((bpH - 22 - rows * cSz) / 2);
+      for (const [dx, dy, pIdx] of bpCells) {
+        const piece = ruleset.pieces[pIdx];
+        const fill = piece ? pieceColor(piece, pIdx, palette) : "#38bdf8";
+        const cx = ox + dx * cSz;
+        const cy = oy + (maxDy - dy) * cSz;
+        drawBevelCell(ctx, cx, cy, cSz, fill, 1, palette === "colorblind" ? pIdx : -1);
+      }
+      statY = bpY + bpH + 22;
+    }
+
+    // Configurable HUD stats cleanly rendered beside the grid (below HOLD / BLUEPRINT on left column)
     const statKeys =
       Array.isArray(ruleset.hud_stats) && ruleset.hud_stats.length > 0
         ? ruleset.hud_stats
         : DEFAULT_HUD_STATS;
-    let statY = holdY + boxH + 22;
     const rightEdge = holdX + boxW - 2;
 
     if (overlayInfo?.ftText) {

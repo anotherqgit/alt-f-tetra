@@ -5,7 +5,7 @@ block stacker game/client
 ## Gameplay Features
 - **Solo Modes**
 - **Conquering Planets Campaign(not balanced as of now)**
-- **Quickplay (ALT-TOWER)**
+- **Quickplay (ALT-TOWER)(not balanced as of now)**
 - **Multiplayer & AI Bots(default server is free hosting;)** 
 - **Training, Openers & Puzzles**
 - **Ruleset Studio & Customization**
