@@ -96,6 +96,7 @@ tlWithApm.hud_stats = ["time", "lines", "apm", "pps", "b2b", "combo"];
 
 export const BUILTIN_RULESETS: Record<string, Ruleset> = {
   "standard-modern": modernWithApm,
+  "tetra-league-s2": tlWithApm,
   ...makeRegularRulesets(),
   "classic-heavy": classicHeavy as unknown as Ruleset,
   "pentomino-chaos": pentominoChaos as unknown as Ruleset,
@@ -109,7 +110,6 @@ export const BUILTIN_RULESETS: Record<string, Ruleset> = {
   "rhythm-pulse": rhythmPulse as unknown as Ruleset,
   "chaos-decay": chaosDecay as unknown as Ruleset,
   "zero-rot-sculptor": zeroRotSculptor as unknown as Ruleset,
-  "tetra-league-s2": tlWithApm,
   "four-wide": fourWide as unknown as Ruleset,
   "randomizer-chaos": randomizerChaos as unknown as Ruleset,
 };

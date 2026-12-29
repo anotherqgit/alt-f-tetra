@@ -2,6 +2,7 @@ import { BUILTIN_RULESETS } from "./rulesets";
 import {
   REVERSE_PIECE_SHAPES,
   generateReverseUnbuiltPuzzle,
+  verifySrsPlusReachable,
   type ReverseGoalMode,
   type SolutionStep,
 } from "./reversePuzzleEngine";
@@ -316,39 +317,9 @@ export function verifyPuzzleBuildable(puzzle: PuzzleDef): PuzzleBuildabilityRepo
       if (!canFit(cells, step.x, step.y)) {
         return { buildable: false, reason: `Step ${step.piece} collides with board`, verifiedSteps: 0 };
       }
-      // BFS reachability check from spawn row (y = h - 3) allowing horizontal slides, drops, & kicks
-      const visited = new Set<number>();
-      const queue: [number, number][] = [];
-      for (let sx = 0; sx < w; sx++) {
-        if (canFit(cells, sx, h - 3)) {
-          visited.add(((h - 3) << 6) | sx);
-          queue.push([sx, h - 3]);
-        }
-      }
-      let reachable = false;
-      while (queue.length > 0) {
-        const [cx, cy] = queue.shift()!;
-        if (cx === step.x && cy === step.y) {
-          reachable = true;
-          break;
-        }
-        for (const [nx, ny] of [[cx - 1, cy], [cx + 1, cy], [cx, cy - 1]]) {
-          if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
-          const k = (ny << 6) | nx;
-          if (!visited.has(k) && canFit(cells, nx, ny)) {
-            visited.add(k);
-            queue.push([nx, ny]);
-          }
-        }
-      }
-      // Allow SRS/SRS+ spin kick into 1-cell tucked pockets even when straight-orientation BFS is blocked
-      const nearReachable =
-        reachable ||
-        [[-1, 0], [1, 0], [0, 1], [0, 2], [-1, 1], [1, 1]].some(([kx, ky]) =>
-          visited.has(((step.y + ky) << 6) | (step.x + kx))
-        );
-      if (!nearReachable) {
-        return { buildable: false, reason: `Step ${step.piece} unreachable by BFS/kick`, verifiedSteps: 0 };
+      const absCells: [number, number][] = cells.map(([dx, dy]) => [step.x + dx, step.y + dy]);
+      if (!verifySrsPlusReachable(grid, w, h, step.piece, absCells)) {
+        return { buildable: false, reason: `Step ${step.piece} unreachable by SRS+ 3D kick BFS`, verifiedSteps: 0 };
       }
       for (const [dx, dy] of cells) grid[step.y + dy][step.x + dx] = 1;
       for (let y = 0; y < h; y++) {

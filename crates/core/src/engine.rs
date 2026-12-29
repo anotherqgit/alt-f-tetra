@@ -482,6 +482,24 @@ impl GameState {
             .collect();
     }
 
+    /// Queues incoming garbage lines with a deterministic fixed hole column (for exact replay/TTRM parity).
+    pub fn queue_garbage_at(&mut self, lines: u32, hole_col: usize) -> Option<SimEvent> {
+        if lines == 0 || self.status != MatchStatus::Playing {
+            return None;
+        }
+        let col = hole_col.min(self.board.width.saturating_sub(1));
+        let delay = self.ruleset.combat.garbage_delay_ticks;
+        self.pending_garbage.push_back(PendingGarbage {
+            lines,
+            delay_ticks: delay,
+            hole_col: Some(col),
+        });
+        Some(SimEvent::GarbageQueued {
+            lines,
+            delay_ticks: delay,
+        })
+    }
+
     /// Queues incoming garbage lines (e.g. from an opponent attack) with the ruleset's delay.
     pub fn queue_garbage(&mut self, lines: u32) -> Option<SimEvent> {
         if lines == 0 || self.status != MatchStatus::Playing {
@@ -1394,11 +1412,13 @@ impl GameState {
                 if !piece.is_t_piece {
                     return SpinKind::None;
                 }
-                // Diagonal corners around the T-piece center (x, y)
-                let tl = self.board.is_blocked(x - 1, y + 1);
-                let tr = self.board.is_blocked(x + 1, y + 1);
-                let bl = self.board.is_blocked(x - 1, y - 1);
-                let br = self.board.is_blocked(x + 1, y - 1);
+                // Diagonal corners around the T-piece center `(x + pivot_x, y + pivot_y)`
+                let cx = x + piece.pivot_2x.x / 2;
+                let cy = y + piece.pivot_2x.y / 2;
+                let tl = self.board.is_blocked(cx - 1, cy + 1);
+                let tr = self.board.is_blocked(cx + 1, cy + 1);
+                let bl = self.board.is_blocked(cx - 1, cy - 1);
+                let br = self.board.is_blocked(cx + 1, cy - 1);
                 let count = (tl as u8) + (tr as u8) + (bl as u8) + (br as u8);
                 if count < 3 {
                     return SpinKind::None;
@@ -1422,7 +1442,7 @@ impl GameState {
                 let can_down = self.board.can_place(offsets, x, y - 1);
                 let can_left = self.board.can_place(offsets, x - 1, y);
                 let can_right = self.board.can_place(offsets, x + 1, y);
-                if !can_up && !can_down && !can_left && !can_right {
+                if !can_up && !can_down && (!can_left || !can_right) {
                     SpinKind::Full
                 } else {
                     SpinKind::None
@@ -1430,10 +1450,12 @@ impl GameState {
             }
             SpinDetectionMode::TSpinPlusAllSpin => {
                 if piece.is_t_piece {
-                    let tl = self.board.is_blocked(x - 1, y + 1);
-                    let tr = self.board.is_blocked(x + 1, y + 1);
-                    let bl = self.board.is_blocked(x - 1, y - 1);
-                    let br = self.board.is_blocked(x + 1, y - 1);
+                    let cx = x + piece.pivot_2x.x / 2;
+                    let cy = y + piece.pivot_2x.y / 2;
+                    let tl = self.board.is_blocked(cx - 1, cy + 1);
+                    let tr = self.board.is_blocked(cx + 1, cy + 1);
+                    let bl = self.board.is_blocked(cx - 1, cy - 1);
+                    let br = self.board.is_blocked(cx + 1, cy - 1);
                     let count = (tl as u8) + (tr as u8) + (bl as u8) + (br as u8);
                     if count < 3 {
                         return SpinKind::None;
@@ -1465,10 +1487,12 @@ impl GameState {
             }
             SpinDetectionMode::AllMini => {
                 if piece.is_t_piece {
-                    let tl = self.board.is_blocked(x - 1, y + 1);
-                    let tr = self.board.is_blocked(x + 1, y + 1);
-                    let bl = self.board.is_blocked(x - 1, y - 1);
-                    let br = self.board.is_blocked(x + 1, y - 1);
+                    let cx = x + piece.pivot_2x.x / 2;
+                    let cy = y + piece.pivot_2x.y / 2;
+                    let tl = self.board.is_blocked(cx - 1, cy + 1);
+                    let tr = self.board.is_blocked(cx + 1, cy + 1);
+                    let bl = self.board.is_blocked(cx - 1, cy - 1);
+                    let br = self.board.is_blocked(cx + 1, cy - 1);
                     let count = (tl as u8) + (tr as u8) + (bl as u8) + (br as u8);
                     if count < 3 {
                         return SpinKind::None;
@@ -1683,11 +1707,26 @@ impl GameState {
             rotation: active.rotation,
         });
 
-        let spin = if active.last_action_was_rotation {
+        let mut spin = if active.last_action_was_rotation {
             active.last_spin
         } else {
             SpinKind::None
         };
+        // In ImmobileAllPieces (used by S/Z/L/J All-Spin puzzles), also recognize a piece
+        // that is 4-direction immobile at its final locked pose (e.g. rotated into overhang then dropped 1 cell).
+        if spin == SpinKind::None
+            && self.ruleset.rotation.spin_detection == SpinDetectionMode::ImmobileAllPieces
+        {
+            let piece = &self.ruleset.pieces[active.piece_idx];
+            let offsets = &piece.orientations[active.rotation as usize];
+            let can_up = self.board.can_place(offsets, active.x, active.y + 1);
+            let can_down = self.board.can_place(offsets, active.x, active.y - 1);
+            let can_left = self.board.can_place(offsets, active.x - 1, active.y);
+            let can_right = self.board.can_place(offsets, active.x + 1, active.y);
+            if !can_up && !can_down && !can_left && !can_right {
+                spin = SpinKind::Full;
+            }
+        }
 
         // Colored Premade Piece Setups (Blueprint Forge) PRIORITIZED OVER regular line clears!
         if self.ruleset.mechanics.colored_setup_mode && !self.colored_setup_cells.is_empty() {
@@ -1786,9 +1825,12 @@ impl GameState {
             }
 
             // B2B progression:
-            // - Quad+ or Full/Mini T-spin: increments B2B (+1) and awards B2B bonus when already active.
+            // - Quad+ or Full/Mini T-spin (or Perfect Clear when pc_grants_b2b): increments B2B (+1) and awards B2B bonus when already active.
             // - Non-T AllSpin: sends 0 attack, adds +0 B2B, and preserves existing B2B without breaking it.
-            let is_b2b_increment = count >= 4 || matches!(spin, SpinKind::Full | SpinKind::Mini);
+            let perfect_clear = self.board.is_empty();
+            let is_b2b_increment = count >= 4
+                || matches!(spin, SpinKind::Full | SpinKind::Mini)
+                || (perfect_clear && self.ruleset.mechanics.pc_grants_b2b);
             let is_b2b_preserve = spin == SpinKind::AllSpin;
             let is_difficult = is_b2b_increment || is_b2b_preserve;
             let mut b2b_bonus = 0u32;
@@ -1854,7 +1896,6 @@ impl GameState {
                 combo_bonus = combo_bonus.min(self.ruleset.mechanics.max_combo_attack);
             }
 
-            let perfect_clear = self.board.is_empty();
             let pc_bonus = if perfect_clear {
                 self.stats.perfect_clears += 1;
                 if self.ruleset.mechanics.pc_gives_surge_burst {
@@ -1888,7 +1929,15 @@ impl GameState {
                 let mut total = if self.ruleset.combat.combo_multiplier && base_attack > 0 && combo_u32 > 0 {
                     // Season 2 Combo Multiplier: exact integer (base + b2b) * (1 + 0.25 * combo)
                     let scaled = ((base_attack.saturating_add(b2b_bonus)) as u64 * (4 + combo_u32 as u64)) / 4;
+                    let special_b = if self.ruleset.mechanics.garbage_special_bonus
+                        && (count >= 4 || matches!(spin, SpinKind::Full))
+                    {
+                        1u32
+                    } else {
+                        0u32
+                    };
                     (scaled as u32)
+                        .saturating_add(special_b)
                         .saturating_add(pc_bonus)
                         .saturating_add(hold_atk)
                 } else {
@@ -1898,6 +1947,14 @@ impl GameState {
                         .saturating_add(pc_bonus)
                         .saturating_add(hold_atk)
                 };
+                // TETR.IO S2 Garbage Margin Time multiplier ramp: +0.008/sec (+8 per 1000 per sec) after margin
+                let g_margin = self.ruleset.mechanics.garbage_margin_ticks;
+                if g_margin > 0 && self.tick > g_margin && total > 0 {
+                    let hz = self.ruleset.tick_rate_hz.max(1) as u64;
+                    let elapsed_sec = (self.tick - g_margin) / hz;
+                    let mult_permille = 1000u64.saturating_add(elapsed_sec.saturating_mul(8));
+                    total = ((total as u64).saturating_mul(mult_permille) / 1000) as u32;
+                }
                 // B2B Overcharge: +2 flat attack when B2B >= threshold
                 if self.ruleset.mechanics.b2b_overcharge_at > 0
                     && self.b2b_count >= self.ruleset.mechanics.b2b_overcharge_at
@@ -2276,7 +2333,7 @@ impl GameState {
             self.stats.attack_sent = self.stats.attack_sent.saturating_add(rem as u64);
         }
 
-        if all_above_visible && count == 0 {
+        if all_above_visible && count == 0 && !self.ruleset.mechanics.no_lockout {
             self.status = MatchStatus::ToppedOut;
             events.push(SimEvent::ToppedOut { tick: self.tick });
             return;
@@ -2323,7 +2380,7 @@ impl GameState {
         (canceled, attack)
     }
 
-    fn ready_garbage_lines(&self) -> u32 {
+    pub fn ready_garbage_lines(&self) -> u32 {
         self.pending_garbage
             .iter()
             .filter(|g| g.delay_ticks == 0)
@@ -2334,12 +2391,23 @@ impl GameState {
     fn apply_ready_garbage(&mut self, events: &mut Vec<SimEvent>) {
         let in_sd = self.ruleset.mechanics.sudden_death_ticks > 0
             && self.tick >= self.ruleset.mechanics.sudden_death_ticks;
+        let g_margin = self.ruleset.mechanics.garbage_margin_ticks;
+        let cap_bonus = if g_margin > 0 && self.tick > g_margin {
+            let hz = self.ruleset.tick_rate_hz.max(1) as u64;
+            (((self.tick - g_margin) / hz) / 4) as u32
+        } else {
+            0
+        };
         let cap = if self.ruleset.combat.garbage_cap_per_frame == 0
             || (in_sd && self.ruleset.mechanics.sd_uncaps_garbage)
         {
             u32::MAX
         } else {
-            self.ruleset.combat.garbage_cap_per_frame
+            self.ruleset
+                .combat
+                .garbage_cap_per_frame
+                .saturating_add(cap_bonus)
+                .min(40)
         };
 
         let per_attack = self.ruleset.combat.messiness_per_attack;
@@ -2355,22 +2423,20 @@ impl GameState {
                 break;
             }
             let take = front.lines.min(cap - to_spawn);
-            let batch_hole = if per_attack {
-                if let Some(hc) = front.hole_col {
-                    Some(hc)
-                } else {
-                    let chosen = match self.last_garbage_hole {
-                        None => self.garbage_rng.gen_range(width as u32) as usize,
-                        Some(prev) if width > 1 => {
-                            (prev + 1 + self.garbage_rng.gen_range((width - 1) as u32) as usize)
-                                % width
-                        }
-                        Some(prev) => prev,
-                    };
-                    self.last_garbage_hole = Some(chosen);
-                    front.hole_col = Some(chosen);
-                    Some(chosen)
-                }
+            let batch_hole = if let Some(hc) = front.hole_col {
+                Some(hc)
+            } else if per_attack {
+                let chosen = match self.last_garbage_hole {
+                    None => self.garbage_rng.gen_range(width as u32) as usize,
+                    Some(prev) if width > 1 => {
+                        (prev + 1 + self.garbage_rng.gen_range((width - 1) as u32) as usize)
+                            % width
+                    }
+                    Some(prev) => prev,
+                };
+                self.last_garbage_hole = Some(chosen);
+                front.hole_col = Some(chosen);
+                Some(chosen)
             } else {
                 None
             };

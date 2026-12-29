@@ -148,7 +148,7 @@
     "garbage_messiness": 100,
     "messiness_per_attack": true,
     "garbage_delay_ticks": 30,
-    "garbage_cap_per_frame": 4,
+    "garbage_cap_per_frame": 8,
     "passthrough": "none",
     "canceling": true
   },
@@ -156,8 +156,10 @@
   "hud_stats": ["time", "lines", "attack", "pps", "b2b", "combo"],
   "mechanics": {
     "surge_b2b_bank": true,
-    "sudden_death_ticks": 7200,
-    "sd_uncaps_garbage": true,
+    "no_lockout": true,
+    "garbage_margin_ticks": 10800,
+    "garbage_special_bonus": true,
+    "pc_grants_b2b": true,
     "garbage_holes_per_line": 1
   }
 }

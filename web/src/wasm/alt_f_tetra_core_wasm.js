@@ -349,6 +349,29 @@ export class WasmGame {
         return ret >>> 0;
     }
     /**
+     * @param {number} lines
+     * @param {number} hole_col
+     * @returns {string}
+     */
+    queue_garbage_at(lines, hole_col) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.wasmgame_queue_garbage_at(this.__wbg_ptr, lines, hole_col);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * @param {string} name
      */
     set_hold_by_name(name) {

@@ -1054,7 +1054,67 @@ code {
 }
 
 #board-stage canvas {
-  max-height: calc(100vh - 135px);
+  aspect-ratio: 560 / 680;
+  max-width: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+/* MOBILE ACCESSIBILITY & ZERO-STRETCH RESPONSIVE LAYOUT */
+button,
+input,
+select,
+summary {
+  touch-action: manipulation;
+}
+
+@media (max-width: 900px) {
+  body {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .play-row {
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+  }
+
+  .freeplay-tools,
+  #replay-review-panel {
+    width: min(94vw, 420px) !important;
+    max-height: 44vh !important;
+  }
+
+  .replay-controls-bar {
+    width: 96vw;
+    padding: 8px;
+  }
+
+  .replay-transport-row .btn {
+    min-height: 38px;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  .btn,
+  .mode-card,
+  .menu-card {
+    min-height: 40px;
+  }
+
+  .editor-grid,
+  .mp-grid,
+  .galaxy-layout {
+    grid-template-columns: 1fr !important;
+  }
+
+  .opp-boards-grid.duel-1v1 .opp-board-card canvas {
+    width: min(44vw, 190px) !important;
+    height: auto !important;
+    aspect-ratio: 340 / 580;
+  }
 }
 
 .opp-boards-grid.multi-grid {
@@ -1449,6 +1509,38 @@ code {
   min-width: 24px;
   line-height: 1.3;
   border-radius: 5px;
+}
+
+/* COLLAPSIBLE FREE PLAY CATEGORIES */
+.fp-cat {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  padding: 4px 6px;
+}
+
+.fp-cat > summary {
+  cursor: pointer;
+  font-family: var(--font-display);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text);
+  padding: 3px 2px;
+  user-select: none;
+}
+
+.fp-cat[open] > summary {
+  color: #38bdf8;
+  margin-bottom: 5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding-bottom: 4px;
+}
+
+.fp-cat-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 
 .music-freq-sel {

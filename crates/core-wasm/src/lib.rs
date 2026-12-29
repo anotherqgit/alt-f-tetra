@@ -34,6 +34,7 @@ struct RenderSnapshot {
     hold_slots: Vec<Option<usize>>,
     next_queue: Vec<usize>,
     pending_garbage: u32,
+    ready_garbage: u32,
     combo: i32,
     b2b_count: u32,
     surge_bank: u32,
@@ -121,6 +122,12 @@ impl WasmGame {
 
     pub fn queue_garbage(&mut self, lines: u32) -> Result<String, JsValue> {
         let ev = self.state.queue_garbage(lines);
+        serde_json::to_string(&ev)
+            .map_err(|e| JsValue::from_str(&format!("serialize event: {e}")))
+    }
+
+    pub fn queue_garbage_at(&mut self, lines: u32, hole_col: usize) -> Result<String, JsValue> {
+        let ev = self.state.queue_garbage_at(lines, hole_col);
         serde_json::to_string(&ev)
             .map_err(|e| JsValue::from_str(&format!("serialize event: {e}")))
     }
@@ -285,6 +292,7 @@ impl WasmGame {
             hold_slots: self.state.hold_slots.clone(),
             next_queue: self.state.next_queue.iter().copied().collect(),
             pending_garbage: self.state.total_pending_garbage(),
+            ready_garbage: self.state.ready_garbage_lines(),
             combo: self.state.combo,
             b2b_count: self.state.b2b_count,
             surge_bank: self.state.surge_bank,

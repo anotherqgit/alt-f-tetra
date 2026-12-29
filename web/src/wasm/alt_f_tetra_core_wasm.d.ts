@@ -17,6 +17,7 @@ export class WasmGame {
    * Refreshes internal WASM linear-memory cell buffer and returns length for zero-copy `Uint16Array` views.
    */
   sync_cells_u16(): number;
+  queue_garbage_at(lines: number, hole_col: number): string;
   set_hold_by_name(name: string): void;
   static new_with_scenario(ruleset_json: string, seed_hex: string, scenario_json: string): WasmGame;
   set_active_by_name(name: string): void;
@@ -55,6 +56,7 @@ export interface InitOutput {
   readonly wasmgame_new: (a: number, b: number, c: number, d: number) => [number, number, number];
   readonly wasmgame_new_with_scenario: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
   readonly wasmgame_queue_garbage: (a: number, b: number) => [number, number, number, number];
+  readonly wasmgame_queue_garbage_at: (a: number, b: number, c: number) => [number, number, number, number];
   readonly wasmgame_ruleset_hash: (a: number) => [number, number, number, number];
   readonly wasmgame_set_active_by_name: (a: number, b: number, c: number) => void;
   readonly wasmgame_set_board_cell: (a: number, b: number, c: number, d: number) => void;

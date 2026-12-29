@@ -391,130 +391,303 @@
               </div>
             </div>
 
-            <!-- Free Play Sandbox Tools (only shown in Free Play) -->
-            <div class="freeplay-tools card" id="freeplay-tools" style="display:none;max-height:680px;overflow-y:auto">
-              <h3>Free Play Sandbox</h3>
-              <div class="btn-row">
+            <!-- Free Play Sandbox Tools (Organized into 6 Collapsible Categories!) -->
+            <div class="freeplay-tools card" id="freeplay-tools" style="display:none;width:258px;max-height:680px;overflow-y:auto">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <h3 style="margin:0">Free Play Sandbox</h3>
+                <span class="mono-sm" id="fp-bag-badge">Bag #1</span>
+              </div>
+              <div class="btn-row" style="margin:2px 0">
                 <button id="btn-fp-undo" class="btn btn-sm">Undo</button>
                 <button id="btn-fp-redo" class="btn btn-sm">Redo</button>
                 <button id="btn-fp-clear" class="btn btn-sm">Clear</button>
+                <button id="btn-fp-save-replay" class="btn btn-sm" title="Save Replay">Save</button>
               </div>
-              <div class="btn-row">
-                <button id="btn-fp-paint" class="btn btn-sm">Paint: OFF</button>
-                <button id="btn-fp-rules" class="btn btn-sm">Edit Rules</button>
-              </div>
-              <div class="btn-row">
-                <button id="btn-fp-save-replay" class="btn btn-sm" style="flex:1">Save Replay</button>
-              </div>
-              <div class="btn-row" style="align-items:center">
-                <button id="btn-fp-highlight" class="btn btn-sm" style="flex:1">Highlight: OFF</button>
-                <input type="color" id="fp-highlight-color" value="#fde047" title="Highlighter Color" style="width:28px;height:26px;padding:1px;border-radius:6px" />
-                <button id="btn-fp-highlight-clear" class="btn btn-sm" title="Clear temporary highlights">✕</button>
-              </div>
-              <div class="btn-row">
-                <label class="btn btn-sm file-btn" style="flex:1;justify-content:center">
-                  Import Image
-                  <input type="file" id="fp-import-img" accept="image/*" hidden />
-                </label>
-                <button id="btn-fp-import-fumen" class="btn btn-sm" style="flex:1">Import Fumen</button>
-              </div>
-              <div class="mono-sm" style="margin:3px 0 2px 0">Queue: <span id="fp-queue-preview">(auto)</span></div>
-              <div class="fp-piece-grid" id="fp-queue-picker"></div>
-              <div class="btn-row" style="margin:2px 0 4px 0">
-                <button id="btn-fp-q-apply" class="btn primary btn-sm">Set Queue</button>
-                <button id="btn-fp-q-clear" class="btn btn-sm">Reset</button>
-              </div>
-              <div class="mono-sm" style="margin:2px 0">Set Hold:</div>
-              <div class="fp-piece-grid" id="fp-hold-picker" style="margin-bottom:6px"></div>
 
-              <h4 style="margin:6px 0 4px 0;font-size:11px;color:var(--muted)">GARBAGE SPAWNER &amp; APM SIM</h4>
-              <label class="field" style="margin:0 0 4px 0">
-                <span>Garbage Type (All 28)</span>
-                <select id="fp-garbage-type" style="font-size:11px;padding:4px">
-                  <option value="standard">Standard Garbage</option>
-                  <option value="armored">Armored (2-Hit)</option>
-                  <option value="bomb">Bomb (3×3 Blast)</option>
-                  <option value="ice">Ice (2-Hit Frozen)</option>
-                  <option value="heavy">Heavy (2x Gravity)</option>
-                  <option value="spark">Spark (+1 Counter)</option>
-                  <option value="stealth">Stealth (Hidden Hole)</option>
-                  <option value="shift">Shift (Moving Hole)</option>
-                  <option value="special:1">Special #1: Sludge</option>
-                  <option value="special:2">Special #2: Magnet</option>
-                  <option value="special:3">Special #3: Volatile</option>
-                  <option value="special:4">Special #4: Mirror</option>
-                  <option value="special:5">Special #5: Cursed</option>
-                  <option value="special:6">Special #6: Sponge</option>
-                  <option value="special:7">Special #7: EMP</option>
-                  <option value="special:8">Special #8: Frostbite</option>
-                  <option value="special:9">Special #9: Overclock</option>
-                  <option value="special:10">Special #10: Glass</option>
-                  <option value="special:11">Special #11: Anchor</option>
-                  <option value="special:12">Special #12: Splitter</option>
-                  <option value="special:13">Special #13: Gold</option>
-                  <option value="special:14">Special #14: Void</option>
-                  <option value="special:15">Special #15: Mimic</option>
-                  <option value="special:16">Special #16: Prism</option>
-                  <option value="special:17">Special #17: Quake</option>
-                  <option value="special:18">Special #18: Leech</option>
-                  <option value="special:19">Special #19: Static</option>
-                  <option value="special:20">Special #20: Nova</option>
-                </select>
-              </label>
-              <div class="btn-row" style="margin:0 0 6px 0;align-items:center">
-                <input type="number" id="fp-garbage-lines" min="1" max="12" value="4" style="width:52px;padding:3px 6px" />
-                <button id="btn-fp-spawn-garbage" class="btn primary btn-sm" style="flex:1">Spawn Garbage</button>
-              </div>
-              <label class="field checkbox" style="margin:0 0 4px 0">
-                <input type="checkbox" id="fp-apm-sim-toggle" />
-                <span>APM Garbage Simulator</span>
-              </label>
-              <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:4px;margin-bottom:6px">
-                <label class="field" style="margin:0">
-                  <span>APM</span>
-                  <input type="number" id="fp-apm-val" min="5" max="240" value="60" style="padding:3px 5px" />
-                </label>
-                <label class="field" style="margin:0">
-                  <span>Mess %</span>
-                  <input type="number" id="fp-apm-mess" min="0" max="100" value="30" style="padding:3px 5px" />
-                </label>
-              </div>
-              <label class="field" style="margin:0 0 8px 0">
-                <span>Consistency</span>
-                <select id="fp-apm-mode" style="font-size:11px;padding:4px">
-                  <option value="ai_director" selected>AI Director (Lethal Within APM Budget)</option>
-                  <option value="per_attack">Per-Attack Clean (2-4L spikes)</option>
-                  <option value="per_line">Per-Line Random %</option>
-                  <option value="steady_1">Steady 1L Drip</option>
-                  <option value="heavy_4">Heavy 4L Spikes</option>
-                </select>
-              </label>
+              <!-- 1. BOARD, PAINT & SAVE STATES -->
+              <details class="fp-cat" open>
+                <summary>Board, Paint &amp; Save States</summary>
+                <div class="fp-cat-body">
+                  <div class="btn-row" style="margin:0">
+                    <button id="btn-fp-paint" class="btn btn-sm" style="flex:1">Paint: OFF</button>
+                    <select id="fp-paint-brush" style="font-size:10px;padding:3px;width:78px">
+                      <option value="65535">Garbage</option>
+                      <option value="1">I (Cyan)</option>
+                      <option value="2">O (Yellow)</option>
+                      <option value="3">T (Purple)</option>
+                      <option value="4">S (Green)</option>
+                      <option value="5">Z (Red)</option>
+                      <option value="6">J (Blue)</option>
+                      <option value="7">L (Orange)</option>
+                      <option value="0">Eraser</option>
+                    </select>
+                  </div>
+                  <div class="btn-row" style="margin:0;gap:3px">
+                    <button id="btn-fp-mirror" class="btn btn-sm" title="Mirror board horizontally">⇄ Mirror</button>
+                    <button id="btn-fp-shift-l" class="btn btn-sm" title="Shift board left">←</button>
+                    <button id="btn-fp-shift-r" class="btn btn-sm" title="Shift board right">→</button>
+                    <button id="btn-fp-shift-u" class="btn btn-sm" title="Shift board up">↑</button>
+                    <button id="btn-fp-shift-d" class="btn btn-sm" title="Shift board down">↓</button>
+                  </div>
+                  <div class="mono-sm" style="margin:2px 0">Save-State Slots (Save / Load):</div>
+                  <div class="btn-row" style="margin:0;gap:3px">
+                    <button class="btn btn-sm" data-fp-save="1">S1</button>
+                    <button class="btn btn-sm" data-fp-load="1">L1</button>
+                    <button class="btn btn-sm" data-fp-save="2">S2</button>
+                    <button class="btn btn-sm" data-fp-load="2">L2</button>
+                    <button class="btn btn-sm" data-fp-save="3">S3</button>
+                    <button class="btn btn-sm" data-fp-load="3">L3</button>
+                  </div>
+                  <label class="field" style="margin:2px 0 0 0">
+                    <span>Quick Scenario Generator</span>
+                    <select id="fp-scenario-gen" style="font-size:11px;padding:3px">
+                      <option value="">Load Scenario...</option>
+                      <option value="cheese8">Messy 8L Cheese</option>
+                      <option value="tspin">T-Spin Setup Board</option>
+                      <option value="pc4">4-Line PC Board</option>
+                      <option value="panic14">High-Stack 14H Panic</option>
+                      <option value="well90">Clean 9-0 Well</option>
+                    </select>
+                  </label>
+                  <div class="btn-row" style="margin:0;flex-wrap:wrap">
+                    <label class="btn btn-sm file-btn" style="flex:1;justify-content:center">
+                      Import Img
+                      <input type="file" id="fp-import-img" accept="image/*" hidden />
+                    </label>
+                    <button id="btn-fp-import-fumen" class="btn btn-sm" style="flex:1">Import Fumen</button>
+                    <button id="btn-fp-export-png" class="btn btn-sm" style="flex:1">Export PNG</button>
+                  </div>
+                </div>
+              </details>
 
-              <h4 style="margin:6px 0 4px 0;font-size:11px;color:var(--muted)">BOT GHOST HELPER &amp; COACH</h4>
-              <label class="field checkbox" style="margin:0 0 4px 0">
-                <input type="checkbox" id="fp-bot-ghost-toggle" />
-                <span>Bot Ghost Helper</span>
-              </label>
-              <label class="field" style="margin:0 0 6px 0">
-                <span>Bot Type</span>
-                <select id="fp-bot-ghost-style" style="font-size:11px;padding:4px">
-                  <option value="bestbot">BestBot (Versus)</option>
-                  <option value="quad">Quad Stacker</option>
-                  <option value="infds">InfDS (Downstack)</option>
-                  <option value="allspin">All-Spin Hunter</option>
-                  <option value="copycat">Copycat</option>
-                </select>
-              </label>
-              <label class="field checkbox" style="margin:0 0 4px 0">
-                <input type="checkbox" id="fp-ai-critic-toggle" />
-                <span>Live Bot Engine Coach</span>
-              </label>
-              <div class="status-msg" id="fp-ai-critic-box" style="display:none;margin:0;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);font-size:11px">
-                Lock a piece to receive Engine Coach critique.
-              </div>
-              <div class="btn-row" style="margin-top:8px">
-                <button id="btn-fp-sicnorp" class="btn primary btn-sm" style="flex:1" title="Randomize the entire ruleset completely">sicnorp</button>
-              </div>
+              <!-- 2. QUEUE, HOLD & PHYSICS -->
+              <details class="fp-cat">
+                <summary>Queue, Hold &amp; Physics</summary>
+                <div class="fp-cat-body">
+                  <label class="field" style="margin:0">
+                    <span>Ruleset Preset</span>
+                    <select id="fp-ruleset-select" style="font-size:11px;padding:3px"></select>
+                  </label>
+                  <div class="mono-sm">Queue: <span id="fp-queue-preview">(auto)</span></div>
+                  <div class="fp-piece-grid" id="fp-queue-picker"></div>
+                  <div class="btn-row" style="margin:0;gap:3px">
+                    <button id="btn-fp-q-apply" class="btn primary btn-sm">Set</button>
+                    <button id="btn-fp-q-clear" class="btn btn-sm">Reset</button>
+                    <button id="btn-fp-q-shuffle" class="btn btn-sm" title="Reroll upcoming bag">Reroll</button>
+                  </div>
+                  <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-freeze-queue" /><span>Lock/Freeze Queue on Reset</span></label>
+                  <div class="mono-sm">Set Hold:</div>
+                  <div class="fp-piece-grid" id="fp-hold-picker"></div>
+                  <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:4px">
+                    <label class="field" style="margin:0">
+                      <span>Gravity</span>
+                      <select id="fp-quick-grav" style="font-size:10px;padding:3px">
+                        <option value="0" selected>0G (Float)</option>
+                        <option value="1024">Standard</option>
+                        <option value="65536">1G</option>
+                        <option value="1310720">20G</option>
+                      </select>
+                    </label>
+                    <label class="field" style="margin:0">
+                      <span>Speed: <strong id="val-fp-timescale">1.0×</strong></span>
+                      <input type="range" id="fp-timescale" min="25" max="200" step="25" value="100" />
+                    </label>
+                  </div>
+                  <div class="btn-row" style="margin:0">
+                    <button id="btn-fp-rules" class="btn btn-sm" style="flex:1">Edit Rules</button>
+                    <button id="btn-fp-reset-stats" class="btn btn-sm" style="flex:1">Reset Stats</button>
+                  </div>
+                </div>
+              </details>
+
+              <!-- 3. TRAINING DRILLS & OVERLAYS -->
+              <details class="fp-cat">
+                <summary>Training Drills &amp; Overlays</summary>
+                <div class="fp-cat-body">
+                  <div class="mono-sm" id="fp-drill-metrics" style="color:#38bdf8">KPP: — · PC Check: —</div>
+                  <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-parity-toggle" /><span>Parity Checkerboard Overlay</span></label>
+                  <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-ds-path-toggle" /><span>Downstack Path Visualizer</span></label>
+                  <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-keystroke-toggle" /><span>Keystroke Display Overlay</span></label>
+                  <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-invis-toggle" /><span>Invisible Stack Trainer</span></label>
+                  <div class="btn-row" style="margin:0">
+                    <button id="btn-fp-invis-peek" class="btn btn-sm" style="flex:1">Peek Stack (0.6s)</button>
+                  </div>
+                  <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:4px">
+                    <label class="field" style="margin:0">
+                      <span>Target Well</span>
+                      <select id="fp-target-well" style="font-size:10px;padding:3px">
+                        <option value="-1">Off</option>
+                        <option value="0">Col 1</option>
+                        <option value="2">Col 3 (3-6)</option>
+                        <option value="6">Col 7 (6-3)</option>
+                        <option value="9">Col 10 (9-0)</option>
+                      </select>
+                    </label>
+                    <label class="field" style="margin:0">
+                      <span>Next Mask</span>
+                      <select id="fp-next-mask" style="font-size:10px;padding:3px">
+                        <option value="-1">All (5)</option>
+                        <option value="3">3 Next</option>
+                        <option value="1">1 Next</option>
+                        <option value="0">0 Next</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label class="field" style="margin:0">
+                    <span>PPS Metronome: <strong id="val-fp-metro">Off</strong></span>
+                    <input type="range" id="fp-metronome" min="0" max="40" step="2" value="0" />
+                  </label>
+                  <div class="btn-row" style="margin:0;gap:6px;flex-wrap:wrap">
+                    <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-rule-nohold" /><span>No Hold</span></label>
+                    <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-rule-noskim" /><span>No Skim</span></label>
+                    <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-rule-keepb2b" /><span>Keep B2B</span></label>
+                  </div>
+                </div>
+              </details>
+
+              <!-- 4. GARBAGE, AI DIRECTOR & WAVES -->
+              <details class="fp-cat">
+                <summary>Garbage &amp; AI Director</summary>
+                <div class="fp-cat-body">
+                  <label class="field" style="margin:0">
+                    <span>Garbage Type (All 28)</span>
+                    <select id="fp-garbage-type" style="font-size:11px;padding:3px">
+                      <option value="standard">Standard Garbage</option>
+                      <option value="armored">Armored (2-Hit)</option>
+                      <option value="bomb">Bomb (3×3 Blast)</option>
+                      <option value="ice">Ice (2-Hit Frozen)</option>
+                      <option value="heavy">Heavy (2x Gravity)</option>
+                      <option value="spark">Spark (+1 Counter)</option>
+                      <option value="stealth">Stealth (Hidden Hole)</option>
+                      <option value="shift">Shift (Moving Hole)</option>
+                      <option value="special:1">Special #1: Sludge</option>
+                      <option value="special:2">Special #2: Magnet</option>
+                      <option value="special:3">Special #3: Volatile</option>
+                      <option value="special:4">Special #4: Mirror</option>
+                      <option value="special:5">Special #5: Cursed</option>
+                      <option value="special:6">Special #6: Sponge</option>
+                      <option value="special:7">Special #7: EMP</option>
+                      <option value="special:8">Special #8: Frostbite</option>
+                      <option value="special:9">Special #9: Overclock</option>
+                      <option value="special:10">Special #10: Glass</option>
+                      <option value="special:11">Special #11: Anchor</option>
+                      <option value="special:12">Special #12: Splitter</option>
+                      <option value="special:13">Special #13: Gold</option>
+                      <option value="special:14">Special #14: Void</option>
+                      <option value="special:15">Special #15: Mimic</option>
+                      <option value="special:16">Special #16: Prism</option>
+                      <option value="special:17">Special #17: Quake</option>
+                      <option value="special:18">Special #18: Leech</option>
+                      <option value="special:19">Special #19: Static</option>
+                      <option value="special:20">Special #20: Nova</option>
+                    </select>
+                  </label>
+                  <div class="btn-row" style="margin:0;align-items:center">
+                    <input type="number" id="fp-garbage-lines" min="1" max="12" value="4" style="width:48px;padding:3px 5px" />
+                    <button id="btn-fp-spawn-garbage" class="btn primary btn-sm" style="flex:1">Spawn Garbage</button>
+                  </div>
+                  <label class="field checkbox" style="margin:0">
+                    <input type="checkbox" id="fp-apm-sim-toggle" />
+                    <span>APM Garbage Simulator</span>
+                  </label>
+                  <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:4px">
+                    <label class="field" style="margin:0">
+                      <span>APM</span>
+                      <input type="number" id="fp-apm-val" min="5" max="240" value="60" style="padding:3px 5px" />
+                    </label>
+                    <label class="field" style="margin:0">
+                      <span>Mess %</span>
+                      <input type="number" id="fp-apm-mess" min="0" max="100" value="30" style="padding:3px 5px" />
+                    </label>
+                  </div>
+                  <label class="field" style="margin:0">
+                    <span>Consistency</span>
+                    <select id="fp-apm-mode" style="font-size:11px;padding:3px">
+                      <option value="ai_director" selected>AI Director (Lethal Within APM Budget)</option>
+                      <option value="per_attack">Per-Attack Clean (2-4L spikes)</option>
+                      <option value="per_line">Per-Line Random %</option>
+                      <option value="steady_1">Steady 1L Drip</option>
+                      <option value="heavy_4">Heavy 4L Spikes</option>
+                    </select>
+                  </label>
+                  <label class="field" style="margin:0">
+                    <span>AI Director Style</span>
+                    <select id="fp-director-style" style="font-size:10px;padding:3px">
+                      <option value="assassin">Assassin (Clean Lethal Spikes)</option>
+                      <option value="cheese">Cheesemonger (Messy Pressure)</option>
+                      <option value="bruiser">B2B Bruiser (Big 6L Bursts)</option>
+                      <option value="mirror">Mirror Pace (Matches Your APM)</option>
+                    </select>
+                  </label>
+                </div>
+              </details>
+
+              <!-- 5. BOT GHOST, TAKEOVER & COACH -->
+              <details class="fp-cat">
+                <summary>Bot Ghost, Takeover &amp; Coach</summary>
+                <div class="fp-cat-body">
+                  <label class="field checkbox" style="margin:0">
+                    <input type="checkbox" id="fp-bot-ghost-toggle" />
+                    <span>Bot Ghost Helper</span>
+                  </label>
+                  <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:4px">
+                    <label class="field" style="margin:0">
+                      <span>Bot Type</span>
+                      <select id="fp-bot-ghost-style" style="font-size:10px;padding:3px">
+                        <option value="bestbot">BestBot</option>
+                        <option value="quad">Quad</option>
+                        <option value="infds">InfDS</option>
+                        <option value="allspin">All-Spin</option>
+                        <option value="copycat">Copycat</option>
+                      </select>
+                    </label>
+                    <label class="field" style="margin:0">
+                      <span>Depth</span>
+                      <select id="fp-bot-depth" style="font-size:10px;padding:3px">
+                        <option value="0" selected>Full Queue</option>
+                        <option value="2">2-Ply</option>
+                        <option value="1">1-Ply</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="btn-row" style="margin:0">
+                    <button id="btn-fp-bot-play-1" class="btn btn-sm" style="flex:1">Bot Play 1</button>
+                    <button id="btn-fp-bot-play-5" class="btn btn-sm" style="flex:1">Bot Play 5</button>
+                  </div>
+                  <label class="field checkbox" style="margin:0">
+                    <input type="checkbox" id="fp-ai-critic-toggle" />
+                    <span>Live Engine Coach</span>
+                  </label>
+                  <div class="status-msg" id="fp-ai-critic-box" style="display:none;margin:0;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);font-size:11px">
+                    Lock a piece to get live feedback.
+                  </div>
+                  <canvas id="fp-ev-sparkline" width="224" height="36" style="display:none;width:100%;height:36px;border-radius:6px;background:#0b0e14;border:1px solid var(--border)"></canvas>
+                </div>
+              </details>
+
+              <!-- 6. HIGHLIGHTER, ANNOTATIONS & SICNORP -->
+              <details class="fp-cat">
+                <summary>Highlighter, Tools &amp; sicnorp</summary>
+                <div class="fp-cat-body">
+                  <div class="btn-row" style="margin:0;align-items:center">
+                    <button id="btn-fp-highlight" class="btn btn-sm" style="flex:1">Highlight: OFF</button>
+                    <input type="color" id="fp-highlight-color" value="#fde047" title="Highlighter Color" style="width:26px;height:24px;padding:1px;border-radius:5px" />
+                    <select id="fp-highlight-kind" style="font-size:10px;padding:2px;width:68px">
+                      <option value="freehand">Ink</option>
+                      <option value="arrow">Arrow</option>
+                    </select>
+                  </div>
+                  <div class="btn-row" style="margin:0">
+                    <button id="btn-fp-highlight-undo" class="btn btn-sm" style="flex:1">Undo Ink</button>
+                    <button id="btn-fp-highlight-clear" class="btn btn-sm" style="flex:1">Clear Ink</button>
+                  </div>
+                  <div class="btn-row" style="margin:4px 0 0 0">
+                    <button id="btn-fp-sicnorp" class="btn primary btn-sm" style="flex:1" title="Randomize the entire ruleset completely">sicnorp</button>
+                    <button id="btn-fp-sicnorp-prev" class="btn btn-sm" title="Restore previous ruleset">Prev</button>
+                    <button id="btn-fp-sicnorp-fav" class="btn btn-sm" title="Save this ruleset to Custom Solo Modes">★ Save</button>
+                  </div>
+                </div>
+              </details>
             </div>
 
             <!-- Replay Bot Reviewer Side Panel (Multi-Bot + Chess.com-style Game Review) -->
@@ -539,11 +712,13 @@
               </div>
               <div class="winprob-bar-wrap" id="rep-winprob-wrap" style="margin:4px 0">
                 <div style="display:flex;justify-content:space-between;font-size:10px;font-family:var(--font-mono);margin-bottom:2px">
-                  <span id="rep-winprob-left">Win Prob: 50.0%</span>
-                  <span id="rep-preload-status" style="color:var(--muted)">Ready</span>
+                  <span id="rep-winprob-left">Win Chance: 50.0%</span>
+                  <span id="rep-preload-status" style="color:var(--muted)">Live Review</span>
                 </div>
                 <div class="winprob-track"><div class="winprob-fill" id="rep-winprob-fill" style="width:50%"></div></div>
+                <canvas id="rep-winprob-chart" width="244" height="58" style="width:100%;height:58px;margin-top:5px;border-radius:6px;background:#0b0e14;border:1px solid var(--border);cursor:pointer" title="Winning Chance Graph (click to seek)"></canvas>
               </div>
+              <div id="replay-peer-evals" style="display:none;margin:4px 0;padding:5px 7px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);font-size:11px;line-height:1.5"></div>
               <div class="status-msg" id="replay-review-box" style="margin:4px 0;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);font-size:11px;line-height:1.45">
                 Enable one or more bots above to review moves live.
               </div>
@@ -580,12 +755,14 @@
               </div>
             </div>
             <div class="replay-transport-row">
-              <div class="btn-row" style="margin:0;gap:5px">
+              <div class="btn-row" style="margin:0;gap:5px;flex-wrap:wrap">
+                <button class="btn btn-sm" id="btn-rep-prev-round" style="display:none" title="Previous Round">⏮ Round</button>
                 <button class="btn btn-sm" id="btn-rep-prev-piece" title="Previous Piece">⏮ Piece</button>
                 <button class="btn btn-sm" id="btn-rep-prev-frame" title="Previous Frame">◀ Frame</button>
                 <button class="btn primary btn-sm" id="btn-rep-playpause" title="Pause / Play">⏸ Pause</button>
                 <button class="btn btn-sm" id="btn-rep-next-frame" title="Next Frame">Frame ▶</button>
                 <button class="btn btn-sm" id="btn-rep-next-piece" title="Next Piece">Piece ⏭</button>
+                <button class="btn btn-sm" id="btn-rep-next-round" style="display:none" title="Next Round">Round ⏭</button>
               </div>
               <span class="mono-sm" id="replay-time-label">0:00 / 0:00 · Frame 0 / 0</span>
             </div>
@@ -858,12 +1035,12 @@
                     <span>Ruleset</span>
                     <select id="mp-vs-preset">
                       <option value="standard-modern">Standard Modern</option>
+                      <option value="tetra-league-s2">Tetra League S2 (1:1)</option>
                       <option value="guideline-classic">Guideline Classic (SRS)</option>
                       <option value="quickdraw-modern">Quick-Draw Modern (Fast)</option>
                       <option value="tgm-arcade">TGM Arcade (ARS)</option>
                       <option value="combo-lite">Combo-Lite Clean</option>
                       <option value="marathon-endurance">Marathon Endurance (150L)</option>
-                      <option value="tetra-league-s2">Tetra League S2 (1:1)</option>
                       <option value="four-wide">4-Wide Arena (4W)</option>
                       <option value="randomizer-chaos">Randomizer Chaos</option>
                       <option value="classic-heavy">Classic Heavy (20G)</option>
@@ -1638,7 +1815,7 @@
               <span class="indev-tape" aria-hidden="true">UNSTABLE</span>
               <div>
                 <strong style="font-size:13px">Import TETR.IO <code>.ttrm</code> / <code>.ttr</code> Replay</strong>
-                <div class="status-msg" style="margin:2px 0 0 0">Translates multi-round keydown timelines &amp; handling onto Tetra League S2 rules (RNG differs).</div>
+                <div class="status-msg" style="margin:2px 0 0 0">Plays multi-round, multi-player matches with synced piece bags, handling, and incoming garbage.</div>
               </div>
               <label class="btn btn-sm file-btn">
                 Load .ttrm / .ttr

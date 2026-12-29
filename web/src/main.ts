@@ -44,10 +44,9 @@ import {
 } from "./openers";
 import { RulesetStudioController } from "./rulesetStudio";
 import { decodeAltftReplayFile, encodeAltftReplay } from "./replayCodec";
-import { convertTtrmToReplaySet, isTtrmJson } from "./ttrmParser";
+import { convertTtrmToReplaySet, isTtrmJson, type GarbageTickEvent } from "./ttrmParser";
 import { computeAdvancedReplayStats, computeVersusAdvancedStats } from "./replayStats";
 import {
-  computeVersusWinProb,
   evaluateSingleReplayMove,
   type LiveMoveReview,
   type ReviewGradeKey,
@@ -269,22 +268,55 @@ class AltFTetraApp {
   };
   private replayAccuracySum = 0;
   private replayReviewedCount = 0;
+  private replayLastScrubberTick = -1;
+  private replayLastPeerRenderTick = -1;
   private replayEvaluatedMoves: Map<number, LiveMoveReview> = new Map();
+  private replayWinProbHistory: Array<{ tick: number; prob: number }> = [];
   private replayPrevSnap: RenderSnapshot | null = null;
+  // Free Play Extended Sandbox state
+  private fpSaveSlots: Record<string, { cells: number[]; active: string; queue: string[]; hold: string }> = {};
+  private fpTimeScale = 1.0;
+  private fpInvisPeekUntil = 0;
+  private fpMetronomePps = 0;
+  private fpMetronomeAccMs = 0;
+  private fpLastInputBits = 0;
+  private fpEvHistory: number[] = [];
+  private fpPrevSicnorpJson: string | null = null;
+  private fpFrozenQueue: string[] | null = null;
   private replayPrevPieceIdx = 0;
+  private replayEvalQueue: Array<{
+    isMain: boolean;
+    peerIdx: number;
+    moveNo: number;
+    tick: number;
+    prevSnap: RenderSnapshot;
+    afterSnap: RenderSnapshot;
+    oppSnap: RenderSnapshot | null;
+    prevPieceIdx: number;
+    clearedCnt: number;
+    spinKind: string | undefined;
+    wasPc: boolean;
+    atkSent: number;
+  }> = [];
   private replayPeerGames: Array<{
     name: string;
     game: WasmGame;
     frames: number[];
     scenario?: ScenarioConfig | null;
-    garbageByTick?: Record<number, number>;
+    garbageByTick?: Record<number, GarbageTickEvent[]>;
     canvas: HTMLCanvasElement;
     ctx: CanvasRenderingContext2D;
+    badgeEl: HTMLElement;
+    prevSnap: RenderSnapshot | null;
+    latestSnap: RenderSnapshot | null;
+    prevPieceIdx: number;
+    evaluatedMoves: Map<number, LiveMoveReview>;
+    accSum: number;
+    reviewedCount: number;
   }> = [];
   private fpHighlightMode = false;
   private fpHighlightStrokes: HighlighterStroke[] = [];
   private fpPrevCells: number[] | null = null;
-  private fpLastGarbageKey = "standard";
   private autoContinueCampaign = localStorage.getItem("alt-f-tetra.campaign.autocontinue") === "1";
   private autoContinueTimer: number | null = null;
   private activePuzzle: PuzzleDef | null = null;
@@ -381,16 +413,18 @@ class AltFTetraApp {
     ruleset_json: string;
     scenario?: ScenarioConfig | null;
     seed: string;
+    playerName?: string;
     frames: number[];
     total_ticks: number;
-    garbageByTick?: Record<number, number>;
+    garbageByTick?: Record<number, GarbageTickEvent[]>;
     peerStreams?: Array<{
       name: string;
       frames: number[];
       scenario?: ScenarioConfig | null;
-      garbageByTick?: Record<number, number>;
+      garbageByTick?: Record<number, GarbageTickEvent[]>;
     }>;
   } | null = null;
+  private selectedReplayPlayerName: string | null = null;
   private playbackMode = false;
   private playbackIndex = 0;
   private playbackSpeed = 1;
@@ -467,7 +501,90 @@ class AltFTetraApp {
     window.setTimeout(() => loaderEl?.classList.add("hidden"), 220);
 
     musicPlayer.playContext("menu");
+    window.addEventListener("hashchange", () => void this.applyUrlHashRoute());
+    void this.applyUrlHashRoute();
     this.runLoop();
+  }
+
+  /** Deep-link URL hash router (e.g. /#free-play, /#campaign, /#quickplay, /#replays, /#sprint-40, etc.). */
+  private async applyUrlHashRoute(): Promise<void> {
+    const raw = window.location.hash || "";
+    if (!raw || raw === "#" || raw.startsWith("#rs=") || raw.startsWith("#rsz=")) return;
+    const route = raw.replace(/^#\/?/, "").trim().toLowerCase();
+    if (!route) return;
+
+    const tabMap: Record<string, string> = {
+      menu: "menu",
+      home: "menu",
+      modes: "modes",
+      solo: "modes",
+      play: "modes",
+      campaign: "campaign",
+      planets: "campaign",
+      quickplay: "quickplay",
+      tower: "quickplay",
+      "alt-tower": "quickplay",
+      multiplayer: "multiplayer",
+      mp: "multiplayer",
+      versus: "multiplayer",
+      lobby: "multiplayer",
+      training: "training",
+      practice: "training",
+      puzzles: "training",
+      puzzle: "training",
+      ruleset: "ruleset",
+      rulesets: "ruleset",
+      studio: "ruleset",
+      editor: "ruleset",
+      config: "config",
+      settings: "config",
+      packs: "config",
+      music: "config",
+      replay: "replay",
+      replays: "replay",
+    };
+
+    if (tabMap[route]) {
+      this.switchTab(tabMap[route]);
+      return;
+    }
+
+    const soloAliases: Record<string, SoloModeId> = {
+      freeplay: "free-play",
+      "free-play": "free-play",
+      sprint: "sprint-40",
+      "sprint-40": "sprint-40",
+      blitz: "blitz-2m",
+      "blitz-2m": "blitz-2m",
+      cheese: "cheese-20",
+      "cheese-20": "cheese-20",
+      "4w": "four-wide",
+      "four-wide": "four-wide",
+      tls2: "tetra-league-s2",
+      "tetra-league-s2": "tetra-league-s2",
+    };
+
+    const candidateSolo = (soloAliases[route] ?? route) as SoloModeId;
+    const matchingBtn = document.querySelector<HTMLButtonElement>(`[data-solo="${candidateSolo}"]`);
+    if (matchingBtn || soloAliases[route]) {
+      const cfg = await buildSoloModeConfig(candidateSolo);
+      this.clearAllModeFlags();
+      this.returnTab = "modes";
+      this.isFreePlay = candidateSolo === "free-play";
+      this.isGridRun = candidateSolo === "grid-run";
+      this.gridRunWave = 1;
+      this.setChessTurnState(0, true);
+      this.resetMatch(
+        cfg.seedHex ?? randomSeedHex(),
+        JSON.stringify(cfg.ruleset, null, 2),
+        cfg.scenario ?? null,
+        null,
+        null,
+        null
+      );
+      this.switchTab("play");
+      this.showCallout(cfg.label.toUpperCase());
+    }
   }
 
   private registerOfflineServiceWorker(): void {
@@ -1018,6 +1135,22 @@ class AltFTetraApp {
       s.classList.toggle("active", s.id === `tab-${target}`);
     });
 
+    // Keep shareable URL hash in sync (without clobbering #rsz= ruleset links)
+    const curHash = window.location.hash || "";
+    if (!curHash.startsWith("#rs=") && !curHash.startsWith("#rsz=")) {
+      const nextHash =
+        target === "play" && this.isFreePlay
+          ? "#free-play"
+          : target === "menu"
+            ? ""
+            : target !== "play"
+              ? `#${target}`
+              : curHash;
+      if (nextHash !== curHash) {
+        window.history.replaceState(null, "", nextHash || window.location.pathname + window.location.search);
+      }
+    }
+
     if (target === "play") {
       this.paused = false;
       const fp = document.getElementById("freeplay-tools");
@@ -1120,6 +1253,9 @@ class AltFTetraApp {
     this.fpUndoStack = [];
     this.fpRedoStack = [];
     if (this.isFreePlay) {
+      if (this.fpFrozenQueue && this.fpFrozenQueue.length > 0) {
+        this.game.set_queue_json(JSON.stringify(this.fpFrozenQueue));
+      }
       this.refreshFreePlayPiecePickers();
       this.pushFreePlayUndoSnapshot();
     }
@@ -1467,6 +1603,9 @@ class AltFTetraApp {
       highlightBtn.textContent = `Highlight: ${this.fpHighlightMode ? "ON" : "OFF"}`;
       stage.classList.toggle("highlight-active", this.fpHighlightMode);
     });
+    document.getElementById("btn-fp-highlight-undo")?.addEventListener("click", () => {
+      this.fpHighlightStrokes.pop();
+    });
     document.getElementById("btn-fp-highlight-clear")?.addEventListener("click", () => {
       this.fpHighlightStrokes = [];
     });
@@ -1475,6 +1614,7 @@ class AltFTetraApp {
     });
     document.getElementById("btn-fp-sicnorp")?.addEventListener("click", () => {
       if (!this.isFreePlay) return;
+      this.fpPrevSicnorpJson = this.rulesetJson;
       const rs = this.buildSicnorpRandomRuleset();
       const json = JSON.stringify(rs, null, 2);
       try {
@@ -1489,6 +1629,294 @@ class AltFTetraApp {
         uiToast.show(`sicnorp failed: ${String(err)}`, "warn");
       }
     });
+    document.getElementById("btn-fp-sicnorp-prev")?.addEventListener("click", () => {
+      if (!this.isFreePlay || !this.fpPrevSicnorpJson) return;
+      const prev = this.fpPrevSicnorpJson;
+      this.fpPrevSicnorpJson = this.rulesetJson;
+      this.isFreePlay = true;
+      this.resetMatch(randomSeedHex(), prev, null, null, null, null);
+      this.showCallout("PREVIOUS RULESET RESTORED");
+    });
+    document.getElementById("btn-fp-sicnorp-fav")?.addEventListener("click", () => {
+      if (!this.isFreePlay) return;
+      const cm: CustomSoloMode = {
+        id: `sicnorp-${Date.now()}`,
+        name: this.ruleset.name || "Saved sicnorp",
+        summary: describeRulesetDiff(this.ruleset),
+        rulesetJson: this.rulesetJson,
+      };
+      this.customSoloModes.unshift(cm);
+      saveCustomSoloModes(this.customSoloModes);
+      uiToast.show(`Saved "${cm.name}" to Custom Solo Modes!`, "ok");
+    });
+
+    // Board Transforms: Mirror Flip & Directional Shifts
+    const transformBoard = (fn: (cells: number[], w: number, h: number) => number[]) => {
+      if (!this.isFreePlay) return;
+      const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      const next = fn(snap.cells, snap.width, snap.height);
+      this.game.clear_board();
+      for (let y = 0; y < snap.height; y++) {
+        for (let x = 0; x < snap.width; x++) {
+          const v = next[y * snap.width + x] ?? 0;
+          if (v !== 0) this.game.set_board_cell(x, y, v > 65000 ? 65535 : v);
+        }
+      }
+      this.pushFreePlayUndoSnapshot();
+    };
+    document.getElementById("btn-fp-mirror")?.addEventListener("click", () => {
+      transformBoard((cells, w, h) => {
+        const out = new Array<number>(w * h).fill(0);
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) out[y * w + (w - 1 - x)] = cells[y * w + x] ?? 0;
+        }
+        return out;
+      });
+      this.showCallout("BOARD MIRRORED");
+    });
+    document.getElementById("btn-fp-shift-l")?.addEventListener("click", () =>
+      transformBoard((cells, w, h) => {
+        const out = new Array<number>(w * h).fill(0);
+        for (let y = 0; y < h; y++) for (let x = 1; x < w; x++) out[y * w + (x - 1)] = cells[y * w + x] ?? 0;
+        return out;
+      })
+    );
+    document.getElementById("btn-fp-shift-r")?.addEventListener("click", () =>
+      transformBoard((cells, w, h) => {
+        const out = new Array<number>(w * h).fill(0);
+        for (let y = 0; y < h; y++) for (let x = 0; x < w - 1; x++) out[y * w + (x + 1)] = cells[y * w + x] ?? 0;
+        return out;
+      })
+    );
+    document.getElementById("btn-fp-shift-u")?.addEventListener("click", () =>
+      transformBoard((cells, w, h) => {
+        const out = new Array<number>(w * h).fill(0);
+        for (let y = 0; y < h - 1; y++) for (let x = 0; x < w; x++) out[(y + 1) * w + x] = cells[y * w + x] ?? 0;
+        return out;
+      })
+    );
+    document.getElementById("btn-fp-shift-d")?.addEventListener("click", () =>
+      transformBoard((cells, w, h) => {
+        const out = new Array<number>(w * h).fill(0);
+        for (let y = 1; y < h; y++) for (let x = 0; x < w; x++) out[(y - 1) * w + x] = cells[y * w + x] ?? 0;
+        return out;
+      })
+    );
+
+    // Save-State Bookmark Slots (1-3)
+    document.querySelectorAll<HTMLButtonElement>("[data-fp-save]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!this.isFreePlay) return;
+        const slot = btn.dataset.fpSave!;
+        const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+        const activeName = snap.active !== null ? this.ruleset.pieces[snap.active.piece_idx]?.name ?? "" : "";
+        const qNames = snap.next_queue.map((i) => this.ruleset.pieces[i]?.name).filter((n): n is string => Boolean(n));
+        const holdName = snap.hold_piece !== null ? this.ruleset.pieces[snap.hold_piece]?.name ?? "" : "";
+        this.fpSaveSlots[slot] = { cells: snap.cells.slice(), active: activeName, queue: qNames, hold: holdName };
+        this.showCallout(`SAVED SLOT ${slot}`);
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>("[data-fp-load]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!this.isFreePlay) return;
+        const slot = btn.dataset.fpLoad!;
+        const saved = this.fpSaveSlots[slot];
+        if (!saved) {
+          this.showCallout(`SLOT ${slot} EMPTY`);
+          return;
+        }
+        this.applyFreePlaySnapshot(saved);
+        this.pushFreePlayUndoSnapshot();
+        this.showCallout(`LOADED SLOT ${slot}`);
+      });
+    });
+
+    // Quick Scenario Generator (Cheese8, T-Spin Setup, 4L PC, High Panic 14H, Clean 9-0)
+    const scenSel = document.getElementById("fp-scenario-gen") as HTMLSelectElement | null;
+    scenSel?.addEventListener("change", () => {
+      const kind = scenSel.value;
+      if (!kind || !this.isFreePlay) return;
+      scenSel.value = "";
+      const w = this.ruleset.board.width;
+      const h = this.ruleset.board.height;
+      this.game.clear_board();
+      if (kind === "cheese8") {
+        for (let y = 0; y < Math.min(8, h - 4); y++) {
+          const hole = Math.floor(Math.random() * w);
+          for (let x = 0; x < w; x++) if (x !== hole) this.game.set_board_cell(x, y, 65535);
+        }
+      } else if (kind === "tspin") {
+        const cx = Math.max(2, Math.floor(w / 2));
+        for (let y = 0; y < 3; y++) {
+          for (let x = 0; x < w; x++) {
+            if (y === 0 && x === cx) continue;
+            if (y === 1 && (x === cx - 1 || x === cx || x === cx + 1)) continue;
+            if (y === 2 && (x === cx || x === cx + 1)) continue;
+            this.game.set_board_cell(x, y, 65535);
+          }
+        }
+        this.game.set_active_by_name("T");
+      } else if (kind === "pc4") {
+        for (let y = 0; y < 4; y++) {
+          for (let x = 0; x < Math.max(4, w - 4); x++) this.game.set_board_cell(x, y, 65535);
+        }
+      } else if (kind === "panic14") {
+        for (let y = 0; y < Math.min(14, h - 3); y++) {
+          const hole = (y * 3 + Math.floor(Math.random() * 2)) % w;
+          for (let x = 0; x < w; x++) if (x !== hole) this.game.set_board_cell(x, y, 65535);
+        }
+      } else if (kind === "well90") {
+        for (let y = 0; y < 6; y++) {
+          for (let x = 0; x < w - 1; x++) this.game.set_board_cell(x, y, 65535);
+        }
+      }
+      this.pushFreePlayUndoSnapshot();
+      this.showCallout(`SCENARIO: ${kind.toUpperCase()}`);
+    });
+
+    // Export Board + Highlights to PNG
+    document.getElementById("btn-fp-export-png")?.addEventListener("click", () => {
+      const url = this.canvas.toDataURL("image/png");
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `alt-f-tetra-freeplay-${Date.now()}.png`;
+      a.click();
+    });
+
+    // Free Play Ruleset Selector (populated from BUILTIN_RULESETS: Standard Modern 1st, TL S2 2nd!)
+    const fpRsSel = document.getElementById("fp-ruleset-select") as HTMLSelectElement | null;
+    if (fpRsSel) {
+      fpRsSel.innerHTML = Object.entries(BUILTIN_RULESETS)
+        .map(([id, rs]) => `<option value="${id}">${rs.name}</option>`)
+        .join("");
+      fpRsSel.addEventListener("change", () => {
+        if (!this.isFreePlay) return;
+        const chosen = BUILTIN_RULESETS[fpRsSel.value];
+        if (!chosen) return;
+        const rs = structuredClone(chosen);
+        const gravSel = Number((document.getElementById("fp-quick-grav") as HTMLSelectElement)?.value ?? "0");
+        if (gravSel === 0) rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
+        this.isFreePlay = true;
+        this.resetMatch(randomSeedHex(), JSON.stringify(rs, null, 2), null, null, null, null);
+        this.showCallout(`RULESET: ${rs.name.toUpperCase()}`);
+      });
+    }
+
+    // Queue Reroll, Freeze, Gravity, Time-Scale, Reset Stats, Metronome, Invisible Peek & Bot Takeover
+    document.getElementById("btn-fp-q-shuffle")?.addEventListener("click", () => {
+      if (!this.isFreePlay) return;
+      const names = this.ruleset.pieces.map((p) => p.name);
+      for (let i = names.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [names[i], names[j]] = [names[j], names[i]];
+      }
+      this.game.set_queue_json(JSON.stringify(names));
+      this.showCallout("BAG REROLLED");
+    });
+    document.getElementById("fp-freeze-queue")?.addEventListener("change", (e) => {
+      const on = (e.target as HTMLInputElement).checked;
+      if (on && this.isFreePlay) {
+        const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+        this.fpFrozenQueue = snap.next_queue
+          .map((i) => this.ruleset.pieces[i]?.name)
+          .filter((n): n is string => Boolean(n));
+        this.showCallout("QUEUE FROZEN");
+      } else {
+        this.fpFrozenQueue = null;
+      }
+    });
+    document.getElementById("fp-quick-grav")?.addEventListener("change", (e) => {
+      if (!this.isFreePlay) return;
+      const gVal = Number((e.target as HTMLSelectElement).value) || 0;
+      const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      this.ruleset.gravity.curve = [{ at: 0, rows_per_tick: gVal }];
+      this.rulesetJson = JSON.stringify(this.ruleset, null, 2);
+      this.game = new WasmGame(this.rulesetJson, this.seedHex);
+      for (let y = 0; y < snap.height; y++) {
+        for (let x = 0; x < snap.width; x++) {
+          const v = snap.cells[y * snap.width + x] ?? 0;
+          if (v !== 0) this.game.set_board_cell(x, y, v > 65000 ? 65535 : v);
+        }
+      }
+      this.showCallout(gVal === 0 ? "GRAVITY: 0G" : gVal >= 1310720 ? "GRAVITY: 20G" : "GRAVITY UPDATED");
+    });
+    document.getElementById("fp-timescale")?.addEventListener("input", (e) => {
+      const pct = Number((e.target as HTMLInputElement).value) || 100;
+      this.fpTimeScale = pct / 100;
+      const lbl = document.getElementById("val-fp-timescale");
+      if (lbl) lbl.textContent = `${this.fpTimeScale.toFixed(2)}×`;
+    });
+    document.getElementById("btn-fp-reset-stats")?.addEventListener("click", () => {
+      if (!this.isFreePlay) return;
+      const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      this.resetMatch(randomSeedHex(), this.rulesetJson, null, null, null, null);
+      for (let y = 0; y < snap.height; y++) {
+        for (let x = 0; x < snap.width; x++) {
+          const v = snap.cells[y * snap.width + x] ?? 0;
+          if (v !== 0) this.game.set_board_cell(x, y, v > 65000 ? 65535 : v);
+        }
+      }
+      this.showCallout("STATS RESET");
+    });
+    document.getElementById("fp-metronome")?.addEventListener("input", (e) => {
+      const v = Number((e.target as HTMLInputElement).value) || 0;
+      this.fpMetronomePps = v / 10;
+      const lbl = document.getElementById("val-fp-metro");
+      if (lbl) lbl.textContent = this.fpMetronomePps > 0 ? `${this.fpMetronomePps.toFixed(1)} PPS` : "Off";
+    });
+    document.getElementById("btn-fp-invis-peek")?.addEventListener("click", () => {
+      this.fpInvisPeekUntil = performance.now() + 650;
+    });
+
+    const queueBotTakeoverPieces = (count: number) => {
+      if (!this.isFreePlay) return;
+      const style = ((document.getElementById("fp-bot-ghost-style") as HTMLSelectElement)?.value || "bestbot") as EngineBotProfile;
+      const depthSel = Number((document.getElementById("fp-bot-depth") as HTMLSelectElement)?.value || "0");
+      for (let step = 0; step < count; step++) {
+        const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+        if (!snap.active) break;
+        const chosen = findBestEngineMove(
+          snap,
+          this.ruleset,
+          style,
+          depthSel > 0 ? { maxDepth: depthSel, beamWidth: 6 } : undefined
+        );
+        if (!chosen) break;
+        const seq: number[] = [];
+        if (chosen.useHold) seq.push(1 << 10);
+        const piece = this.ruleset.pieces[chosen.pieceIdx];
+        const startX = chosen.useHold ? Math.floor(snap.width / 2) - 1 + (piece?.spawn_offset.x ?? 0) : snap.active.x;
+        const startRot = chosen.useHold ? 0 : snap.active.rotation;
+        const entry = chosen.entry;
+        if (entry && entry.action !== "drop") {
+          const preRotDiff = (entry.preRot - startRot + 4) % 4;
+          if (preRotDiff === 1) seq.push(1 << 7);
+          else if (preRotDiff === 2) seq.push(1 << 9);
+          else if (preRotDiff === 3) seq.push(1 << 8);
+          const preDx = entry.preX - startX;
+          for (let i = 0; i < Math.abs(preDx); i++) seq.push(preDx < 0 ? 1 << 0 : 1 << 1);
+          for (let i = 0; i < Math.max(4, Math.min(20, snap.height - chosen.y)); i++) seq.push(1 << 4);
+          if (entry.action === "slide_left") for (let i = 0; i < (entry.slides ?? 1); i++) seq.push(1 << 0);
+          else if (entry.action === "slide_right") for (let i = 0; i < (entry.slides ?? 1); i++) seq.push(1 << 1);
+          else if (entry.action === "rot_cw") seq.push(1 << 7);
+          else if (entry.action === "rot_ccw") seq.push(1 << 8);
+          else if (entry.action === "rot_180") seq.push(1 << 9);
+        } else {
+          const rotDiff = (chosen.rot - startRot + 4) % 4;
+          if (rotDiff === 1) seq.push(1 << 7);
+          else if (rotDiff === 2) seq.push(1 << 9);
+          else if (rotDiff === 3) seq.push(1 << 8);
+          const dx = chosen.x - startX;
+          for (let i = 0; i < Math.abs(dx); i++) seq.push(dx < 0 ? 1 << 0 : 1 << 1);
+        }
+        seq.push(1 << 6);
+        for (const b of seq) this.game.step(b);
+      }
+      this.pushFreePlayUndoSnapshot();
+      this.showCallout(`BOT PLAYED ${count} PC${count > 1 ? "S" : ""}`);
+    };
+    document.getElementById("btn-fp-bot-play-1")?.addEventListener("click", () => queueBotTakeoverPieces(1));
+    document.getElementById("btn-fp-bot-play-5")?.addEventListener("click", () => queueBotTakeoverPieces(5));
     document.getElementById("btn-fp-rules")!.addEventListener("click", () => {
       this.openRulesetStudioFrom("play");
     });
@@ -1585,20 +2013,19 @@ class AltFTetraApp {
       this.showCallout("FREE PLAY");
     });
 
-    // 2. Spawn Garbage Button (All 28 Garbage Types)
+    // 2. Spawn Garbage Button (All 28 Garbage Types — never mutates ruleset or resets active game!)
     document.getElementById("btn-fp-spawn-garbage")?.addEventListener("click", () => {
       if (!this.isFreePlay) return;
       const gType = (document.getElementById("fp-garbage-type") as HTMLSelectElement)?.value ?? "standard";
       const lines = Math.max(1, Math.min(12, Number((document.getElementById("fp-garbage-lines") as HTMLInputElement)?.value) || 4));
       const mess = Math.max(0, Math.min(100, Number((document.getElementById("fp-apm-mess") as HTMLInputElement)?.value) || 30));
       const mode = (document.getElementById("fp-apm-mode") as HTMLSelectElement)?.value ?? "ai_director";
-      this.syncFreePlayGarbageRuleset(gType, mess, mode === "per_attack" || mode === "heavy_4");
-      this.queueIncomingGarbage(lines);
+      this.spawnFreePlayGarbage(lines, gType, mess, mode === "per_attack" || mode === "heavy_4");
       this.pushFreePlayUndoSnapshot();
       this.showCallout(`+${lines}L ${gType.toUpperCase()} GARBAGE`);
     });
 
-    // 3. Garbage APM Simulator Toggle
+    // 3. Garbage APM Simulator Toggle (never mutates ruleset!)
     const apmCb = document.getElementById("fp-apm-sim-toggle") as HTMLInputElement | null;
     apmCb?.addEventListener("change", () => {
       this.fpApmSimEnabled = apmCb.checked;
@@ -1606,12 +2033,6 @@ class AltFTetraApp {
       this.fpDirectorElapsedMs = 0;
       this.fpDirectorSentLines = 0;
       this.fpDirectorCooldownMs = 0;
-      if (this.fpApmSimEnabled) {
-        const gType = (document.getElementById("fp-garbage-type") as HTMLSelectElement)?.value ?? "standard";
-        const mess = Math.max(0, Math.min(100, Number((document.getElementById("fp-apm-mess") as HTMLInputElement)?.value) || 30));
-        const mode = (document.getElementById("fp-apm-mode") as HTMLSelectElement)?.value ?? "ai_director";
-        this.syncFreePlayGarbageRuleset(gType, mess, mode === "per_attack" || mode === "heavy_4");
-      }
     });
 
     // 4. Bot Ghost Helper Toggle + Style Selector
@@ -1672,14 +2093,16 @@ class AltFTetraApp {
       if (this.fpHighlightMode) {
         isHighlighting = true;
         const color = (document.getElementById("fp-highlight-color") as HTMLInputElement)?.value || "#fde047";
+        const kind = ((document.getElementById("fp-highlight-kind") as HTMLSelectElement)?.value || "freehand") as "freehand" | "arrow";
         const pt = canvasCoordsFromEvent(ev);
-        this.fpHighlightStrokes.push({ color, points: [pt] });
+        this.fpHighlightStrokes.push({ color, points: [pt], kind });
         if (this.fpHighlightStrokes.length > 60) this.fpHighlightStrokes.shift();
         return;
       }
       if (!this.freePlayPaintMode) return;
       isDragging = true;
-      paintVal = ev.button === 2 || ev.shiftKey ? 0 : 65535;
+      const brushSel = Number((document.getElementById("fp-paint-brush") as HTMLSelectElement)?.value ?? "65535");
+      paintVal = ev.button === 2 || ev.shiftKey ? 0 : brushSel;
       paintAtPointer(ev);
     });
     this.canvas.addEventListener("contextmenu", (ev) => {
@@ -2803,6 +3226,14 @@ class AltFTetraApp {
   }
 
   private triggerRestartWithCooldown(): void {
+    // In replay playback, Restart / Try Again rewinds cleanly to frame 0 instead of exiting replay mode!
+    if (this.playbackMode && this.loadedReplay) {
+      this.seekReplayToTick(0);
+      this.playbackPaused = false;
+      const btn = document.getElementById("btn-rep-playpause");
+      if (btn) btn.textContent = "⏸ Pause";
+      return;
+    }
     // Prevent restart exploit/desync during active multiplayer matches
     if (this.inMultiplayerMatch) {
       this.showCallout("NO RESTART IN MP (HOST: /ABORT)");
@@ -2903,6 +3334,33 @@ class AltFTetraApp {
       }
 
       if (this.activeTab !== "play" || this.isRestarting) return;
+
+      // Replay keyboard transport shortcuts (Space = Pause/Play, Left/Right = Frame Step)
+      if (this.playbackMode && this.loadedReplay) {
+        if (e.code === "Space") {
+          e.preventDefault();
+          this.playbackPaused = !this.playbackPaused;
+          const btn = document.getElementById("btn-rep-playpause");
+          if (btn) btn.textContent = this.playbackPaused ? "▶ Play" : "⏸ Pause";
+          return;
+        }
+        if (e.code === "ArrowLeft") {
+          e.preventDefault();
+          this.playbackPaused = true;
+          const btn = document.getElementById("btn-rep-playpause");
+          if (btn) btn.textContent = "▶ Play";
+          this.seekReplayToTick(Math.max(0, this.playbackIndex - 1));
+          return;
+        }
+        if (e.code === "ArrowRight") {
+          e.preventDefault();
+          this.playbackPaused = true;
+          const btn = document.getElementById("btn-rep-playpause");
+          if (btn) btn.textContent = "▶ Play";
+          if (this.playbackIndex < this.loadedReplay.total_ticks) this.stepSingleReplayFrame(true);
+          return;
+        }
+      }
 
       if (this.keybinds.restart.includes(e.code) && !e.repeat) {
         if (this.isTowerRun || this.activeMission) {
@@ -3315,10 +3773,13 @@ class AltFTetraApp {
     const scalePct = Math.max(50, Math.min(150, Number(localStorage.getItem("alt-f-tetra.boardScale") ?? "100") || 100));
     const baseW = 560;
     const baseH = 680;
-    if (autoSize) {
-      const maxH = Math.max(360, window.innerHeight - 96);
-      const maxW = Math.max(300, window.innerWidth - (this.isFreePlay ? 276 : 40));
-      const fit = Math.min(maxW / baseW, maxH / baseH) * (scalePct / 100);
+    const isMobile = window.innerWidth <= 900;
+    if (autoSize || isMobile) {
+      const reserveH = isMobile ? 168 : 108;
+      const reserveW = isMobile ? 16 : this.isFreePlay ? 286 : 40;
+      const maxH = Math.max(240, window.innerHeight - reserveH);
+      const maxW = Math.max(220, window.innerWidth - reserveW);
+      const fit = Math.min(maxW / baseW, maxH / baseH) * (isMobile ? 1 : scalePct / 100);
       this.canvas.style.width = `${Math.round(baseW * fit)}px`;
       this.canvas.style.height = `${Math.round(baseH * fit)}px`;
     } else {
@@ -3746,47 +4207,54 @@ class AltFTetraApp {
     }
   }
 
-  /** Updates Free Play ruleset garbage type & messiness live while preserving the current board stack! */
-  private syncFreePlayGarbageRuleset(gType: string, messPct: number, perAttack: boolean): void {
-    const key = `${gType}:${messPct}:${perAttack ? 1 : 0}`;
-    if (this.fpLastGarbageKey === key) return;
-    this.fpLastGarbageKey = key;
+  /**
+   * Spawns Free Play garbage (any of the 28 types + custom messiness) WITHOUT ever mutating
+   * `this.ruleset` or recreating `this.game` (preserves active piece, hold, B2B, combo, and custom rules!).
+   */
+  private spawnFreePlayGarbage(lines: number, gType: string, messPct: number, perAttack: boolean): void {
+    const count = Math.max(1, Math.min(12, Math.floor(lines)));
+    if (gType === "standard") {
+      this.queueIncomingGarbage(count);
+      return;
+    }
+
+    // Map special garbage types to their exact core cell IDs
+    let cellId = 65535;
+    if (gType === "armored") cellId = 65534;
+    else if (gType === "bomb") cellId = 65533;
+    else if (gType === "ice") cellId = 65527;
+    else if (gType === "heavy") cellId = 65528;
+    else if (gType === "spark") cellId = 65529;
+    else if (gType === "stealth") cellId = 65530;
+    else if (gType === "shift") cellId = 65531;
+    else if (gType.startsWith("special:")) {
+      const k = Math.max(1, Math.min(20, Number(gType.split(":")[1]) || 1));
+      cellId = 65500 + k;
+    }
 
     const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
-    const rs = structuredClone(this.ruleset);
-    rs.combat.garbage_messiness = messPct;
-    rs.combat.messiness_per_attack = perAttack;
-    rs.combat.garbage_delay_ticks = 0;
-    const m = (rs.mechanics ??= {});
-    m.armored_garbage_chance_pct = gType === "armored" ? 100 : 0;
-    m.bomb_garbage_chance_pct = gType === "bomb" ? 100 : 0;
-    m.ice_garbage_chance_pct = gType === "ice" ? 100 : 0;
-    m.heavy_garbage_chance_pct = gType === "heavy" ? 100 : 0;
-    m.spark_garbage_chance_pct = gType === "spark" ? 100 : 0;
-    m.stealth_garbage_chance_pct = gType === "stealth" ? 100 : 0;
-    m.shift_garbage_chance_pct = gType === "shift" ? 100 : 0;
-    if (gType.startsWith("special:")) {
-      m.special_garbage_chance_pct = 100;
-      m.special_garbage_kind = Number(gType.split(":")[1]) || 1;
-    } else {
-      m.special_garbage_chance_pct = 0;
-      m.special_garbage_kind = 0;
-    }
+    const w = snap.width;
+    const h = snap.height;
+    this.game.clear_board();
 
-    this.ruleset = rs;
-    this.rulesetJson = JSON.stringify(rs, null, 2);
-    this.rulesetHash = hash_ruleset(this.rulesetJson);
-    this.game = new WasmGame(this.rulesetJson, this.seedHex);
-    for (let y = 0; y < snap.height; y++) {
-      for (let x = 0; x < snap.width; x++) {
-        const v = snap.cells[y * snap.width + x];
-        if (v !== 0) this.game.set_board_cell(x, y, v > 65000 ? 65535 : v);
+    // Shift existing stack up by `count` rows
+    for (let y = h - 1; y >= count; y--) {
+      for (let x = 0; x < w; x++) {
+        const v = snap.cells[(y - count) * w + x] ?? 0;
+        if (v !== 0) this.game.set_board_cell(x, y, v);
       }
     }
-    const qNames = snap.next_queue
-      .map((idx) => this.ruleset.pieces[idx]?.name)
-      .filter((n): n is string => Boolean(n));
-    if (qNames.length > 0) this.game.set_queue_json(JSON.stringify(qNames));
+
+    // Fill bottom `count` rows with the selected special garbage + messiness hole logic
+    let holeCol = Math.floor(Math.random() * w);
+    for (let y = 0; y < count && y < h; y++) {
+      if (y > 0 && !perAttack && Math.random() * 100 < messPct) {
+        holeCol = Math.floor(Math.random() * w);
+      }
+      for (let x = 0; x < w; x++) {
+        if (x !== holeCol) this.game.set_board_cell(x, y, cellId);
+      }
+    }
   }
 
   private captureCurrentStreakLevelReplay(): void {
@@ -3990,6 +4458,7 @@ class AltFTetraApp {
   }
 
   private openPostGameModal(title: string, subtitle: string, snap: RenderSnapshot): void {
+    if (this.playbackMode) return;
     if (this.isTowerRun && this.towerAltitude > 0) {
       const earned = awardTowerShards(this.towerAltitude);
       uiToast.show(`Earned +${earned} Climb Shards ◆ for Tech Tree!`, "ok");
@@ -4152,12 +4621,23 @@ class AltFTetraApp {
       ruleset_json: string;
       winner?: string;
       scenario?: ScenarioConfig | null;
+      lazyDecode?: () => {
+        seed: string;
+        winner?: string;
+        players: Array<{
+          pubkey: string;
+          callsign: string;
+          inputs: number[];
+          scenario?: ScenarioConfig | null;
+          garbageByTick?: Record<number, GarbageTickEvent[]>;
+        }>;
+      };
       players: Array<{
         pubkey: string;
         callsign: string;
         inputs: number[];
         scenario?: ScenarioConfig | null;
-        garbageByTick?: Record<number, number>;
+        garbageByTick?: Record<number, GarbageTickEvent[]>;
       }>;
     }> | null = null;
 
@@ -4219,14 +4699,26 @@ class AltFTetraApp {
       const rIdx = Math.max(0, Number(roundSel.value) || 0);
       const r = multiRounds[rIdx];
       if (!r) return;
+      if (r.lazyDecode && r.players.length === 0) {
+        const decoded = r.lazyDecode();
+        r.seed = decoded.seed;
+        r.winner = decoded.winner ?? r.winner;
+        r.players = decoded.players;
+      }
       const prevP = Number(playerSel.value) || 0;
       playerSel.innerHTML = r.players
-        .map((p, i) => `<option value="${i}">${p.callsign} (${p.inputs.length}t)</option>`)
+        .map((p, i) => `<option value="${i}">${p.callsign} (${p.inputs.length} frames)</option>`)
         .join("");
-      const pIdx = Math.min(prevP, Math.max(0, r.players.length - 1));
+      // Preserve selected player by callsign across rounds so round order flips never evaluate the wrong player!
+      let pIdx = Math.min(prevP, Math.max(0, r.players.length - 1));
+      if (this.selectedReplayPlayerName) {
+        const byName = r.players.findIndex((p) => p.callsign === this.selectedReplayPlayerName);
+        if (byName >= 0) pIdx = byName;
+      }
       playerSel.value = String(pIdx);
       const pl = r.players[pIdx];
       if (!pl) return;
+      this.selectedReplayPlayerName = pl.callsign;
       const peers = r.players
         .filter((_, i) => i !== pIdx)
         .map((op) => ({
@@ -4239,22 +4731,30 @@ class AltFTetraApp {
         ruleset_json: r.ruleset_json,
         scenario: pl.scenario ?? r.scenario ?? null,
         seed: r.seed,
+        playerName: pl.callsign,
         frames: pl.inputs,
         total_ticks: pl.inputs.length,
         garbageByTick: pl.garbageByTick,
         peerStreams: peers,
       };
       report.textContent =
-        `MULTI-PLAYER REPLAY · Round ${r.round}/${multiRounds.length} · Player: ${pl.callsign}` +
-        (r.winner ? ` · Round Winner: ${r.winner}` : "") +
-        `\nPlayers in Round (${r.players.length}): ${r.players.map((p) => p.callsign).join(", ")}\nTicks: ${pl.inputs.length}` +
-        (pl.garbageByTick ? ` · Incoming IGE Events: ${Object.keys(pl.garbageByTick).length}` : "");
+        `Round ${r.round} of ${multiRounds.length} · Watching: ${pl.callsign}` +
+        (r.winner ? ` · Winner: ${r.winner}` : "") +
+        `\nPlayers (${r.players.length}): ${r.players.map((p) => p.callsign).join(", ")} · Length: ${pl.inputs.length} frames` +
+        (pl.garbageByTick ? ` · Incoming Garbage Events: ${Object.keys(pl.garbageByTick).length}` : "");
       watchBtn.disabled = false;
       renderAdvStats();
     };
 
     roundSel?.addEventListener("change", selectMultiRoundAndPlayer);
-    playerSel?.addEventListener("change", selectMultiRoundAndPlayer);
+    playerSel?.addEventListener("change", () => {
+      if (multiRounds && roundSel && playerSel) {
+        const r = multiRounds[Math.max(0, Number(roundSel.value) || 0)];
+        const chosen = r?.players[Number(playerSel.value) || 0];
+        if (chosen) this.selectedReplayPlayerName = chosen.callsign;
+      }
+      selectMultiRoundAndPlayer();
+    });
 
     document.getElementById("btn-export-replay")!.addEventListener("click", () => {
       this.downloadCurrentReplay();
@@ -4271,13 +4771,21 @@ class AltFTetraApp {
             ruleset_json: conv.ruleset_json,
             winner: r.winner ? `${r.winner} (.ttrm)` : "TETR.IO .ttrm (UNSTABLE)",
             scenario: null,
-            players: r.players.map((p) => ({
-              pubkey: p.pubkey,
-              callsign: p.name,
-              inputs: p.frames,
-              scenario: p.scenario,
-              garbageByTick: p.garbageByTick,
-            })),
+            lazyDecode: () => {
+              const dec = r.decode();
+              return {
+                seed: dec.seed,
+                winner: dec.winner,
+                players: dec.players.map((p) => ({
+                  pubkey: p.pubkey,
+                  callsign: p.name,
+                  inputs: p.frames,
+                  scenario: p.scenario,
+                  garbageByTick: p.garbageByTick,
+                })),
+              };
+            },
+            players: [],
           }));
           if (roundWrap) roundWrap.style.display = "inline-flex";
           if (playerWrap) playerWrap.style.display = "inline-flex";
@@ -4289,7 +4797,7 @@ class AltFTetraApp {
           }
           selectMultiRoundAndPlayer();
           report.textContent = `[UNSTABLE] ${conv.warning}\n` + report.textContent;
-          uiToast.show(`Loaded .ttrm (${conv.rounds.length} rounds · ${conv.rounds[0].players.length} players)`, "warn");
+          uiToast.show(`Loaded .ttrm (${conv.rounds.length} rounds · ${conv.rounds[0].playerNames.length} players)`, "warn");
           return;
         }
         // Generic multi-player replay support (2-3+ players in players[] array!)
@@ -4556,6 +5064,17 @@ class AltFTetraApp {
         const evs = this.stepSingleReplayFrame(true);
         if (evs.some((e) => e.type === "piece_locked")) break;
       }
+      this.renderReplayPeerBoards();
+      this.updateReplayScrubberUI();
+    });
+
+    // Click on Winning Chance Graph Chart to seek directly to that tick
+    document.getElementById("rep-winprob-chart")?.addEventListener("click", (ev) => {
+      if (!this.playbackMode || !this.loadedReplay) return;
+      const cv = ev.currentTarget as HTMLCanvasElement;
+      const rect = cv.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+      this.seekReplayToTick(Math.round(ratio * this.loadedReplay.total_ticks));
     });
 
     // YouTube-style red scrubber click & drag seeking
@@ -4579,7 +5098,7 @@ class AltFTetraApp {
       scrubbing = false;
     });
 
-    watchBtn.addEventListener("click", () => {
+    const startLoadedReplayPlayback = () => {
       if (!this.loadedReplay) return;
       this.clearAllModeFlags();
       this.ruleset = JSON.parse(this.loadedReplay.ruleset_json) as Ruleset;
@@ -4608,6 +5127,12 @@ class AltFTetraApp {
       this.replayBotCacheKey = "";
       this.resetReplayReviewStats();
       this.initReplayPeerBoards();
+      const reviewHeading = document.querySelector("#replay-review-panel h3");
+      if (reviewHeading) {
+        reviewHeading.textContent = this.loadedReplay.playerName
+          ? `Game Review · ${this.loadedReplay.playerName}`
+          : "Game Review";
+      }
       this.replayPrevSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
       this.replayPrevPieceIdx = this.replayPrevSnap.active?.piece_idx ?? 0;
       this.fpPrevCells = null;
@@ -4619,10 +5144,36 @@ class AltFTetraApp {
       this.fpBotGhostCacheKey = "";
       this.fpUndoStack = [];
       this.fpRedoStack = [];
+      const hasMultiRounds = Boolean(multiRounds && multiRounds.length > 1);
+      const prevRBtn = document.getElementById("btn-rep-prev-round");
+      const nextRBtn = document.getElementById("btn-rep-next-round");
+      if (prevRBtn) prevRBtn.style.display = hasMultiRounds ? "inline-flex" : "none";
+      if (nextRBtn) nextRBtn.style.display = hasMultiRounds ? "inline-flex" : "none";
       this.updateBadges();
       this.updateReplayScrubberUI();
       this.switchTab("play");
+    };
+
+    document.getElementById("btn-rep-prev-round")?.addEventListener("click", () => {
+      if (!multiRounds || !roundSel || multiRounds.length <= 1) return;
+      const cur = Number(roundSel.value) || 0;
+      const prev = (cur - 1 + multiRounds.length) % multiRounds.length;
+      roundSel.value = String(prev);
+      selectMultiRoundAndPlayer();
+      startLoadedReplayPlayback();
+      this.showCallout(`ROUND ${prev + 1} / ${multiRounds.length}`);
     });
+    document.getElementById("btn-rep-next-round")?.addEventListener("click", () => {
+      if (!multiRounds || !roundSel || multiRounds.length <= 1) return;
+      const cur = Number(roundSel.value) || 0;
+      const next = (cur + 1) % multiRounds.length;
+      roundSel.value = String(next);
+      selectMultiRoundAndPlayer();
+      startLoadedReplayPlayback();
+      this.showCallout(`ROUND ${next + 1} / ${multiRounds.length}`);
+    });
+
+    watchBtn.addEventListener("click", startLoadedReplayPlayback);
   }
 
   private initReplayPeerBoards(): void {
@@ -4649,11 +5200,16 @@ class AltFTetraApp {
       const g = p.scenario
         ? WasmGame.new_with_scenario(this.rulesetJson, this.loadedReplay!.seed, JSON.stringify(p.scenario))
         : new WasmGame(this.rulesetJson, this.loadedReplay!.seed);
+      const initSnap = JSON.parse(g.snapshot_json()) as RenderSnapshot;
       const card = document.createElement("div");
       card.className = "opp-board-card";
       const header = document.createElement("div");
       header.className = "opp-board-header";
+      const badge = document.createElement("span");
+      badge.className = "cr-badge cr-best";
+      badge.textContent = "—";
       header.innerHTML = `<strong>${p.name}</strong>`;
+      header.appendChild(badge);
       const cv = document.createElement("canvas");
       cv.width = cw;
       cv.height = ch;
@@ -4669,19 +5225,53 @@ class AltFTetraApp {
         garbageByTick: p.garbageByTick,
         canvas: cv,
         ctx: cv.getContext("2d")!,
+        badgeEl: badge,
+        prevSnap: initSnap,
+        latestSnap: initSnap,
+        prevPieceIdx: initSnap.active?.piece_idx ?? 0,
+        evaluatedMoves: new Map(),
+        accSum: 0,
+        reviewedCount: 0,
       });
     }
+    this.renderPeerEvalSummary();
+  }
+
+  private renderPeerEvalSummary(): void {
+    const el = document.getElementById("replay-peer-evals");
+    if (!el) return;
+    if (this.replayPeerGames.length === 0) {
+      el.style.display = "none";
+      return;
+    }
+    el.style.display = "block";
+    el.innerHTML = this.replayPeerGames
+      .map((peer) => {
+        const acc = peer.reviewedCount > 0 ? `${(peer.accSum / peer.reviewedCount).toFixed(1)}%` : "—";
+        const last = peer.evaluatedMoves.size > 0
+          ? Array.from(peer.evaluatedMoves.values())[peer.evaluatedMoves.size - 1]
+          : null;
+        const badge = last
+          ? `<span class="cr-badge ${last.cssClass}">${last.symbol}</span>`
+          : `<span class="mono-sm">—</span>`;
+        return `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><span><strong>${peer.name}</strong></span><span>${badge} <span class="mono-sm">${acc}</span></span></div>`;
+      })
+      .join("");
   }
 
   private renderReplayPeerBoards(): void {
     for (const peer of this.replayPeerGames) {
-      const ps = JSON.parse(peer.game.snapshot_json()) as RenderSnapshot;
+      const ps = (peer.latestSnap ?? JSON.parse(peer.game.snapshot_json())) as RenderSnapshot;
+      peer.latestSnap = ps;
+      if (ps.active) peer.prevPieceIdx = ps.active.piece_idx;
       renderGame(peer.ctx, ps, this.ruleset, true, this.palette);
     }
   }
 
   private resetReplayReviewStats(): void {
+    this.replayEvalQueue = [];
     this.replayEvaluatedMoves.clear();
+    this.replayWinProbHistory = [{ tick: 0, prob: 50 }];
     this.replayGradeCounts = {
       brilliant: 0,
       great: 0,
@@ -4695,20 +5285,90 @@ class AltFTetraApp {
     this.replayAccuracySum = 0;
     this.replayReviewedCount = 0;
     const statusEl = document.getElementById("rep-preload-status");
-    if (statusEl) statusEl.textContent = "Live Eval";
+    if (statusEl) statusEl.textContent = "Live Review";
     this.updateWinProbBar(50);
+    this.renderReplayWinProbChart();
     this.renderReplayReviewSummary();
+  }
+
+  private renderReplayWinProbChart(): void {
+    const cv = document.getElementById("rep-winprob-chart") as HTMLCanvasElement | null;
+    if (!cv) return;
+    const ctx = cv.getContext("2d");
+    if (!ctx) return;
+    const W = cv.width;
+    const H = cv.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = "#0b0e14";
+    ctx.fillRect(0, 0, W, H);
+
+    // 50% dashed midline
+    ctx.strokeStyle = "rgba(255,255,255,0.22)";
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(0, H / 2);
+    ctx.lineTo(W, H / 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const pts = this.replayWinProbHistory;
+    if (pts.length < 2) return;
+    const total = Math.max(1, this.loadedReplay?.total_ticks ?? pts[pts.length - 1].tick);
+
+    // Green advantage fill above 50%
+    ctx.beginPath();
+    ctx.moveTo((pts[0].tick / total) * W, H / 2);
+    for (const p of pts) {
+      const x = (p.tick / total) * W;
+      const y = H - (p.prob / 100) * H;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo((pts[pts.length - 1].tick / total) * W, H / 2);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(74, 222, 128, 0.22)";
+    ctx.fill();
+
+    // Crisp trend line
+    ctx.beginPath();
+    pts.forEach((p, idx) => {
+      const x = (p.tick / total) * W;
+      const y = H - (p.prob / 100) * H;
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = "#4ade80";
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
   }
 
   private updateWinProbBar(probPct: number): void {
     const clamped = Math.max(2, Math.min(98, probPct));
     const leftEl = document.getElementById("rep-winprob-left");
     const fillEl = document.getElementById("rep-winprob-fill") as HTMLElement | null;
-    if (leftEl) leftEl.textContent = `Win Prob: ${clamped.toFixed(1)}%`;
+    if (leftEl) leftEl.textContent = `Win Chance: ${clamped.toFixed(1)}%`;
     if (fillEl) fillEl.style.width = `${clamped.toFixed(1)}%`;
   }
 
-  private renderReplayReviewSummary(): void {
+  private createReplayMoveRow(m: LiveMoveReview): HTMLDivElement {
+    const row = document.createElement("div");
+    row.className = "replay-move-row clickable";
+    row.title = `Jump to Move #${m.moveNo} (Frame ${m.tick}) · Plan: ${m.playerPlan} · Engine Plan: ${m.enginePlan} · Craziness ${m.craziness} · PV: ${m.pv}`;
+    row.innerHTML =
+      `<span class="cr-badge ${m.cssClass}">${m.symbol}</span>` +
+      `<span style="flex:1"><strong>#${m.moveNo} ${m.pieceName}</strong> ` +
+      `<span class="mono-sm">(${m.delta >= 0 ? "+" : ""}${m.delta} · ${m.winProbPct.toFixed(0)}%)</span> ` +
+      `${m.reason} <span class="mono-sm" style="color:#93c5fd">· ${m.playerPlan}</span></span>`;
+    row.addEventListener("click", () => {
+      this.playbackPaused = true;
+      const btn = document.getElementById("btn-rep-playpause");
+      if (btn) btn.textContent = "▶ Play";
+      this.seekReplayToTick(m.tick);
+      this.updateWinProbBar(m.winProbPct);
+    });
+    return row;
+  }
+
+  private renderReplayReviewSummary(newMove?: LiveMoveReview): void {
     const accEl = document.getElementById("rep-accuracy-badge");
     if (accEl) {
       accEl.textContent =
@@ -4730,26 +5390,14 @@ class AltFTetraApp {
     }
     const feedEl = document.getElementById("replay-move-feed");
     if (feedEl) {
-      feedEl.innerHTML = "";
-      const list = Array.from(this.replayEvaluatedMoves.values()).reverse().slice(0, 40);
-      for (const m of list) {
-        const row = document.createElement("div");
-        const isCurrent = Math.abs(m.tick - this.playbackIndex) <= 3;
-        row.className = `replay-move-row clickable${isCurrent ? " active-move" : ""}`;
-        row.title = `Jump to Move #${m.moveNo} (Frame ${m.tick}) · Craziness ${m.craziness} · PV: ${m.pv}`;
-        row.innerHTML =
-          `<span class="cr-badge ${m.cssClass}">${m.symbol}</span>` +
-          `<span style="flex:1"><strong>#${m.moveNo} ${m.pieceName}</strong> ` +
-          `<span class="mono-sm">(${m.delta >= 0 ? "+" : ""}${m.delta} · ${m.winProbPct.toFixed(0)}%)</span> ` +
-          `${m.reason}</span>`;
-        row.addEventListener("click", () => {
-          this.playbackPaused = true;
-          const btn = document.getElementById("btn-rep-playpause");
-          if (btn) btn.textContent = "▶ Play";
-          this.seekReplayToTick(m.tick);
-          this.updateWinProbBar(m.winProbPct);
-        });
-        feedEl.appendChild(row);
+      if (newMove) {
+        // Incremental O(1) prepend instead of rebuilding all 40 DOM nodes!
+        feedEl.prepend(this.createReplayMoveRow(newMove));
+        while (feedEl.childElementCount > 40) feedEl.lastElementChild?.remove();
+      } else {
+        feedEl.innerHTML = "";
+        const list = Array.from(this.replayEvaluatedMoves.values()).reverse().slice(0, 40);
+        for (const m of list) feedEl.appendChild(this.createReplayMoveRow(m));
       }
     }
   }
@@ -4788,17 +5436,19 @@ class AltFTetraApp {
       peer.game = peer.scenario
         ? WasmGame.new_with_scenario(this.rulesetJson, this.loadedReplay.seed, JSON.stringify(peer.scenario))
         : new WasmGame(this.rulesetJson, this.loadedReplay.seed);
+      peer.evaluatedMoves.clear();
+      peer.accSum = 0;
+      peer.reviewedCount = 0;
+      peer.badgeEl.textContent = "—";
     }
     this.playbackIndex = 0;
     this.replayLockTicks = [0];
     for (let i = 0; i < clamped; i++) {
-      const gIn = this.loadedReplay.garbageByTick?.[i] ?? 0;
-      if (gIn > 0) this.game.queue_garbage(gIn);
+      this.applyReplayGarbageTick(this.game, this.loadedReplay.garbageByTick?.[i]);
       const bits = this.loadedReplay.frames[i] ?? 0;
       const evs = JSON.parse(this.game.step(bits)) as SimEvent[];
       for (const peer of this.replayPeerGames) {
-        const pg = peer.garbageByTick?.[i] ?? 0;
-        if (pg > 0) peer.game.queue_garbage(pg);
+        this.applyReplayGarbageTick(peer.game, peer.garbageByTick?.[i]);
         peer.game.step(peer.frames[i] ?? 0);
       }
       this.playbackIndex++;
@@ -4806,12 +5456,35 @@ class AltFTetraApp {
         this.replayLockTicks.push(this.playbackIndex);
       }
     }
+    for (const peer of this.replayPeerGames) {
+      peer.prevSnap = JSON.parse(peer.game.snapshot_json()) as RenderSnapshot;
+      peer.latestSnap = peer.prevSnap;
+      peer.prevPieceIdx = peer.prevSnap.active?.piece_idx ?? 0;
+    }
+    this.replayEvalQueue = [];
     this.replayPrevSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
     this.replayPrevPieceIdx = this.replayPrevSnap.active?.piece_idx ?? 0;
     this.replayBotCacheKey = "";
     this.replayBotGhostsCache = [];
+    // Trim Winning Chance history beyond seeked tick so the chart never zigzags backwards!
+    this.replayWinProbHistory = this.replayWinProbHistory.filter((p) => p.tick <= clamped);
+    if (this.replayWinProbHistory.length === 0) {
+      this.replayWinProbHistory = [{ tick: 0, prob: 50 }];
+    }
     this.renderReplayPeerBoards();
+    this.renderPeerEvalSummary();
+    this.renderReplayWinProbChart();
     this.updateReplayScrubberUI();
+  }
+
+  private applyReplayGarbageTick(game: WasmGame, list?: GarbageTickEvent[]): void {
+    if (!list || list.length === 0) return;
+    for (let i = 0; i < list.length; i++) {
+      const g = list[i];
+      if (g.amt <= 0) continue;
+      if (g.col !== undefined) game.queue_garbage_at(g.amt, g.col);
+      else game.queue_garbage(g.amt);
+    }
   }
 
   private stepSingleReplayFrame(forceWhenPaused = false): SimEvent[] {
@@ -4824,61 +5497,163 @@ class AltFTetraApp {
       return [];
     }
     const tickIdx = this.playbackIndex;
-    const gIn = this.loadedReplay.garbageByTick?.[tickIdx] ?? 0;
-    if (gIn > 0) this.game.queue_garbage(gIn);
+    this.applyReplayGarbageTick(this.game, this.loadedReplay.garbageByTick?.[tickIdx]);
     const bits = this.loadedReplay.frames[this.playbackIndex++] ?? 0;
     const events = JSON.parse(this.game.step(bits)) as SimEvent[];
 
-    for (const peer of this.replayPeerGames) {
-      const pg = peer.garbageByTick?.[tickIdx] ?? 0;
-      if (pg > 0) peer.game.queue_garbage(pg);
-      peer.game.step(peer.frames[tickIdx] ?? 0);
-    }
-    if (this.replayPeerGames.length > 0) {
-      this.renderReplayPeerBoards();
+    // Step every opponent board in lockstep; defer move evaluations to a time-budgeted post-render drain!
+    for (let pi = 0; pi < this.replayPeerGames.length; pi++) {
+      const peer = this.replayPeerGames[pi];
+      this.applyReplayGarbageTick(peer.game, peer.garbageByTick?.[tickIdx]);
+      const pEvs = JSON.parse(peer.game.step(peer.frames[tickIdx] ?? 0)) as SimEvent[];
+      peer.latestSnap = null;
+      const pLockEv = pEvs.find((e) => e.type === "piece_locked");
+      if (pLockEv) {
+        const pAfter = JSON.parse(peer.game.snapshot_json()) as RenderSnapshot;
+        peer.latestSnap = pAfter;
+        const pMoveNo = pAfter.stats.pieces_locked;
+        if (!peer.evaluatedMoves.has(pMoveNo) && peer.prevSnap) {
+          const pClear = pEvs.find((e) => e.type === "lines_cleared");
+          this.replayEvalQueue.push({
+            isMain: false,
+            peerIdx: pi,
+            moveNo: pMoveNo,
+            tick: this.playbackIndex,
+            prevSnap: peer.prevSnap,
+            afterSnap: pAfter,
+            oppSnap: this.replayPrevSnap,
+            prevPieceIdx: pLockEv.piece_idx ?? peer.prevPieceIdx,
+            clearedCnt: pClear?.count ?? 0,
+            spinKind: pClear?.spin,
+            wasPc: Boolean(pClear?.perfect_clear),
+            atkSent: pClear?.attack_sent ?? 0,
+          });
+        }
+        peer.prevSnap = pAfter;
+        peer.prevPieceIdx = pAfter.active?.piece_idx ?? peer.prevPieceIdx;
+      }
     }
 
-    this.sfx.playEvents(events);
-    if (events.some((e) => e.type === "piece_locked")) {
+    const mainLockEv = events.find((e) => e.type === "piece_locked");
+    if (mainLockEv) {
       if (this.replayLockTicks[this.replayLockTicks.length - 1] !== this.playbackIndex) {
         this.replayLockTicks.push(this.playbackIndex);
       }
       const afterSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      const clearEv = events.find((e) => e.type === "lines_cleared");
+      if (clearEv) {
+        const names = ["", "SINGLE", "DOUBLE", "TRIPLE", "QUAD", "QUINT"];
+        const spinLabel =
+          clearEv.spin === "full"
+            ? "T-SPIN"
+            : clearEv.spin === "all_spin"
+              ? "ALL-SPIN"
+              : clearEv.spin === "mini"
+                ? "MINI SPIN"
+                : "";
+        gameplayFx.onClearCallout(
+          spinLabel,
+          names[clearEv.count ?? 0] ?? `${clearEv.count} LINES`,
+          clearEv.b2b ?? 0,
+          clearEv.combo ?? 0,
+          Boolean(clearEv.perfect_clear)
+        );
+        if ((clearEv.attack_sent ?? 0) > 0) gameplayFx.onAttackSpike(clearEv.attack_sent!);
+      }
       const moveNo = afterSnap.stats.pieces_locked;
-      // Strict deduplication by moveNo: each locked piece is evaluated AT MOST ONCE!
       if (!this.replayEvaluatedMoves.has(moveNo) && this.replayPrevSnap) {
-        const clearEv = events.find((e) => e.type === "lines_cleared");
-        const oppSnap = this.replayPeerGames[0]
-          ? (JSON.parse(this.replayPeerGames[0].game.snapshot_json()) as RenderSnapshot)
-          : null;
-        const rev = evaluateSingleReplayMove(
+        const peer0 = this.replayPeerGames[0];
+        const oppSnap = peer0 ? (peer0.latestSnap ?? peer0.prevSnap) : null;
+        this.replayEvalQueue.push({
+          isMain: true,
+          peerIdx: -1,
           moveNo,
-          this.playbackIndex,
-          this.replayPrevSnap,
+          tick: this.playbackIndex,
+          prevSnap: this.replayPrevSnap,
           afterSnap,
           oppSnap,
-          this.replayPrevPieceIdx,
-          this.ruleset,
-          clearEv?.count ?? 0,
-          clearEv?.spin,
-          Boolean(clearEv?.perfect_clear),
-          clearEv?.attack_sent ?? 0
-        );
-        this.replayEvaluatedMoves.set(moveNo, rev);
-        this.replayGradeCounts[rev.gradeKey]++;
-        this.replayAccuracySum += rev.accVal;
-        this.replayReviewedCount++;
-        this.updateWinProbBar(rev.winProbPct);
-        this.renderReplayReviewSummary();
+          prevPieceIdx: mainLockEv.piece_idx ?? this.replayPrevPieceIdx,
+          clearedCnt: clearEv?.count ?? 0,
+          spinKind: clearEv?.spin,
+          wasPc: Boolean(clearEv?.perfect_clear),
+          atkSent: clearEv?.attack_sent ?? 0,
+        });
       }
       this.replayPrevSnap = afterSnap;
       this.replayPrevPieceIdx = afterSnap.active?.piece_idx ?? this.replayPrevPieceIdx;
-    } else if (this.playbackIndex % 15 === 0) {
-      const cur = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
-      if (cur.active) this.replayPrevPieceIdx = cur.active.piece_idx;
     }
-    this.updateReplayScrubberUI();
     return events;
+  }
+
+  /** Time-budgeted (<2ms/frame) replay evaluation drain so attacks & rapid clears never drop frames. */
+  private drainReplayEvalQueue(budgetMs = 2.0): void {
+    if (this.replayEvalQueue.length === 0) return;
+    // Cap backlog at 12 pending moves so high-speed 4x playback never falls behind
+    if (this.replayEvalQueue.length > 12) {
+      this.replayEvalQueue.splice(0, this.replayEvalQueue.length - 12);
+    }
+    const t0 = performance.now();
+    let mainUpdated = false;
+    let peerUpdated = false;
+    let lastMainRev: LiveMoveReview | undefined;
+    while (this.replayEvalQueue.length > 0) {
+      const job = this.replayEvalQueue.shift()!;
+      if (job.isMain) {
+        if (this.replayEvaluatedMoves.has(job.moveNo)) continue;
+        const rev = evaluateSingleReplayMove(
+          job.moveNo,
+          job.tick,
+          job.prevSnap,
+          job.afterSnap,
+          job.oppSnap,
+          job.prevPieceIdx,
+          this.ruleset,
+          job.clearedCnt,
+          job.spinKind,
+          job.wasPc,
+          job.atkSent
+        );
+        this.replayEvaluatedMoves.set(job.moveNo, rev);
+        this.replayGradeCounts[rev.gradeKey]++;
+        this.replayAccuracySum += rev.accVal;
+        this.replayReviewedCount++;
+        this.replayWinProbHistory.push({ tick: job.tick, prob: rev.winProbPct });
+        lastMainRev = rev;
+        mainUpdated = true;
+      } else {
+        const peer = this.replayPeerGames[job.peerIdx];
+        if (!peer || peer.evaluatedMoves.has(job.moveNo)) continue;
+        const rev = evaluateSingleReplayMove(
+          job.moveNo,
+          job.tick,
+          job.prevSnap,
+          job.afterSnap,
+          job.oppSnap,
+          job.prevPieceIdx,
+          this.ruleset,
+          job.clearedCnt,
+          job.spinKind,
+          job.wasPc,
+          job.atkSent
+        );
+        peer.evaluatedMoves.set(job.moveNo, rev);
+        peer.accSum += rev.accVal;
+        peer.reviewedCount++;
+        const avgAcc = (peer.accSum / peer.reviewedCount).toFixed(0);
+        peer.badgeEl.className = `cr-badge ${rev.cssClass}`;
+        peer.badgeEl.textContent = `${rev.symbol} ${avgAcc}%`;
+        peerUpdated = true;
+      }
+      if (performance.now() - t0 >= budgetMs) break;
+    }
+    if (mainUpdated && lastMainRev) {
+      this.updateWinProbBar(lastMainRev.winProbPct);
+      this.renderReplayWinProbChart();
+      this.renderReplayReviewSummary(lastMainRev);
+    }
+    if (peerUpdated) {
+      this.renderPeerEvalSummary();
+    }
   }
 
   private showCallout(text: string): void {
@@ -4898,8 +5673,47 @@ class AltFTetraApp {
     } else {
       const raw = this.sampleRawInput();
       bits = this.translator.translate(JSON.stringify(raw), this.justSpawned);
+      this.fpLastInputBits = bits;
+      if (this.isFreePlay && (bits & (1 << 10))) {
+        const noHold = (document.getElementById("fp-rule-nohold") as HTMLInputElement)?.checked ?? false;
+        if (noHold) {
+          bits &= ~(1 << 10);
+          this.showCallout("DRILL: NO HOLD!");
+        }
+      }
       this.justSpawned = false;
       this.recordedInputs.push(bits);
+    }
+
+    // Capture pre-step active piece span for exact piece-aligned hard-drop trail!
+    let preDropSpan: { minX: number; maxX: number; topRow: number; botRow: number; color: string } | null = null;
+    if (!this.reducedMotion && (bits & (1 << 6))) {
+      const preSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      if (preSnap.active) {
+        const pDef = this.ruleset.pieces[preSnap.active.piece_idx];
+        const offs = pDef?.orientations[preSnap.active.rotation % 4];
+        if (pDef && offs && offs.length > 0) {
+          let minX = 99;
+          let maxX = -99;
+          let maxDy = -99;
+          let minDy = 99;
+          for (const o of offs) {
+            const cx = preSnap.active.x + o.x;
+            if (cx < minX) minX = cx;
+            if (cx > maxX) maxX = cx;
+            if (o.y > maxDy) maxDy = o.y;
+            if (o.y < minDy) minDy = o.y;
+          }
+          const landBaseY = preSnap.ghost_y ?? preSnap.active.y;
+          preDropSpan = {
+            minX: Math.max(0, minX),
+            maxX: Math.min(preSnap.width - 1, maxX),
+            topRow: preSnap.active.y + maxDy,
+            botRow: Math.max(0, landBaseY + minDy),
+            color: `#${pDef.color.toString(16).padStart(6, "0")}`,
+          };
+        }
+      }
     }
 
     const eventsJson = this.game.step(bits);
@@ -4913,12 +5727,22 @@ class AltFTetraApp {
         this.lockTickHistory.push(this.recordedInputs.length);
         this.redoInputSnapshots = [];
         this.finesseGuide = null;
-        this.puzzleDidQuad = false;
-        this.showPuzzleSolutionGhost = false;
         if (this.isFreePlay) this.pushFreePlayUndoSnapshot();
         if (!this.reducedMotion) {
-          this.nudgeY = 3;
-          gameplayFx.onHardDrop(120, 40, 28, this.ruleset.board.height, 3, 6, this.ruleset.board.height - 2, 1, "#ffffff");
+          this.nudgeY = 2;
+          if (preDropSpan) {
+            gameplayFx.onHardDrop(
+              0,
+              0,
+              0,
+              this.ruleset.board.height,
+              preDropSpan.minX,
+              preDropSpan.maxX,
+              preDropSpan.topRow,
+              preDropSpan.botRow,
+              preDropSpan.color
+            );
+          }
         }
 
         // Chess-Turn 1v1 turn counter
@@ -4975,30 +5799,30 @@ class AltFTetraApp {
           gameplayFx.onLineClear(120, 40, 280, 560, ev.count ?? 1, ev.attack_sent ?? 0);
           if (ev.spin && ev.spin !== "none") gameplayFx.onSpin(260, 460);
         }
-        const parts: string[] = [];
-        if (ev.perfect_clear) parts.push("PERFECT CLEAR!");
-        if (ev.spin && ev.spin !== "none") {
-          parts.push(
-            ev.spin === "full"
-              ? "T-SPIN"
-              : ev.spin === "all_spin"
-                ? "ALL-SPIN (B2B KEPT)"
-                : "MINI SPIN"
-          );
-        }
         const names = ["", "SINGLE", "DOUBLE", "TRIPLE", "QUAD", "QUINT"];
         if ((ev.count ?? 0) >= 4) this.puzzleDidQuad = true;
-        parts.push(names[ev.count ?? 0] ?? `${ev.count} LINES`);
-        if ((ev.b2b ?? 0) > 1 && ev.spin !== "all_spin") parts.push(`B2B x${ev.b2b}`);
-        if ((ev.combo ?? 0) > 0) parts.push(`COMBO ${ev.combo}`);
+        const spinLabel =
+          ev.spin === "full"
+            ? "T-SPIN"
+            : ev.spin === "all_spin"
+              ? "ALL-SPIN"
+              : ev.spin === "mini"
+                ? "MINI SPIN"
+                : "";
+        gameplayFx.onClearCallout(
+          spinLabel,
+          names[ev.count ?? 0] ?? `${ev.count} LINES`,
+          ev.b2b ?? 0,
+          ev.combo ?? 0,
+          Boolean(ev.perfect_clear)
+        );
         if ((ev.attack_sent ?? 0) > 0) {
-          parts.push(`+${ev.attack_sent}`);
+          gameplayFx.onAttackSpike(ev.attack_sent!);
           if (!this.playbackMode) {
             if (this.inMultiplayerMatch) this.sfx.playVersusSfx("attack_send");
             this.onLocalAttackSent?.(ev.attack_sent!);
           }
         }
-        this.showCallout(parts.join(" · "));
 
         if (this.activeTraining?.autoReplenishGarbage && (ev.count ?? 0) > 0) {
           this.queueIncomingGarbage(ev.count ?? 1);
@@ -5146,7 +5970,7 @@ class AltFTetraApp {
         }
 
         const tickMs = 1000 / Math.max(1, this.ruleset.tick_rate_hz);
-        accMs += dt * (this.playbackMode ? this.playbackSpeed : 1);
+        accMs += dt * (this.playbackMode ? this.playbackSpeed : this.isFreePlay ? this.fpTimeScale : 1);
 
         let stepEvents: SimEvent[] = [];
         let steps = 0;
@@ -5155,6 +5979,19 @@ class AltFTetraApp {
           if (evs.length > 0) stepEvents = stepEvents.concat(evs);
           accMs -= tickMs;
           steps++;
+        }
+        // In replay playback, coalesce SFX once per animation frame (deduplicating repeated event types)
+        if (this.playbackMode && stepEvents.length > 0) {
+          const seenTypes = new Set<string>();
+          const coalesced: SimEvent[] = [];
+          for (let i = stepEvents.length - 1; i >= 0; i--) {
+            const ev = stepEvents[i];
+            if (!seenTypes.has(ev.type)) {
+              seenTypes.add(ev.type);
+              coalesced.push(ev);
+            }
+          }
+          this.sfx.playEvents(coalesced);
         }
 
         if (this.calloutTimer > 0) {
@@ -5261,8 +6098,7 @@ class AltFTetraApp {
 
                 if (sendLines > 0) {
                   this.fpDirectorSentLines += sendLines;
-                  this.syncFreePlayGarbageRuleset(gType, sendMess, perAtkClean);
-                  this.queueIncomingGarbage(sendLines);
+                  this.spawnFreePlayGarbage(sendLines, gType, sendMess, perAtkClean);
                 }
               }
             } else {
@@ -5271,8 +6107,7 @@ class AltFTetraApp {
               this.fpApmAccMs += dt;
               if (this.fpApmAccMs >= intervalMs) {
                 this.fpApmAccMs -= intervalMs;
-                this.syncFreePlayGarbageRuleset(gType, mess, mode === "per_attack" || mode === "heavy_4");
-                this.queueIncomingGarbage(chunk);
+                this.spawnFreePlayGarbage(chunk, gType, mess, mode === "per_attack" || mode === "heavy_4");
               }
             }
           }
@@ -5295,6 +6130,27 @@ class AltFTetraApp {
               const box = document.getElementById("fp-ai-critic-box");
               if (box) {
                 box.innerHTML = `<strong style="color:${res.color}">${res.grade}</strong> <span class="mono-sm">(${res.delta >= 0 ? "+" : ""}${res.delta} EV)</span><br/>${res.message}`;
+              }
+              this.fpEvHistory.push(res.delta);
+              if (this.fpEvHistory.length > 30) this.fpEvHistory.shift();
+              const sp = document.getElementById("fp-ev-sparkline") as HTMLCanvasElement | null;
+              if (sp) {
+                sp.style.display = "block";
+                const sctx = sp.getContext("2d");
+                if (sctx && this.fpEvHistory.length > 1) {
+                  sctx.clearRect(0, 0, sp.width, sp.height);
+                  sctx.strokeStyle = "#38bdf8";
+                  sctx.lineWidth = 1.6;
+                  sctx.beginPath();
+                  this.fpEvHistory.forEach((v, i) => {
+                    const x = (i / Math.max(1, this.fpEvHistory.length - 1)) * sp.width;
+                    const norm = Math.max(0, Math.min(1, (v + 60) / 70));
+                    const y = sp.height - norm * (sp.height - 6) - 3;
+                    if (i === 0) sctx.moveTo(x, y);
+                    else sctx.lineTo(x, y);
+                  });
+                  sctx.stroke();
+                }
               }
             }
             if (!this.fpPrevCells || lockedEv) {
@@ -5454,11 +6310,16 @@ class AltFTetraApp {
           }
           if (this.fpBotGhostCache) botGhostsPayload = [this.fpBotGhostCache];
         } else if (this.playbackMode && snap.status === "playing" && snap.active) {
-          // Live Versus Win Probability against opponent board (zero preloading lag!)
-          const oppSnap = this.replayPeerGames[0]
-            ? (JSON.parse(this.replayPeerGames[0].game.snapshot_json()) as RenderSnapshot)
-            : null;
-          this.updateWinProbBar(computeVersusWinProb(snap, oppSnap));
+          this.replayPrevPieceIdx = snap.active.piece_idx;
+          // Batch peer board rendering & scrubber updates ONCE per animation frame (only when tick changed!)
+          if (this.replayLastScrubberTick !== this.playbackIndex) {
+            this.replayLastScrubberTick = this.playbackIndex;
+            this.updateReplayScrubberUI();
+          }
+          if (this.replayPeerGames.length > 0 && this.replayLastPeerRenderTick !== this.playbackIndex) {
+            this.replayLastPeerRenderTick = this.playbackIndex;
+            this.renderReplayPeerBoards();
+          }
 
           if (this.replayReviewBots.size > 0) {
             const activeList = Array.from(this.replayReviewBots).sort().join(",");
@@ -5474,7 +6335,12 @@ class AltFTetraApp {
               };
               for (const botId of ["bestbot", "infds", "allspin"] as const) {
                 if (!this.replayReviewBots.has(botId)) continue;
-                const cand = findBestEngineMove(snap, this.ruleset, botId);
+                // Ultra-fast 1-ply bitboard budget (<0.2ms) for lag-free multi-bot replay ghosts!
+                const cand = findBestEngineMove(snap, this.ruleset, botId, {
+                  maxDepth: 1,
+                  beamWidth: 4,
+                  skipDeepSpins: botId !== "allspin",
+                });
                 if (!cand) continue;
                 const meta = botMeta[botId];
                 ghosts.push({
@@ -5508,6 +6374,35 @@ class AltFTetraApp {
           }
         }
 
+        const fpParity = this.isFreePlay && ((document.getElementById("fp-parity-toggle") as HTMLInputElement)?.checked ?? false);
+        const fpDsPath = this.isFreePlay && ((document.getElementById("fp-ds-path-toggle") as HTMLInputElement)?.checked ?? false);
+        const fpKeyDisp = this.isFreePlay && ((document.getElementById("fp-keystroke-toggle") as HTMLInputElement)?.checked ?? false);
+        const fpInvis = this.isFreePlay && ((document.getElementById("fp-invis-toggle") as HTMLInputElement)?.checked ?? false) && performance.now() > this.fpInvisPeekUntil;
+        const fpWellCol = this.isFreePlay ? Number((document.getElementById("fp-target-well") as HTMLSelectElement)?.value ?? "-1") : -1;
+        const fpMaskNext = this.isFreePlay ? Number((document.getElementById("fp-next-mask") as HTMLSelectElement)?.value ?? "-1") : -1;
+
+        if (this.isFreePlay) {
+          const bagNum = Math.floor(snap.stats.pieces_locked / Math.max(1, this.ruleset.pieces.length)) + 1;
+          const remInBag = this.ruleset.pieces.length - (snap.stats.pieces_locked % Math.max(1, this.ruleset.pieces.length));
+          const bagEl = document.getElementById("fp-bag-badge");
+          if (bagEl) bagEl.textContent = `Bag #${bagNum} (${remInBag}/${this.ruleset.pieces.length})`;
+          const drillEl = document.getElementById("fp-drill-metrics");
+          if (drillEl) {
+            let filledCells = 0;
+            for (let i = 0; i < snap.cells.length; i++) if (snap.cells[i] !== 0) filledCells++;
+            const pcOk = filledCells <= 40 && filledCells % 4 === 0;
+            drillEl.textContent = `Filled: ${filledCells} · PC Mod4: ${pcOk ? "✓ OK" : "✗ Odd"}`;
+          }
+          if (this.fpMetronomePps > 0 && !this.paused) {
+            this.fpMetronomeAccMs += dt;
+            const period = 1000 / this.fpMetronomePps;
+            if (this.fpMetronomeAccMs >= period) {
+              this.fpMetronomeAccMs -= period;
+              this.sfx.playEvents([{ type: "piece_moved" }]);
+            }
+          }
+        }
+
         renderGame(this.ctx, snap, this.ruleset, false, this.palette, this.nudgeY, {
           failRule: this.activeMission?.failureMode?.label,
           ftText: this.ftScoreText,
@@ -5516,6 +6411,12 @@ class AltFTetraApp {
           finesseGuide: this.finesseGuide ?? undefined,
           botGhosts: botGhostsPayload,
           highlighterStrokes: this.isFreePlay ? this.fpHighlightStrokes : undefined,
+          parityOverlay: fpParity,
+          downstackPath: fpDsPath,
+          targetWellCol: fpWellCol,
+          maskNextCount: fpMaskNext,
+          invisibleStack: fpInvis,
+          inputDisplayBits: fpKeyDisp ? this.fpLastInputBits : undefined,
           openerGhost: openerGhostPayload,
           solutionGhost:
             this.showPuzzleSolutionGhost && this.activePuzzle?.solutionSteps?.length
@@ -5526,12 +6427,14 @@ class AltFTetraApp {
               : undefined,
         });
         this.updateBossStrip(snap);
+        if (this.playbackMode) this.drainReplayEvalQueue(2.0);
         if (this.activePuzzle) this.updatePuzzleObjectivePanel(snap);
         if (this.activeMission) this.updateCampaignObjectivePanel(snap);
 
         // Downstack Combo strict failure: EVERY piece placed must clear a line to sustain the combo!
         if (
           this.activePuzzle &&
+          !this.playbackMode &&
           this.activePuzzle.category === "downstack_combo" &&
           !this.matchOutcomeHandled &&
           snap.status === "playing" &&
@@ -5551,6 +6454,7 @@ class AltFTetraApp {
         // Enforce Limited Queue & evaluate full multi-objective puzzles (No Holes, Quad, All-Spins) when queue finishes!
         if (
           this.activePuzzle &&
+          !this.playbackMode &&
           this.activePuzzle.limitedQueue &&
           this.activePuzzle.fixedQueue.length > 0 &&
           !this.matchOutcomeHandled &&

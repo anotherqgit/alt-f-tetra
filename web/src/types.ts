@@ -140,6 +140,7 @@ export interface RenderSnapshot {
   hold_slots?: (number | null)[];
   next_queue: number[];
   pending_garbage: number;
+  ready_garbage?: number;
   combo: number;
   b2b_count: number;
   surge_bank?: number;

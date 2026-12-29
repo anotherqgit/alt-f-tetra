@@ -177,6 +177,7 @@ export interface BotGhostGuide {
 export interface HighlighterStroke {
   color: string;
   points: [number, number][];
+  kind?: "freehand" | "arrow";
 }
 
 export interface BoardOverlayInfo {
@@ -188,6 +189,12 @@ export interface BoardOverlayInfo {
   botGhost?: BotGhostGuide;
   botGhosts?: BotGhostGuide[];
   highlighterStrokes?: HighlighterStroke[];
+  parityOverlay?: boolean;
+  downstackPath?: boolean;
+  targetWellCol?: number; // -1 = off, 0..w-1
+  maskNextCount?: number; // -1 = normal, 0..5
+  invisibleStack?: boolean;
+  inputDisplayBits?: number;
   solutionGhost?: {
     steps: SolutionStep[];
     currentStepIdx: number;
@@ -465,7 +472,7 @@ export function renderGame(
         }
         continue;
       }
-      if (invMask[idx] === 1 && snap.status === "playing") continue; // Phantom invisible!
+      if ((invMask[idx] === 1 || overlayInfo?.invisibleStack) && snap.status === "playing") continue; // Phantom invisible!
       const px = boardX + x * cellSize;
       const py = boardY + (snap.height - 1 - y) * cellSize;
       if (val >= 65501 && val <= 65520) {
@@ -607,15 +614,25 @@ export function renderGame(
   ctx.lineWidth = 2;
   ctx.strokeRect(boardX, boardY, boardW, boardH);
 
-  // Garbage meter (left edge of board)
+  // Garbage meter (left edge of board): Ready-to-spawn in crimson, delayed/traveling in amber!
   const meterX = boardX - meterW - 4;
   ctx.fillStyle = "#161b22";
   ctx.fillRect(meterX, boardY, meterW, boardH);
   if (snap.pending_garbage > 0) {
-    const clamped = Math.min(snap.pending_garbage, snap.height);
-    const barH = clamped * cellSize;
-    ctx.fillStyle = snap.pending_garbage >= 6 ? "#ef4444" : "#f59e0b";
-    ctx.fillRect(meterX + 1, boardY + boardH - barH, meterW - 2, barH);
+    const totalClamped = Math.min(snap.pending_garbage, snap.height);
+    const readyClamped = Math.min(snap.ready_garbage ?? snap.pending_garbage, totalClamped);
+    const delayedClamped = Math.max(0, totalClamped - readyClamped);
+    if (readyClamped > 0) {
+      const readyH = readyClamped * cellSize;
+      ctx.fillStyle = "#ef4444";
+      ctx.fillRect(meterX + 1, boardY + boardH - readyH, meterW - 2, readyH);
+    }
+    if (delayedClamped > 0) {
+      const delayedH = delayedClamped * cellSize;
+      const readyH = readyClamped * cellSize;
+      ctx.fillStyle = "#f59e0b";
+      ctx.fillRect(meterX + 1, boardY + boardH - readyH - delayedH, meterW - 2, delayedH);
+    }
   }
   ctx.strokeStyle = "#30363d";
   ctx.lineWidth = 1;
@@ -755,11 +772,12 @@ export function renderGame(
     }
     ctx.textAlign = "left";
 
-    // Next queue (right, hidden when `blind_next_queue` mechanic is active)
+    // Next queue (right, hidden when `blind_next_queue` or Free Play lookahead mask is active)
     const nextX = boardX + boardW + 14;
     const nextW = Math.max(76, W - nextX - 10);
     const slotH = 66;
-    const visibleNext = ruleset.mechanics?.blind_next_queue ? 0 : Math.min(snap.next_queue.length, 5);
+    const maskCap = overlayInfo?.maskNextCount !== undefined && overlayInfo.maskNextCount >= 0 ? overlayInfo.maskNextCount : 5;
+    const visibleNext = ruleset.mechanics?.blind_next_queue ? 0 : Math.min(snap.next_queue.length, maskCap);
     ctx.fillStyle = "#161b22";
     ctx.fillRect(nextX, boardY, nextW, 22 + visibleNext * slotH);
     ctx.strokeStyle = "#30363d";
@@ -1007,20 +1025,138 @@ export function renderGame(
     ctx.restore();
   }
 
-  // Free Play Temporary Freeform Highlighter Strokes
+  // Free Play Training Overlays: Target Well Guide, Parity Checkerboard, Downstack Path & Keystroke Display
+  if (!compact && snap.status === "playing") {
+    if (overlayInfo?.targetWellCol !== undefined && overlayInfo.targetWellCol >= 0 && overlayInfo.targetWellCol < snap.width) {
+      const wx = boardX + overlayInfo.targetWellCol * cellSize;
+      ctx.save();
+      ctx.fillStyle = "rgba(56, 189, 248, 0.10)";
+      ctx.fillRect(wx, boardY, cellSize, boardH);
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.45)";
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(wx + 0.5, boardY + 0.5, cellSize - 1, boardH - 1);
+      ctx.restore();
+    }
+    if (overlayInfo?.parityOverlay) {
+      ctx.save();
+      let parityDiff = 0;
+      for (let y = 0; y < snap.height; y++) {
+        for (let x = 0; x < snap.width; x++) {
+          const filled = (snap.cells[y * snap.width + x] ?? 0) !== 0;
+          if (!filled) continue;
+          const isEven = (x + y) % 2 === 0;
+          parityDiff += isEven ? 1 : -1;
+          const px = boardX + x * cellSize;
+          const py = boardY + (snap.height - 1 - y) * cellSize;
+          ctx.fillStyle = isEven ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.28)";
+          ctx.fillRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
+        }
+      }
+      ctx.fillStyle = "rgba(9,12,18,0.82)";
+      ctx.fillRect(boardX + 4, boardY + boardH - 22, 112, 18);
+      ctx.fillStyle = parityDiff === 0 ? "#4ade80" : "#fde047";
+      ctx.font = "700 10px 'JetBrains Mono', monospace";
+      ctx.fillText(`PARITY: ${parityDiff >= 0 ? "+" : ""}${parityDiff}`, boardX + 10, boardY + boardH - 9);
+      ctx.restore();
+    }
+    if (overlayInfo?.downstackPath) {
+      ctx.save();
+      const holePts: [number, number][] = [];
+      for (let y = snap.height - 1; y >= 0 && holePts.length < 6; y--) {
+        let filledCnt = 0;
+        let holeX = -1;
+        for (let x = 0; x < snap.width; x++) {
+          if ((snap.cells[y * snap.width + x] ?? 0) !== 0) filledCnt++;
+          else holeX = x;
+        }
+        if (filledCnt >= snap.width - 2 && holeX >= 0) {
+          const px = boardX + (holeX + 0.5) * cellSize;
+          const py = boardY + (snap.height - 1 - y + 0.5) * cellSize;
+          holePts.push([px, py]);
+        }
+      }
+      if (holePts.length > 0) {
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(holePts[0][0], holePts[0][1]);
+        for (let i = 1; i < holePts.length; i++) ctx.lineTo(holePts[i][0], holePts[i][1]);
+        ctx.stroke();
+        holePts.forEach(([px, py], idx) => {
+          ctx.fillStyle = "#38bdf8";
+          ctx.beginPath();
+          ctx.arc(px, py, 8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#090c10";
+          ctx.font = "700 10px 'JetBrains Mono', monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(String(idx + 1), px, py);
+        });
+      }
+      ctx.restore();
+    }
+    if (overlayInfo?.inputDisplayBits !== undefined) {
+      const b = overlayInfo.inputDisplayBits;
+      const keys: [string, boolean][] = [
+        ["←", Boolean(b & ((1 << 0) | (1 << 2)))],
+        ["→", Boolean(b & ((1 << 1) | (1 << 3)))],
+        ["SD", Boolean(b & ((1 << 4) | (1 << 5)))],
+        ["HD", Boolean(b & (1 << 6))],
+        ["CW", Boolean(b & (1 << 7))],
+        ["CCW", Boolean(b & (1 << 8))],
+        ["180", Boolean(b & (1 << 9))],
+        ["HLD", Boolean(b & (1 << 10))],
+      ];
+      ctx.save();
+      let kx = boardX + 4;
+      const ky = boardY + boardH - 22;
+      for (const [lbl, on] of keys) {
+        ctx.fillStyle = on ? "#38bdf8" : "rgba(15,18,24,0.78)";
+        ctx.fillRect(kx, ky, 26, 17);
+        ctx.strokeStyle = on ? "#ffffff" : "#30363d";
+        ctx.strokeRect(kx, ky, 26, 17);
+        ctx.fillStyle = on ? "#090c10" : "#8b949e";
+        ctx.font = "700 9px 'JetBrains Mono', monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(lbl, kx + 13, ky + 12);
+        kx += 28;
+      }
+      ctx.restore();
+    }
+  }
+
+  // Free Play Temporary Freeform Highlighter & Arrow Strokes
   if (overlayInfo?.highlighterStrokes && overlayInfo.highlighterStrokes.length > 0) {
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    ctx.lineWidth = 12;
-    ctx.globalAlpha = 0.44;
+    ctx.lineWidth = 10;
+    ctx.globalAlpha = 0.48;
     for (const stroke of overlayInfo.highlighterStrokes) {
       if (stroke.points.length === 0) continue;
       ctx.strokeStyle = stroke.color;
       ctx.fillStyle = stroke.color;
-      if (stroke.points.length === 1) {
+      if (stroke.kind === "arrow" && stroke.points.length >= 2) {
+        const [x0, y0] = stroke.points[0];
+        const [x1, y1] = stroke.points[stroke.points.length - 1];
+        ctx.lineWidth = 4;
         ctx.beginPath();
-        ctx.arc(stroke.points[0][0], stroke.points[0][1], 6, 0, Math.PI * 2);
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+        const ang = Math.atan2(y1 - y0, x1 - x0);
+        const head = 13;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x1 - head * Math.cos(ang - 0.5), y1 - head * Math.sin(ang - 0.5));
+        ctx.lineTo(x1 - head * Math.cos(ang + 0.5), y1 - head * Math.sin(ang + 0.5));
+        ctx.closePath();
+        ctx.fill();
+        ctx.lineWidth = 10;
+      } else if (stroke.points.length === 1) {
+        ctx.beginPath();
+        ctx.arc(stroke.points[0][0], stroke.points[0][1], 5, 0, Math.PI * 2);
         ctx.fill();
       } else {
         ctx.beginPath();
@@ -1087,7 +1223,9 @@ export function renderGame(
       boardH,
       snap.b2b_count,
       Math.max(0, snap.combo),
-      dangerRatio
+      dangerRatio,
+      snap.width,
+      snap.height
     );
   }
 

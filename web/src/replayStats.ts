@@ -1,5 +1,19 @@
 import { WasmGame } from "./wasm/alt_f_tetra_core_wasm.js";
+import type { GarbageTickEvent } from "./ttrmParser";
 import type { RenderSnapshot, Ruleset, ScenarioConfig, SimEvent } from "./types";
+
+function queueGarbageTickList(game: WasmGame, list?: GarbageTickEvent[]): number {
+  if (!list || list.length === 0) return 0;
+  let total = 0;
+  for (let i = 0; i < list.length; i++) {
+    const g = list[i];
+    if (g.amt <= 0) continue;
+    total += g.amt;
+    if (g.col !== undefined) game.queue_garbage_at(g.amt, g.col);
+    else game.queue_garbage(g.amt);
+  }
+  return total;
+}
 
 export interface StatCategory {
   title: string;
@@ -14,7 +28,7 @@ export function computeAdvancedReplayStats(
   seedHex: string,
   frames: number[],
   scenario?: ScenarioConfig | null,
-  garbageByTick?: Record<number, number>
+  garbageByTick?: Record<number, GarbageTickEvent[]>
 ): StatCategory[] {
   const rs = JSON.parse(rulesetJson) as Ruleset;
   const hz = Math.max(1, rs.tick_rate_hz || 60);
@@ -48,8 +62,7 @@ export function computeAdvancedReplayStats(
   let lastSnap: RenderSnapshot | null = null;
 
   for (let t = 0; t < frames.length; t++) {
-    const gIn = garbageByTick?.[t] ?? 0;
-    if (gIn > 0) game.queue_garbage(gIn);
+    queueGarbageTickList(game, garbageByTick?.[t]);
     const bits = frames[t] ?? 0;
     if (bits !== 0) {
       totalInputs++;
@@ -380,7 +393,7 @@ export function computeVersusAdvancedStats(
   seedHex: string,
   frames: number[],
   scenario?: ScenarioConfig | null,
-  garbageByTick?: Record<number, number>,
+  garbageByTick?: Record<number, GarbageTickEvent[]>,
   opponentSummary?: { apm: number; pps: number; vs: number } | null
 ): StatCategory[] {
   const rs = JSON.parse(rulesetJson) as Ruleset;
@@ -424,9 +437,8 @@ export function computeVersusAdvancedStats(
   const final30StartTick = Math.max(0, frames.length - Math.round(30 * hz));
 
   for (let t = 0; t < frames.length; t++) {
-    const gIn = garbageByTick?.[t] ?? 0;
+    const gIn = queueGarbageTickList(game, garbageByTick?.[t]);
     if (gIn > 0) {
-      game.queue_garbage(gIn);
       gBursts++;
       gBurstSum += gIn;
       if (gIn > maxGBurst) maxGBurst = gIn;

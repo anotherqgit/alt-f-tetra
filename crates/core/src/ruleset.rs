@@ -328,9 +328,25 @@ pub struct MechanicsConfig {
     /// Versus 10: Sudden Death Uncaps Garbage — removes per-frame garbage cap during Sudden Death.
     #[serde(default)]
     pub sd_uncaps_garbage: bool,
+    /// TETR.IO S2: No Lock-Out — locking a piece completely above visible height does not top out (only spawn block-out does).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_lockout: bool,
+    /// TETR.IO S2: Garbage Margin Time in ticks (e.g. 10800 = 180s). After this tick, attack multiplier ramps +0.8%/s and garbage cap ramps +1 every 4s (up to 40).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub garbage_margin_ticks: u64,
+    /// TETR.IO S2: Garbage Special Bonus — spins/quads in combo grant +1 bonus attack.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub garbage_special_bonus: bool,
+    /// TETR.IO S2: Perfect Clear increments B2B (and awards B2B bonus when already in B2B).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pc_grants_b2b: bool,
     /// Campaign & Planetary Mechanics by ID (1..=150). Empty by default so standard ruleset hashes are unaffected.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub campaign_mods: Vec<u16>,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 fn default_hundred_u16() -> u16 {
@@ -441,6 +457,10 @@ impl Default for MechanicsConfig {
             stall_pressure_ticks: 0,
             spin_heals_pending: false,
             sd_uncaps_garbage: false,
+            no_lockout: false,
+            garbage_margin_ticks: 0,
+            garbage_special_bonus: false,
+            pc_grants_b2b: false,
             campaign_mods: Vec::new(),
         }
     }

@@ -12,6 +12,7 @@ export const wasmgame_clear_board: (a: number) => void;
 export const wasmgame_new: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const wasmgame_new_with_scenario: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
 export const wasmgame_queue_garbage: (a: number, b: number) => [number, number, number, number];
+export const wasmgame_queue_garbage_at: (a: number, b: number, c: number) => [number, number, number, number];
 export const wasmgame_ruleset_hash: (a: number) => [number, number, number, number];
 export const wasmgame_set_active_by_name: (a: number, b: number, c: number) => void;
 export const wasmgame_set_board_cell: (a: number, b: number, c: number, d: number) => void;

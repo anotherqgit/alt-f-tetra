@@ -31,11 +31,29 @@ interface Shockwave {
 }
 
 interface HardDropTrail {
-  x: number;
-  yTop: number;
-  yBot: number;
-  width: number;
+  minCol: number;
+  maxCol: number;
+  topRow: number;
+  botRow: number;
   alpha: number;
+  color: string;
+}
+
+interface ClearCalloutBanner {
+  spinLabel: string;
+  clearLabel: string;
+  b2bLabel: string;
+  comboLabel: string;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+interface AttackSpikeBadge {
+  total: number;
+  life: number;
+  maxLife: number;
+  pop: number;
   color: string;
 }
 
@@ -55,6 +73,8 @@ export class GameplayFxEngine {
   private shockwaves: Shockwave[] = [];
   private trails: HardDropTrail[] = [];
   private arcs: AttackArc[] = [];
+  private clearBanner: ClearCalloutBanner | null = null;
+  private spikeBadge: AttackSpikeBadge | null = null;
 
   // Damped elastic board spring-physics
   public springX = 0;
@@ -76,6 +96,8 @@ export class GameplayFxEngine {
     this.shockwaves = [];
     this.trails = [];
     this.arcs = [];
+    this.clearBanner = null;
+    this.spikeBadge = null;
     this.springX = 0;
     this.springY = 0;
     this.velX = 0;
@@ -85,28 +107,69 @@ export class GameplayFxEngine {
     this.shakeY = 0;
   }
 
-  public onHardDrop(boardX: number, boardY: number, cell: number, gridH: number, minX: number, maxX: number, topRow: number, botRow: number, color: string): void {
+  /** Subtle, piece-aligned hard-drop trail using exact grid coordinates (`minCol..maxCol`, `topRow..botRow`). */
+  public onHardDrop(
+    _boardX: number,
+    _boardY: number,
+    _cell: number,
+    _gridH: number,
+    minX: number,
+    maxX: number,
+    topRow: number,
+    botRow: number,
+    color: string
+  ): void {
     if (this.mode === "minimal") return;
-    this.velY += 130; // elastic downward recoil
-    const x = boardX + minX * cell;
-    const width = Math.max(cell, (maxX - minX + 1) * cell);
-    const yTop = boardY + (gridH - 1 - topRow) * cell;
-    const yBot = boardY + (gridH - botRow) * cell;
-    this.trails.push({ x, yTop, yBot, width, alpha: 0.42, color });
-    // Landing dust puffs
-    for (let i = 0; i < 6; i++) {
-      this.particles.push({
-        x: x + Math.random() * width,
-        y: yBot,
-        vx: (Math.random() - 0.5) * 90,
-        vy: -20 - Math.random() * 50,
-        size: 2 + Math.random() * 2.5,
-        alpha: 0.7,
-        life: 0,
-        maxLife: 0.28 + Math.random() * 0.16,
-        color,
-      });
-    }
+    this.velY += 52; // subtle elastic downward recoil
+    this.trails.push({
+      minCol: minX,
+      maxCol: maxX,
+      topRow: Math.max(topRow, botRow),
+      botRow: Math.min(topRow, botRow),
+      alpha: 0.16,
+      color,
+    });
+  }
+
+  /** Displays TETR.IO-style spin/clear/B2B/combo typography to the left of the board. */
+  public onClearCallout(
+    spinLabel: string,
+    clearLabel: string,
+    b2b: number,
+    combo: number,
+    perfectClear: boolean
+  ): void {
+    const color = perfectClear
+      ? "#fde047"
+      : spinLabel
+        ? "#c084fc"
+        : clearLabel === "QUAD"
+          ? "#38bdf8"
+          : "#f4f4f5";
+    this.clearBanner = {
+      spinLabel: perfectClear ? "PERFECT CLEAR" : spinLabel,
+      clearLabel,
+      b2bLabel: b2b > 1 ? `B2B ×${b2b - 1}` : "",
+      comboLabel: combo > 0 ? `${combo} COMBO` : "",
+      color,
+      life: 0,
+      maxLife: 1.45,
+    };
+  }
+
+  /** Accumulates and animates the floating Attack / Spike counter beside the board. */
+  public onAttackSpike(lines: number): void {
+    if (lines <= 0) return;
+    const prevTotal = this.spikeBadge && this.spikeBadge.life < 1.35 ? this.spikeBadge.total : 0;
+    const nextTotal = prevTotal + lines;
+    const color = nextTotal >= 10 ? "#f43f5e" : nextTotal >= 6 ? "#fb923c" : nextTotal >= 4 ? "#38bdf8" : "#f8fafc";
+    this.spikeBadge = {
+      total: nextTotal,
+      life: 0,
+      maxLife: 1.75,
+      pop: 1,
+      color,
+    };
   }
 
   public onWallBump(dir: -1 | 1): void {
@@ -215,11 +278,22 @@ export class GameplayFxEngine {
       if (s.r >= s.maxR) this.shockwaves.splice(i, 1);
     }
 
-    // Hard-drop trails
+    // Hard-drop trails (faster, subtle fade)
     for (let i = this.trails.length - 1; i >= 0; i--) {
       const t = this.trails[i];
-      t.alpha -= 2.4 * dt;
+      t.alpha -= 1.45 * dt;
       if (t.alpha <= 0) this.trails.splice(i, 1);
+    }
+
+    // Left-of-board clear callout & board-side attack spike counter (active even in minimal mode!)
+    if (this.clearBanner) {
+      this.clearBanner.life += dt;
+      if (this.clearBanner.life >= this.clearBanner.maxLife) this.clearBanner = null;
+    }
+    if (this.spikeBadge) {
+      this.spikeBadge.life += dt;
+      this.spikeBadge.pop = Math.max(0, this.spikeBadge.pop - dt * 6.5);
+      if (this.spikeBadge.life >= this.spikeBadge.maxLife) this.spikeBadge = null;
     }
 
     // Attack arcs
@@ -239,8 +313,64 @@ export class GameplayFxEngine {
     boardH: number,
     b2bCount: number,
     combo: number,
-    dangerRatio: number // 0..1 (1 = near top-out)
+    dangerRatio: number, // 0..1 (1 = near top-out)
+    gridCols = 10,
+    gridRows = 20
   ): void {
+    // 0. TETR.IO-style Left-of-Board Spin/Clear/B2B/Combo Callout & Board-Side Attack Spike Counter (rendered in both modes!)
+    if (this.clearBanner) {
+      const b = this.clearBanner;
+      const fade = b.life > b.maxLife * 0.65 ? Math.max(0, 1 - (b.life - b.maxLife * 0.65) / (b.maxLife * 0.35)) : 1;
+      const rx = boardX - 20;
+      let ry = boardY + 112;
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.textAlign = "right";
+      if (b.spinLabel) {
+        ctx.fillStyle = b.color;
+        ctx.font = "800 12px 'Orbitron', system-ui";
+        ctx.fillText(b.spinLabel, rx, ry);
+        ry += 17;
+      }
+      if (b.clearLabel) {
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "900 16px 'Orbitron', system-ui";
+        ctx.fillText(b.clearLabel, rx, ry);
+        ry += 17;
+      }
+      if (b.b2bLabel) {
+        ctx.fillStyle = "#fbbf24";
+        ctx.font = "800 12px 'JetBrains Mono', monospace";
+        ctx.fillText(b.b2bLabel, rx, ry);
+        ry += 15;
+      }
+      if (b.comboLabel) {
+        ctx.fillStyle = "#38bdf8";
+        ctx.font = "800 12px 'JetBrains Mono', monospace";
+        ctx.fillText(b.comboLabel, rx, ry);
+      }
+      ctx.restore();
+    }
+
+    if (this.spikeBadge) {
+      const sp = this.spikeBadge;
+      const fade = sp.life > sp.maxLife * 0.6 ? Math.max(0, 1 - (sp.life - sp.maxLife * 0.6) / (sp.maxLife * 0.4)) : 1;
+      const sx = boardX + boardW + 12;
+      const sy = boardY + boardH * 0.52 - sp.life * 10;
+      const scale = 1 + sp.pop * 0.35;
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.translate(sx, sy);
+      ctx.scale(scale, scale);
+      ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(9,12,16,0.72)";
+      ctx.fillRect(-4, -22, 46, 28);
+      ctx.fillStyle = sp.color;
+      ctx.font = "900 22px 'Orbitron', system-ui";
+      ctx.fillText(`+${sp.total}`, 0, 0);
+      ctx.restore();
+    }
+
     // 1. Subtle Top-Out Danger Vignette (shown in both modes when stacked high, gentler in minimal)
     if (dangerRatio > 0.05) {
       const pulse = 0.55 + 0.45 * Math.sin(performance.now() * 0.008);
@@ -265,14 +395,21 @@ export class GameplayFxEngine {
     if (this.mode === "minimal") return;
 
     ctx.save();
-    // 3. Hard-drop light trails
+    // 3. Hard-drop light trails (piece-aligned & subtle, clipped to board)
+    const cellW = boardW / Math.max(1, gridCols);
+    const cellH = boardH / Math.max(1, gridRows);
     for (const t of this.trails) {
-      const grad = ctx.createLinearGradient(0, t.yTop, 0, t.yBot);
+      const x = boardX + t.minCol * cellW;
+      const width = Math.max(cellW, (t.maxCol - t.minCol + 1) * cellW);
+      const yTop = Math.max(boardY, boardY + (gridRows - 1 - t.topRow) * cellH);
+      const yBot = Math.min(boardY + boardH, boardY + (gridRows - t.botRow) * cellH);
+      if (yBot <= yTop) continue;
+      const grad = ctx.createLinearGradient(0, yTop, 0, yBot);
       grad.addColorStop(0, "rgba(255,255,255,0)");
       grad.addColorStop(1, t.color);
       ctx.globalAlpha = t.alpha;
       ctx.fillStyle = grad;
-      ctx.fillRect(t.x, t.yTop, t.width, Math.max(4, t.yBot - t.yTop));
+      ctx.fillRect(x, yTop, width, Math.max(3, yBot - yTop));
     }
 
     // 4. Spin shockwaves

@@ -1,13 +1,23 @@
+import { getSrsPlusKicks } from "./reversePuzzleEngine";
 import type { PieceDef, RenderSnapshot, Ruleset } from "./types";
 
 /**
- * Full-Queue Beam-Search + Overhang/Tuck Discovery Bot Engine & Principal-Variation (PV) Engine Coach.
- * - Searches the ENTIRE visible Next Queue (full queue depth!) with Hold branching & FNV-1a transposition deduplication
- * - Evaluates holes, covered-cell depth, row/col transitions, T-Spin cavity geometry, B2B/Surge, and garbage-hole access
- * - Powers all Multiplayer AI Bots, the Ruleset Studio Bot Playtester, and the Free Play Engine Live Coach
+ * Bitboard Full-Queue Beam-Search + SRS+ Spin-Kick Discovery Bot Engine & Principal-Variation (PV) Coach.
+ * Architectural Upgrades:
+ * - Compact 32-bit Bitboard Rows (`Uint32Array`) for O(1) collision, line-clear, and FNV-1a transposition hashing
+ * - Precomputed piece orientation footprints & bounds
+ * - True SRS+ spin-kick & lateral overhang tuck discovery with physical entry paths (`entry`)
+ * - I-Piece Dependency detection, well-parity & overhang quality, disciplined B2B chaining, and gated InfDS downstacking
+ * - Configurable search budget (`maxDepth`, `beamWidth`) for zero-freeze live replay review + deep gameplay vision
  */
 
 export type EngineBotProfile = "quad" | "infds" | "allspin" | "copycat" | "bestbot" | "xgboost";
+
+export interface EngineSearchBudget {
+  maxDepth?: number;
+  beamWidth?: number;
+  skipDeepSpins?: boolean;
+}
 
 export interface EngineMoveEntry {
   preX: number;
@@ -25,13 +35,13 @@ export interface EngineMoveCandidate {
   isTuckOrSpin: boolean;
   clearedLines: number;
   score: number;
-  afterGrid: Uint8Array[];
-  /** Physical entry path so bots can soft-drop + tuck/spin into overhangs. */
+  transientScore?: number;
+  boardScore?: number;
+  afterGrid: Uint32Array;
   entry?: EngineMoveEntry;
-  /** Number of consecutive/chained spins discovered in the full-queue PV. */
   spinChainCount?: number;
-  /** Multi-piece Principal Variation (PV) discovered across the full visible queue. */
   pv?: string[];
+  planLabel?: string;
 }
 
 export interface EngineCoachReport {
@@ -50,69 +60,76 @@ function formatMoveTag(pieceName: string, x: number, rot: number, tuck: boolean,
   return `${hold ? "H:" : ""}${pieceName}@${x + 1}(${ROT_NAMES[rot] ?? "0°"})${tuck ? "*" : ""}`;
 }
 
-function canPlace(
-  grid: Uint8Array[],
+export function cellsToBitboard(cells: number[], w: number, h: number): Uint32Array {
+  const rows = new Uint32Array(h + 4);
+  for (let y = 0; y < h; y++) {
+    let mask = 0;
+    const base = y * w;
+    for (let x = 0; x < w; x++) {
+      if ((cells[base + x] ?? 0) !== 0) mask |= 1 << x;
+    }
+    rows[y] = mask;
+  }
+  return rows;
+}
+
+function canPlaceBB(
+  grid: Uint32Array,
   offsets: { x: number; y: number }[],
   x: number,
   y: number,
   w: number,
-  h: number
+  maxH: number
 ): boolean {
-  for (const c of offsets) {
-    const cx = x + c.x;
-    const cy = y + c.y;
-    if (cx < 0 || cx >= w || cy < 0 || cy >= h + 4) return false;
-    if (grid[cy][cx] !== 0) return false;
+  for (let i = 0; i < offsets.length; i++) {
+    const cx = x + offsets[i].x;
+    const cy = y + offsets[i].y;
+    if (cx < 0 || cx >= w || cy < 0 || cy >= maxH) return false;
+    if ((grid[cy] & (1 << cx)) !== 0) return false;
   }
   return true;
 }
 
-function cloneAndLock(
-  grid: Uint8Array[],
+function cloneAndLockBB(
+  grid: Uint32Array,
   offsets: { x: number; y: number }[],
   x: number,
   y: number,
   w: number,
   h: number
-): { next: Uint8Array[]; cleared: number } {
-  const next = grid.map((r) => r.slice());
-  for (const c of offsets) {
-    const cx = x + c.x;
-    const cy = y + c.y;
-    if (cy >= 0 && cy < next.length && cx >= 0 && cx < w) {
-      next[cy][cx] = 1;
+): { next: Uint32Array; cleared: number } {
+  const len = h + 4;
+  const next = new Uint32Array(grid);
+  for (let i = 0; i < offsets.length; i++) {
+    const cx = x + offsets[i].x;
+    const cy = y + offsets[i].y;
+    if (cy >= 0 && cy < len && cx >= 0 && cx < w) {
+      next[cy] |= 1 << cx;
     }
   }
+  const fullMask = w >= 31 ? 0x7fffffff : (1 << w) - 1;
   let cleared = 0;
-  for (let row = 0; row < h + 4; row++) {
-    let full = true;
-    for (let col = 0; col < w; col++) {
-      if (next[row][col] === 0) {
-        full = false;
-        break;
-      }
-    }
-    if (full) {
-      next.splice(row, 1);
-      next.push(new Uint8Array(w));
+  let writeY = 0;
+  for (let readY = 0; readY < len; readY++) {
+    const row = next[readY];
+    if (row === fullMask) {
       cleared++;
-      row--;
+    } else {
+      if (writeY !== readY) next[writeY] = row;
+      writeY++;
     }
   }
+  while (writeY < len) next[writeY++] = 0;
   return { next, cleared };
 }
 
-/** Fast 32-bit FNV-1a board + hold hash for beam-search transposition deduplication. */
-function hashBoardState(grid: Uint8Array[], w: number, h: number, holdIdx: number): number {
+/** Ultra-fast 32-bit FNV-1a bitboard + hold hash. */
+function hashBitboard(grid: Uint32Array, h: number, holdIdx: number): number {
   let hash = 2166136261 ^ (holdIdx + 7);
   for (let y = 0; y < h; y++) {
-    let rowBits = 0;
-    const r = grid[y];
-    for (let x = 0; x < w; x++) {
-      if (r[x] !== 0) rowBits |= 1 << (x & 31);
-    }
-    if (rowBits === 0) continue;
-    hash ^= (y << 16) ^ rowBits;
+    const row = grid[y];
+    if (row === 0) continue;
+    hash ^= (y << 16) ^ row;
     hash = Math.imul(hash, 16777619);
   }
   return hash >>> 0;
@@ -120,30 +137,44 @@ function hashBoardState(grid: Uint8Array[], w: number, h: number, holdIdx: numbe
 
 export interface BoardMetrics {
   holes: number;
+  cavityCells: number;
+  overhangCells: number;
   coveredCells: number;
+  coveredCellsSq: number;
   bumpiness: number;
+  bumpinessSq: number;
   maxH: number;
+  topHalf: number;
+  topQuarter: number;
+  wellDepth: number;
   rowTrans: number;
   tSlotCount: number;
-  /** Downstack vision: exact solid layers burying the lowest accessible hole. */
   layersAboveLowestHole: number;
-  /** Count of overhang cavities suitable for S/Z/L/J/T/I All-Spins. */
   spinOverhangCount: number;
+  extraDependencies: number;
 }
 
-export function analyzeBoardMetrics(grid: Uint8Array[], w: number, h: number): BoardMetrics {
-  const colH = new Int32Array(w);
+const SCRATCH_COL_H = new Int32Array(64);
+
+export function analyzeBoardMetrics(grid: Uint32Array, w: number, h: number): BoardMetrics {
+  const colH = w <= SCRATCH_COL_H.length ? SCRATCH_COL_H : new Int32Array(w);
   let holes = 0;
+  let cavityCells = 0;
+  let overhangCells = 0;
   let coveredCells = 0;
+  let coveredCellsSq = 0;
   let maxH = 0;
   let rowTrans = 0;
   let lowestHoleY = h;
   let layersAboveLowestHole = 0;
 
   for (let x = 0; x < w; x++) {
+    const bit = 1 << x;
+    const bL = x > 0 ? 1 << (x - 1) : 0;
+    const bR = x < w - 1 ? 1 << (x + 1) : 0;
     let top = 0;
     for (let y = h - 1; y >= 0; y--) {
-      if (grid[y][x] !== 0) {
+      if ((grid[y] & bit) !== 0) {
         top = y + 1;
         break;
       }
@@ -152,11 +183,17 @@ export function analyzeBoardMetrics(grid: Uint8Array[], w: number, h: number): B
     if (top > maxH) maxH = top;
     let blocksAbove = 0;
     for (let y = top - 1; y >= 0; y--) {
-      if (grid[y][x] !== 0) {
+      if ((grid[y] & bit) !== 0) {
         blocksAbove++;
       } else {
         holes++;
         coveredCells += blocksAbove;
+        coveredCellsSq += blocksAbove * blocksAbove;
+        // Cold Clear distinction: open-side overhang vs enclosed cavity cell
+        const openL = bL !== 0 && (grid[y] & bL) === 0;
+        const openR = bR !== 0 && (grid[y] & bR) === 0;
+        if (openL || openR) overhangCells++;
+        else cavityCells++;
         if (y < lowestHoleY || (y === lowestHoleY && blocksAbove < layersAboveLowestHole)) {
           lowestHoleY = y;
           layersAboveLowestHole = blocksAbove;
@@ -166,71 +203,145 @@ export function analyzeBoardMetrics(grid: Uint8Array[], w: number, h: number): B
   }
 
   for (let y = 0; y < maxH; y++) {
+    const row = grid[y];
     let prev = 1;
     for (let x = 0; x < w; x++) {
-      const cur = grid[y][x] !== 0 ? 1 : 0;
+      const cur = (row & (1 << x)) !== 0 ? 1 : 0;
       if (cur !== prev) rowTrans++;
       prev = cur;
     }
     if (prev === 0) rowTrans++;
   }
 
-  // Detect prime T-Spin cavities & All-Spin overhang pockets
+  // Detect T-Spin cavities & All-Spin overhang pockets directly on bitboard
   let tSlotCount = 0;
   let spinOverhangCount = 0;
-  for (let y = 1; y < Math.min(h - 2, maxH + 1); y++) {
+  const maxScanY = Math.min(h - 2, maxH + 1);
+  for (let y = 1; y < maxScanY; y++) {
+    const rCur = grid[y];
+    const rUp = grid[y + 1];
+    const rDn = grid[y - 1];
     for (let x = 1; x < w - 1; x++) {
-      if (grid[y][x] !== 0) continue;
-      const hasRoof = grid[y + 1][x] !== 0;
-      const openSide = grid[y][x - 1] === 0 || grid[y][x + 1] === 0;
-      if (hasRoof && openSide && grid[y - 1][x] !== 0) {
+      const b = 1 << x;
+      if ((rCur & b) !== 0) continue;
+      const bL = 1 << (x - 1);
+      const bR = 1 << (x + 1);
+      const hasRoof = (rUp & b) !== 0;
+      const openSide = (rCur & bL) === 0 || (rCur & bR) === 0;
+      if (hasRoof && openSide && (rDn & b) !== 0) {
         spinOverhangCount++;
       }
-      if (grid[y - 1][x] !== 0) continue;
-      const l = grid[y][x - 1] !== 0;
-      const r = grid[y][x + 1] !== 0;
-      const bl = grid[y - 1][x - 1] !== 0;
-      const br = grid[y - 1][x + 1] !== 0;
-      const tl = grid[y + 1][x - 1] !== 0;
-      const tr = grid[y + 1][x + 1] !== 0;
-      if (bl && br && (!l && !r) && (tl !== tr)) {
+      if ((rDn & b) !== 0) continue;
+      const l = (rCur & bL) !== 0;
+      const r = (rCur & bR) !== 0;
+      const bl = (rDn & bL) !== 0;
+      const br = (rDn & bR) !== 0;
+      const tl = (rUp & bL) !== 0;
+      const tr = (rUp & bR) !== 0;
+      if (bl && br && !l && !r && tl !== tr) {
         tSlotCount++;
       }
     }
   }
 
-  let bumpiness = 0;
-  for (let x = 0; x < w - 1; x++) {
-    bumpiness += Math.abs(colH[x] - colH[x + 1]);
+  // Find cleanest main well (lowest column) and compute Cold Clear bumpiness excluding the well
+  let wellCol = 0;
+  for (let x = 1; x < w; x++) {
+    if (colH[x] < colH[wellCol]) wellCol = x;
   }
-  return { holes, coveredCells, bumpiness, maxH, rowTrans, tSlotCount, layersAboveLowestHole, spinOverhangCount };
+  const wellLeft = wellCol > 0 ? colH[wellCol - 1] : 99;
+  const wellRight = wellCol < w - 1 ? colH[wellCol + 1] : 99;
+  const wellDepth = Math.min(10, Math.max(0, Math.min(wellLeft, wellRight) - colH[wellCol]));
+
+  let bumpiness = 0;
+  let bumpinessSq = 0;
+  let deepWells = 0;
+  for (let x = 0; x < w; x++) {
+    if (x < w - 1 && x !== wellCol && x + 1 !== wellCol) {
+      const d = Math.abs(colH[x] - colH[x + 1]);
+      bumpiness += d;
+      bumpinessSq += d * d;
+    }
+    const leftH = x === 0 ? 99 : colH[x - 1];
+    const rightH = x === w - 1 ? 99 : colH[x + 1];
+    if (Math.min(leftH, rightH) - colH[x] >= 3) deepWells++;
+  }
+  const extraDependencies = Math.max(0, deepWells - 1);
+  const topHalf = Math.max(0, maxH - Math.floor(h / 2));
+  const topQuarter = Math.max(0, maxH - Math.floor((h * 3) / 4));
+
+  return {
+    holes,
+    cavityCells,
+    overhangCells,
+    coveredCells,
+    coveredCellsSq,
+    bumpiness,
+    bumpinessSq,
+    maxH,
+    topHalf,
+    topQuarter,
+    wellDepth,
+    rowTrans,
+    tSlotCount,
+    layersAboveLowestHole,
+    spinOverhangCount,
+    extraDependencies,
+  };
 }
 
 /**
- * Evaluates a board state with specialized profiles:
- * - `infds`: Downstack vision (minimizing layers covering lowest hole + fast digging)
- * - `allspin`: All-Spin Hunter (clean stack, low holes, preserves B2B & combo, chains multi-piece spins)
- * - `bestbot` / `xgboost`: Hybrid versus engine combining All-Spin Hunter spins + InfDS downstacking weighted toward attack output & B2B/combo pressure
+ * Computes exact attack lines for a move directly from the active `ruleset` (so BestBot adapts to ANY ruleset!).
  */
-function estimateVersusAttack(cleared: number, isSpin: boolean, b2b: number, combo: number, isPc: boolean): number {
+function rulesetAttackForMove(
+  cleared: number,
+  isSpin: boolean,
+  b2b: number,
+  combo: number,
+  isPc: boolean,
+  ruleset?: Ruleset
+): number {
   if (cleared <= 0) return 0;
+  const tbl = ruleset?.combat?.attack_table;
+  const mech = ruleset?.mechanics;
+  const normArr = tbl?.normal_clears ?? [0, 0, 1, 2, 4];
+  const spinArr = tbl?.spin_clears ?? [0, 2, 4, 6, 6];
+  const quadOnly = Boolean(mech?.quad_and_spin_only_attack);
+
   let atk = 0;
   if (isSpin) {
-    atk = cleared >= 3 ? 6 : cleared === 2 ? 4 : 2;
-  } else {
-    atk = cleared >= 4 ? 4 : cleared === 3 ? 2 : cleared === 2 ? 1 : 0;
+    atk = spinArr[Math.min(spinArr.length - 1, cleared)] ?? cleared * 2;
+    atk += Number(mech?.extra_spin_bonus_attack ?? 0);
+  } else if (!quadOnly || cleared >= 4) {
+    atk = normArr[Math.min(normArr.length - 1, cleared)] ?? (cleared >= 4 ? 4 : 0);
+    if (cleared >= 4) atk += Number(mech?.quad_bonus_attack ?? 0);
   }
-  if (b2b > 0 && (isSpin || cleared >= 4)) {
-    atk += b2b >= 3 ? 2 : 1;
+
+  const isB2bClear = isSpin || cleared >= 4;
+  if (b2b > 0 && isB2bClear) {
+    const b2bBase = tbl?.b2b_bonus ?? 1;
+    const chaining = ruleset?.combat?.b2b_chaining !== false;
+    atk += chaining ? b2bBase + (b2b >= 3 ? 1 : 0) : b2bBase;
   }
-  const comboTbl = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5];
-  atk += comboTbl[Math.min(comboTbl.length - 1, Math.max(0, combo))] ?? 0;
-  if (isPc) atk += 10;
+
+  const comboTbl = ruleset?.combat?.combo_table ?? [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5];
+  if (!quadOnly) {
+    atk += comboTbl[Math.min(comboTbl.length - 1, Math.max(0, combo))] ?? 0;
+  }
+  if (isPc) {
+    atk += tbl?.perfect_clear_bonus ?? 10;
+  }
   return atk;
 }
 
-export function evaluateBoardEngine(
-  grid: Uint8Array[],
+/**
+ * Evaluates a placement cleanly separated into:
+ * - `boardScore`: static post-boardstate health + setup potential (T-Spin slots, Quad well, overhang quality)
+ * - `transientScore`: cumulative action rewards (attack sent, B2B/combo, PC, skim/wasted-T penalties)
+ * So multi-ply beam search ranks plans by `cumTransient + postBoardEval(leafGrid)` (Cold Clear style)!
+ */
+export function evaluateBoardEngineSplit(
+  grid: Uint32Array,
   w: number,
   h: number,
   cleared: number,
@@ -238,23 +349,99 @@ export function evaluateBoardEngine(
   profile: EngineBotProfile,
   b2bCount: number,
   pendingGarbage: number,
-  comboCount = 0
-): number {
+  comboCount = 0,
+  ruleset?: Ruleset,
+  pieceName?: string
+): { boardScore: number; transientScore: number; total: number } {
   const m = analyzeBoardMetrics(grid, w, h);
   const danger = m.maxH >= h - 6 || pendingGarbage >= 5;
   const isPc = m.maxH === 0 && cleared > 0;
   const isB2bClear = (isSpin && cleared >= 1) || cleared >= 4;
   const breaksB2b = b2bCount > 0 && cleared > 0 && !isB2bClear;
 
-  let score =
-    -m.holes * (danger ? 44 : profile === "allspin" ? 36 : 30) -
-    m.coveredCells * (profile === "allspin" ? 8.2 : 7.0) -
-    m.bumpiness * (profile === "allspin" ? 1.8 : 2.2) -
-    m.rowTrans * 1.15 -
-    m.maxH * (danger ? 7.4 : 2.2);
+  if (profile === "bestbot" || profile === "xgboost") {
+    const inDanger = m.maxH >= h - 7 || pendingGarbage >= 5;
+    const cheeseMode = m.holes >= 3 || m.layersAboveLowestHole >= 3 || (pendingGarbage >= 4 && m.maxH >= h - 10);
+    const useInfDsMode = inDanger || cheeseMode;
 
-  if (profile === "infds" || (danger && profile !== "allspin" && profile !== "bestbot" && profile !== "xgboost")) {
-    // Downstack vision: heavily penalize layers covering lowest garbage hole!
+    const spinEnabled = ruleset?.rotation?.spin_detection !== "none";
+    const allSpinMode =
+      ruleset?.rotation?.spin_detection === "immobile_all_pieces" ||
+      ruleset?.rotation?.spin_detection === "all_mini" ||
+      ruleset?.rotation?.spin_detection === "t_spin_plus_all_spin";
+    const b2bRewardMult =
+      (ruleset?.combat?.attack_table?.b2b_bonus ?? 1) +
+      (ruleset?.mechanics?.surge_b2b_bank ? 0.6 : 0) +
+      (ruleset?.combat?.b2b_chaining ? 0.4 : 0);
+    const comboTbl = ruleset?.combat?.combo_table ?? [0, 0, 1, 1, 2, 2, 3, 3, 4];
+    const avgComboAtk = (comboTbl[3] ?? 1) + (comboTbl[5] ?? 2);
+    const comboWeight = Math.max(0.4, avgComboAtk / 3);
+    const atkOut = rulesetAttackForMove(cleared, isSpin, b2bCount, comboCount, isPc, ruleset);
+
+    // 1. Post-Boardstate Health + Setup Potential (evaluated ONCE at leaf of lookahead plan!)
+    let boardScore =
+      -m.cavityCells * (inDanger ? 56 : 44) -
+      m.overhangCells * (inDanger ? 22 : 9) -
+      m.coveredCells * 4.5 -
+      m.coveredCellsSq * 0.35 -
+      m.bumpiness * 6.0 -
+      m.bumpinessSq * 1.75 -
+      m.rowTrans * 1.3 -
+      m.extraDependencies * 24 -
+      m.maxH * 9.5 -
+      m.topHalf * 38 -
+      m.topQuarter * 130 +
+      m.wellDepth * (useInfDsMode ? 4 : 15);
+
+    if (spinEnabled) {
+      // Explicit T-Spin / All-Spin setup planning valuation on post-boardstate
+      boardScore += m.tSlotCount * 30 + (allSpinMode ? Math.min(3, m.spinOverhangCount) * 12 : 0);
+    }
+    if (useInfDsMode) {
+      boardScore -= m.layersAboveLowestHole * 24;
+      if (m.holes === 0) boardScore += 34;
+    } else {
+      boardScore -= m.layersAboveLowestHole * 4;
+      if (m.holes === 0) boardScore += 22;
+    }
+
+    // 2. Transient Action Rewards (accumulated across plies of the plan!)
+    let transientScore = atkOut * (useInfDsMode ? 42 : 36);
+    if (spinEnabled && !useInfDsMode && pieceName === "T" && !isSpin) {
+      transientScore -= 34;
+    }
+    if (useInfDsMode) {
+      transientScore += cleared * 30 + comboCount * 22 * comboWeight;
+    } else {
+      if (isB2bClear) {
+        transientScore += (b2bCount === 0 ? 58 : 48 + b2bCount * 20) * Math.max(0.6, b2bRewardMult);
+      } else if (cleared > 0) {
+        const skimBase = cleared === 1 ? -38 : cleared === 2 ? -26 : -15;
+        const quadOnlyExtra = ruleset?.mechanics?.quad_and_spin_only_attack ? -25 : 0;
+        transientScore += skimBase + quadOnlyExtra;
+        if (breaksB2b) transientScore -= Math.round(95 * Math.max(0.6, b2bRewardMult));
+      }
+      if (cleared > 0 && comboCount >= 1) {
+        transientScore += comboCount * 16 * comboWeight;
+      }
+    }
+    if (isPc) {
+      const pcBonus = ruleset?.combat?.attack_table?.perfect_clear_bonus ?? 10;
+      transientScore += Math.max(180, pcBonus * 28);
+    }
+    return { boardScore, transientScore, total: boardScore + transientScore };
+  }
+
+  let score =
+    -m.holes * (danger ? 44 : profile === "allspin" ? 38 : 34) -
+    m.coveredCells * (profile === "allspin" ? 8.5 : 7.8) -
+    m.bumpiness * (profile === "allspin" ? 2.1 : 2.3) -
+    m.bumpinessSq * 0.6 -
+    m.rowTrans * 1.2 -
+    m.extraDependencies * 18 -
+    m.maxH * (danger ? 7.6 : 2.6);
+
+  if (profile === "infds" || (danger && profile !== "allspin")) {
     score +=
       cleared * 26 -
       m.layersAboveLowestHole * 18 -
@@ -262,117 +449,108 @@ export function evaluateBoardEngine(
       m.maxH * 3.2;
     if (m.holes === 0) score += 28;
   } else if (profile === "allspin") {
-    // All-Spin Hunter: clean low-hole overhangs, strict B2B chain keeping (heavy skim penalty when not in danger!), multi-piece spins!
-    score += m.tSlotCount * 38 + Math.min(5, m.spinOverhangCount) * 26 - m.layersAboveLowestHole * (danger ? 12 : 4);
-    if (isSpin && cleared >= 3) score += 480 + b2bCount * 58;
-    else if (isSpin && cleared === 2) score += 320 + b2bCount * 52;
-    else if (isSpin && cleared === 1) score += 180 + b2bCount * 42;
-    else if (isSpin && cleared === 0) score += 28;
-    else if (cleared === 4) score += 140 + b2bCount * 36;
+    score += m.tSlotCount * 26 + Math.min(4, m.spinOverhangCount) * 15 - m.layersAboveLowestHole * (danger ? 14 : 6);
+    if (isSpin && cleared >= 3) score += 350 + b2bCount * 42;
+    else if (isSpin && cleared === 2) score += 235 + b2bCount * 36;
+    else if (isSpin && cleared === 1) score += 135 + b2bCount * 28;
+    else if (isSpin && cleared === 0) score += 14;
+    else if (cleared === 4) score += 135 + b2bCount * 30;
     else if (cleared > 0) {
-      // Heavy skim penalty when NOT in danger so All-Spin Hunter never breaks B2B or wastes spins on flat skims!
       if (!danger) {
-        score += breaksB2b ? -140 : -65;
+        score += breaksB2b ? -115 : -48;
       } else {
-        score += breaksB2b ? -35 : 8;
+        score += breaksB2b ? -28 : 12;
       }
     }
-    // Strong reward for initiating & keeping B2B chains when not in danger
     if (!danger && isB2bClear) {
-      score += b2bCount === 0 ? 85 : 95 + b2bCount * 24;
+      score += b2bCount === 0 ? 64 : 72 + b2bCount * 18;
     }
-    // Reward keeping & chaining combo (especially spin combos!)
     if (cleared > 0 && comboCount >= 1) {
-      score += comboCount * (isSpin ? 38 : danger ? 22 : 10);
+      score += comboCount * (isSpin ? 28 : danger ? 22 : 10);
     }
   } else if (profile === "quad") {
     let wellTop = 0;
     let adjTop = 0;
+    const bW1 = 1 << (w - 1);
+    const bW2 = w >= 2 ? 1 << (w - 2) : 0;
     for (let y = h - 1; y >= 0; y--) {
-      if (wellTop === 0 && grid[y][w - 1] !== 0) wellTop = y + 1;
-      if (adjTop === 0 && w >= 2 && grid[y][w - 2] !== 0) adjTop = y + 1;
+      if (wellTop === 0 && (grid[y] & bW1) !== 0) wellTop = y + 1;
+      if (adjTop === 0 && bW2 !== 0 && (grid[y] & bW2) !== 0) adjTop = y + 1;
     }
     const wellDepth = Math.max(0, adjTop - wellTop);
     score += Math.min(8, wellDepth) * 4.8 - wellTop * 6.5;
     if (cleared === 4) score += 92 + b2bCount * 10;
     else if (isSpin && cleared >= 2) score += 64;
     else if (cleared > 0 && !danger) score -= 14;
-  } else {
-    // BestBot (Versus): strict B2B chain keeping when clean; ONLY switches to InfDS downstack mode when in danger or cheese mode!
-    const atkOut = estimateVersusAttack(cleared, isSpin, b2bCount, comboCount, isPc);
-    const inDanger = m.maxH >= h - 7 || pendingGarbage >= 5;
-    const cheeseMode = m.holes >= 3 || m.layersAboveLowestHole >= 3 || (pendingGarbage >= 4 && m.maxH >= h - 10);
-    const useInfDsMode = inDanger || cheeseMode;
-
-    // All-Spin cavity awareness always active; InfDS hole-layer digging ONLY activates in danger / cheese mode!
-    score +=
-      m.tSlotCount * 30 +
-      Math.min(4, m.spinOverhangCount) * 18 -
-      m.layersAboveLowestHole * (useInfDsMode ? 22 : 3);
-
-    // Weighted strongly toward real versus attack output
-    score += atkOut * (useInfDsMode ? 44 : 40);
-    if (isSpin && cleared >= 1) score += 72 + b2bCount * 34;
-    else if (cleared === 4) score += 64 + b2bCount * 30;
-
-    if (useInfDsMode) {
-      // InfDS cheese/danger mode: fast downstacking, canceling & combo digging!
-      if (cleared > 0) score += cleared * 34 + comboCount * 28;
-      if (m.holes === 0) score += 26;
-    } else {
-      // Clean/safe B2B mode: strongly build & keep B2B chains, heavily penalize skims!
-      if (isB2bClear) {
-        score += b2bCount === 0 ? 90 : 65 + b2bCount * 32;
-      } else if (cleared > 0) {
-        score -= breaksB2b ? 135 : 55;
-      }
-      if (cleared > 0 && comboCount >= 1 && isB2bClear) {
-        score += comboCount * 22;
-      }
-      if (m.holes === 0) score += 18;
-    }
   }
 
-  if (m.maxH === 0) score += 280; // Perfect Clear!
-  return score;
+  if (m.maxH === 0) score += 280;
+  return { boardScore: score, transientScore: 0, total: score };
 }
 
-/** True immobile check (blocked in all 4 cardinal directions) for real All-Spins. */
-function isImmobile(
-  grid: Uint8Array[],
+export function evaluateBoardEngine(
+  grid: Uint32Array,
+  w: number,
+  h: number,
+  cleared: number,
+  isSpin: boolean,
+  profile: EngineBotProfile,
+  b2bCount: number,
+  pendingGarbage: number,
+  comboCount = 0,
+  ruleset?: Ruleset,
+  pieceName?: string
+): number {
+  return evaluateBoardEngineSplit(
+    grid, w, h, cleared, isSpin, profile, b2bCount, pendingGarbage, comboCount, ruleset, pieceName
+  ).total;
+}
+
+/** Infers a concise human-readable tactical plan from pre/post board metrics & move outcome. */
+export function inferTacticalPlan(
+  prevM: BoardMetrics,
+  afterM: BoardMetrics,
+  cleared: number,
+  isSpin: boolean,
+  b2bCount: number,
+  comboCount: number,
+  pendingGarbage: number,
+  isPc: boolean
+): string {
+  if (isPc) return "Perfect Clear Finish";
+  if (isSpin && cleared >= 2) return b2bCount >= 2 ? "B2B Spin Surge" : "Spin Attack";
+  if (cleared >= 4) return b2bCount >= 2 ? "B2B Quad Chain" : "Quad Spike";
+  if (pendingGarbage >= 4 && cleared >= 1) return "Counter / Cancel";
+  if (afterM.holes < prevM.holes || (prevM.layersAboveLowestHole >= 2 && afterM.layersAboveLowestHole < prevM.layersAboveLowestHole)) {
+    return comboCount >= 2 ? "Combo Downstack" : "Downstack Dig";
+  }
+  if (afterM.tSlotCount > prevM.tSlotCount) return "Building T-Spin Setup";
+  if (afterM.spinOverhangCount > prevM.spinOverhangCount && afterM.holes <= prevM.holes) return "Setting Up Spin Overhang";
+  if (afterM.wellDepth >= 3 && afterM.wellDepth >= prevM.wellDepth && afterM.holes === 0) return "Building Quad Well";
+  if (cleared > 0 && comboCount >= 2) return "Combo Chain";
+  if (cleared > 0 && b2bCount > 0) return "Skimming Stack";
+  if (afterM.maxH <= 5 && afterM.holes === 0) return "Clean Opener / PC Build";
+  return "Clean Stacking";
+}
+
+function isImmobileBB(
+  grid: Uint32Array,
   offsets: { x: number; y: number }[],
   x: number,
   y: number,
   w: number,
-  h: number
+  maxH: number
 ): boolean {
   return (
-    !canPlace(grid, offsets, x, y + 1, w, h) &&
-    !canPlace(grid, offsets, x, y - 1, w, h) &&
-    !canPlace(grid, offsets, x - 1, y, w, h) &&
-    !canPlace(grid, offsets, x + 1, y, w, h)
+    !canPlaceBB(grid, offsets, x, y + 1, w, maxH) &&
+    !canPlaceBB(grid, offsets, x, y - 1, w, maxH) &&
+    !canPlaceBB(grid, offsets, x - 1, y, w, maxH) &&
+    !canPlaceBB(grid, offsets, x + 1, y, w, maxH)
   );
 }
 
-const SRS_PLUS_KICKS: [number, number][] = [
-  [0, 0],
-  [-1, 0],
-  [1, 0],
-  [-1, 1],
-  [1, 1],
-  [0, -1],
-  [-1, -1],
-  [1, -1],
-  [0, -2],
-  [-1, -2],
-  [1, -2],
-];
-
-/**
- * Generates all reachable landing placements (including lateral overhang tucks AND true SRS+ spin-kicks!).
- */
 export function generateReachablePlacements(
-  grid: Uint8Array[],
+  grid: Uint32Array,
   piece: PieceDef,
   pieceIdx: number,
   w: number,
@@ -381,26 +559,92 @@ export function generateReachablePlacements(
   profile: EngineBotProfile,
   b2bCount: number,
   pendingGarbage: number,
-  comboCount = 0
+  comboCount = 0,
+  ruleset?: Ruleset,
+  skipDeepSpins = false
 ): EngineMoveCandidate[] {
   const candidates: EngineMoveCandidate[] = [];
   const seen = new Set<number>();
   const numRots = piece.name === "O" ? 1 : Math.min(4, piece.orientations.length);
-  const deepSpinSearch = profile === "allspin" || profile === "bestbot" || profile === "xgboost";
+  const deepSpinSearch = !skipDeepSpins && (profile === "allspin" || profile === "bestbot" || profile === "xgboost");
+  const maxH = h + 4;
+
+  const trySrsKicksFrom = (
+    baseX: number,
+    baseY: number,
+    baseRot: number,
+    preX: number,
+    preRot: number
+  ) => {
+    const rotDeltas: [number, "rot_cw" | "rot_ccw" | "rot_180"][] = [
+      [1, "rot_cw"],
+      [3, "rot_ccw"],
+      [2, "rot_180"],
+    ];
+    for (let di = 0; di < rotDeltas.length; di++) {
+      const [delta, action] = rotDeltas[di];
+      const nextRot = (baseRot + delta) % numRots;
+      const nextOffsets = piece.orientations[nextRot];
+      if (!nextOffsets) continue;
+      // Use EXACT SRS+ kick table (first valid kick wins — zero hallucinated kicks!)
+      const kicks = getSrsPlusKicks(piece.name, baseRot, nextRot);
+      for (let ki = 0; ki < kicks.length; ki++) {
+        const sx = baseX + kicks[ki][0];
+        const sy = baseY + kicks[ki][1];
+        if (!canPlaceBB(grid, nextOffsets, sx, sy, w, maxH)) continue;
+        let ty = sy;
+        while (ty > 0 && canPlaceBB(grid, nextOffsets, sx, ty - 1, w, maxH)) ty--;
+        const imm = isImmobileBB(grid, nextOffsets, sx, ty, w, maxH);
+        let hasOverhang = false;
+        for (let i = 0; i < nextOffsets.length; i++) {
+          const cx = sx + nextOffsets[i].x;
+          const cy = ty + nextOffsets[i].y + 1;
+          if (cy < h && cx >= 0 && cx < w && (grid[cy] & (1 << cx)) !== 0) {
+            hasOverhang = true;
+            break;
+          }
+        }
+        if (imm || hasOverhang) {
+          const skey = ((nextRot & 3) << 12) | (((sx + 4) & 63) << 6) | (ty & 63);
+          if (!seen.has(skey)) {
+            seen.add(skey);
+            const { next, cleared } = cloneAndLockBB(grid, nextOffsets, sx, ty, w, h);
+            const ev = evaluateBoardEngineSplit(next, w, h, cleared, true, profile, b2bCount, pendingGarbage, comboCount, ruleset, piece.name);
+            candidates.push({
+              useHold,
+              pieceIdx,
+              x: sx,
+              y: ty,
+              rot: nextRot,
+              isTuckOrSpin: true,
+              clearedLines: cleared,
+              score: ev.total,
+              transientScore: ev.transientScore,
+              boardScore: ev.boardScore,
+              afterGrid: next,
+              entry: { preX, preRot, action },
+            });
+          }
+        }
+        break; // Exact SRS+: stop at the first valid kick!
+      }
+    }
+  };
 
   for (let rot = 0; rot < numRots; rot++) {
     const offsets = piece.orientations[rot];
     if (!offsets) continue;
     for (let x = -2; x < w + 2; x++) {
-      let y = h - 1;
-      if (!canPlace(grid, offsets, x, y, w, h)) continue;
-      while (y > 0 && canPlace(grid, offsets, x, y - 1, w, h)) y--;
+      // Start in buffer zone (`y = h`) so high stacks (rows 18-19) never cause blind columns!
+      let y = h;
+      if (!canPlaceBB(grid, offsets, x, y, w, maxH)) continue;
+      while (y > 0 && canPlaceBB(grid, offsets, x, y - 1, w, maxH)) y--;
       const key = ((rot & 3) << 12) | (((x + 4) & 63) << 6) | (y & 63);
       if (!seen.has(key)) {
         seen.add(key);
-        const imm = isImmobile(grid, offsets, x, y, w, h);
-        const { next, cleared } = cloneAndLock(grid, offsets, x, y, w, h);
-        const score = evaluateBoardEngine(next, w, h, cleared, imm, profile, b2bCount, pendingGarbage, comboCount);
+        const imm = isImmobileBB(grid, offsets, x, y, w, maxH);
+        const { next, cleared } = cloneAndLockBB(grid, offsets, x, y, w, h);
+        const ev = evaluateBoardEngineSplit(next, w, h, cleared, imm, profile, b2bCount, pendingGarbage, comboCount, ruleset, piece.name);
         candidates.push({
           useHold,
           pieceIdx,
@@ -409,98 +653,62 @@ export function generateReachablePlacements(
           rot,
           isTuckOrSpin: imm,
           clearedLines: cleared,
-          score,
+          score: ev.total,
+          transientScore: ev.transientScore,
+          boardScore: ev.boardScore,
           afterGrid: next,
           entry: { preX: x, preRot: rot, action: "drop" },
         });
       }
 
-      // 1-step & 2-step lateral overhang tuck discovery!
+      // 1-step & 2-step lateral overhang tuck discovery (+ slide-then-rotate SRS+ spins!)
       for (const dir of [-1, 1]) {
         for (let dist = 1; dist <= 2; dist++) {
           const tx = x + dir * dist;
-          if (!canPlace(grid, offsets, tx, y, w, h)) break;
+          if (!canPlaceBB(grid, offsets, tx, y, w, maxH)) break;
           let ty = y;
-          while (ty > 0 && canPlace(grid, offsets, tx, ty - 1, w, h)) ty--;
-          const imm = isImmobile(grid, offsets, tx, ty, w, h);
-          const hasOverhang = offsets.some((c) => {
-            const cx = tx + c.x;
-            const cy = ty + c.y + 1;
-            return cy < h && cx >= 0 && cx < w && grid[cy][cx] !== 0;
-          });
-          if (!hasOverhang && !imm) continue;
-          const tkey = ((rot & 3) << 12) | (((tx + 4) & 63) << 6) | (ty & 63);
-          if (seen.has(tkey)) continue;
-          seen.add(tkey);
-          const { next, cleared } = cloneAndLock(grid, offsets, tx, ty, w, h);
-          const score = evaluateBoardEngine(next, w, h, cleared, imm || hasOverhang, profile, b2bCount, pendingGarbage, comboCount);
-          candidates.push({
-            useHold,
-            pieceIdx,
-            x: tx,
-            y: ty,
-            rot,
-            isTuckOrSpin: imm || hasOverhang,
-            clearedLines: cleared,
-            score,
-            afterGrid: next,
-            entry: {
-              preX: x,
-              preRot: rot,
-              action: dir < 0 ? "slide_left" : "slide_right",
-              slides: dist,
-            },
-          });
-        }
-      }
-
-      // True SRS+ Spin-Kick discovery (CW, CCW, 180°) for S/Z/L/J/T/I All-Spins & Overhang Kicks!
-      if (deepSpinSearch && numRots > 1) {
-        const rotDeltas: [number, "rot_cw" | "rot_ccw" | "rot_180"][] = [
-          [1, "rot_cw"],
-          [3, "rot_ccw"],
-          [2, "rot_180"],
-        ];
-        const kickLimit = SRS_PLUS_KICKS.length;
-        for (const [delta, action] of rotDeltas) {
-          const nextRot = (rot + delta) % numRots;
-          const nextOffsets = piece.orientations[nextRot];
-          if (!nextOffsets) continue;
-          for (let ki = 0; ki < kickLimit; ki++) {
-            const [kx, ky] = SRS_PLUS_KICKS[ki];
-            const sx = x + kx;
-            const sy = y + ky;
-            if (!canPlace(grid, nextOffsets, sx, sy, w, h)) continue;
-            let ty = sy;
-            while (ty > 0 && canPlace(grid, nextOffsets, sx, ty - 1, w, h)) ty--;
-            const imm = isImmobile(grid, nextOffsets, sx, ty, w, h);
-            const hasOverhang = nextOffsets.some((c) => {
-              const cx = sx + c.x;
-              const cy = ty + c.y + 1;
-              return cy < h && cx >= 0 && cx < w && grid[cy][cx] !== 0;
-            });
-            if (!imm && !hasOverhang) break; // first valid kick wasn't a spin pocket
-            const skey = ((nextRot & 3) << 12) | (((sx + 4) & 63) << 6) | (ty & 63);
-            if (!seen.has(skey)) {
-              seen.add(skey);
-              const { next, cleared } = cloneAndLock(grid, nextOffsets, sx, ty, w, h);
-              const score = evaluateBoardEngine(next, w, h, cleared, true, profile, b2bCount, pendingGarbage, comboCount);
+          while (ty > 0 && canPlaceBB(grid, offsets, tx, ty - 1, w, maxH)) ty--;
+          const imm = isImmobileBB(grid, offsets, tx, ty, w, maxH);
+          let hasOverhang = false;
+          for (let i = 0; i < offsets.length; i++) {
+            const cx = tx + offsets[i].x;
+            const cy = ty + offsets[i].y + 1;
+            if (cy < h && cx >= 0 && cx < w && (grid[cy] & (1 << cx)) !== 0) {
+              hasOverhang = true;
+              break;
+            }
+          }
+          if (hasOverhang || imm) {
+            const tkey = ((rot & 3) << 12) | (((tx + 4) & 63) << 6) | (ty & 63);
+            if (!seen.has(tkey)) {
+              seen.add(tkey);
+              const { next, cleared } = cloneAndLockBB(grid, offsets, tx, ty, w, h);
+              const ev = evaluateBoardEngineSplit(next, w, h, cleared, imm || hasOverhang, profile, b2bCount, pendingGarbage, comboCount, ruleset, piece.name);
               candidates.push({
                 useHold,
                 pieceIdx,
-                x: sx,
+                x: tx,
                 y: ty,
-                rot: nextRot,
-                isTuckOrSpin: true,
+                rot,
+                isTuckOrSpin: imm || hasOverhang,
                 clearedLines: cleared,
-                score,
+                score: ev.total,
+                transientScore: ev.transientScore,
+                boardScore: ev.boardScore,
                 afterGrid: next,
-                entry: { preX: x, preRot: rot, action },
+                entry: { preX: x, preRot: rot, action: dir < 0 ? "slide_left" : "slide_right", slides: dist },
               });
             }
-            break; // SRS takes the first valid kick test
+            if (deepSpinSearch && numRots > 1 && dist === 1) {
+              trySrsKicksFrom(tx, ty, rot, x, rot);
+            }
           }
         }
+      }
+
+      // Exact SRS+ Spin-Kick discovery from landing floor (CW, CCW, 180°)
+      if (deepSpinSearch && numRots > 1) {
+        trySrsKicksFrom(x, y, rot, x, rot);
       }
     }
   }
@@ -508,9 +716,10 @@ export function generateReachablePlacements(
 }
 
 interface BeamNode {
-  grid: Uint8Array[];
-  holdIdx: number; // -1 if empty
+  grid: Uint32Array;
+  holdIdx: number;
   queueOffset: number;
+  cumTransient: number;
   cumScore: number;
   spinChainCount: number;
   b2bCount: number;
@@ -520,33 +729,25 @@ interface BeamNode {
 }
 
 /**
- * Full-Queue Beam Search with Hold Branching & Transposition Deduplication:
- * Looks ahead across the ENTIRE visible `next_queue` (full queue depth!).
+ * Full-Queue Bitboard Beam Search with configurable budget (`maxDepth`, `beamWidth`).
  */
 export function findBestEngineMove(
   snap: RenderSnapshot,
   ruleset: Ruleset,
-  profile: EngineBotProfile = "xgboost"
+  profile: EngineBotProfile = "bestbot",
+  budget?: EngineSearchBudget
 ): EngineMoveCandidate | null {
   if (!snap.active) return null;
   const w = snap.width;
   const h = snap.height;
-  const baseGrid: Uint8Array[] = [];
-  for (let y = 0; y < h + 4; y++) {
-    const row = new Uint8Array(w);
-    if (y < h) {
-      for (let x = 0; x < w; x++) row[x] = snap.cells[y * w + x] !== 0 ? 1 : 0;
-    }
-    baseGrid.push(row);
-  }
+  const baseGrid = cellsToBitboard(snap.cells, w, h);
 
   const fullQueue = [snap.active.piece_idx, ...snap.next_queue];
   const initialHold = snap.hold_piece !== null ? snap.hold_piece : -1;
-  const maxDepth = fullQueue.length; // FULL QUEUE DEPTH!
+  const maxDepth = Math.min(fullQueue.length, budget?.maxDepth ?? fullQueue.length);
 
-  // Ply 0 expansion (root moves)
   const expandNode = (
-    grid: Uint8Array[],
+    grid: Uint32Array,
     curPieceIdx: number,
     holdIdx: number,
     qIdx: number,
@@ -571,14 +772,21 @@ export function findBestEngineMove(
       const multiSpinBonus =
         didSpinClear && nextChain >= 2
           ? profile === "allspin"
-            ? nextChain * nextChain * 240
-            : nextChain * 105
+            ? nextChain * 130
+            : nextChain * 70
           : 0;
+      // Cold Clear post-boardstate evaluation: accumulate transient rewards across plies + leaf post-boardstate health ONCE!
+      const isSplitProfile = profile === "bestbot" || profile === "xgboost";
+      const nextTransient = (parentNode ? parentNode.cumTransient : 0) + (m.transientScore ?? 0) + multiSpinBonus - holdPenalty;
+      const totalEval = isSplitProfile
+        ? nextTransient + (m.boardScore ?? m.score)
+        : (parentNode ? parentNode.cumScore * 0.72 : 0) + m.score + multiSpinBonus - holdPenalty;
       out.push({
         grid: m.afterGrid,
         holdIdx: nextHoldIdx,
         queueOffset: nextQOffset,
-        cumScore: (parentNode ? parentNode.cumScore * 0.78 : 0) + m.score + multiSpinBonus - holdPenalty,
+        cumTransient: nextTransient,
+        cumScore: totalEval,
         spinChainCount: nextChain,
         b2bCount: nextB2b,
         comboCount: nextCombo,
@@ -588,25 +796,16 @@ export function findBestEngineMove(
     };
 
     const curPiece = ruleset.pieces[curPieceIdx];
+    const skipDeep = Boolean(budget?.skipDeepSpins);
     if (curPiece) {
       const moves = generateReachablePlacements(
-        grid,
-        curPiece,
-        curPieceIdx,
-        w,
-        h,
-        false,
-        profile,
-        curB2b,
-        snap.pending_garbage,
-        curCombo
+        grid, curPiece, curPieceIdx, w, h, false, profile, curB2b, snap.pending_garbage, curCombo, ruleset, skipDeep
       );
-      for (const m of moves) {
-        pushChild(m, curPiece.name, holdIdx, qIdx + 1, 0);
+      for (let i = 0; i < moves.length; i++) {
+        pushChild(moves[i], curPiece.name, holdIdx, qIdx + 1, 0);
       }
     }
 
-    // Hold branch
     if (ruleset.hold.enabled) {
       const altPieceIdx = holdIdx >= 0 ? holdIdx : fullQueue[qIdx + 1];
       const nextHold = curPieceIdx;
@@ -614,19 +813,10 @@ export function findBestEngineMove(
       if (altPieceIdx !== undefined && altPieceIdx !== curPieceIdx && ruleset.pieces[altPieceIdx]) {
         const altPiece = ruleset.pieces[altPieceIdx];
         const hMoves = generateReachablePlacements(
-          grid,
-          altPiece,
-          altPieceIdx,
-          w,
-          h,
-          true,
-          profile,
-          curB2b,
-          snap.pending_garbage,
-          curCombo
+          grid, altPiece, altPieceIdx, w, h, true, profile, curB2b, snap.pending_garbage, curCombo, ruleset, skipDeep
         );
-        for (const m of hMoves) {
-          pushChild(m, altPiece.name, nextHold, nextQOffset, 0.5);
+        for (let i = 0; i < hMoves.length; i++) {
+          pushChild(hMoves[i], altPiece.name, nextHold, nextQOffset, 0.5);
         }
       }
     }
@@ -640,8 +830,9 @@ export function findBestEngineMove(
     nodes.sort((a, b) => b.cumScore - a.cumScore);
     const dedup = new Set<number>();
     const kept: BeamNode[] = [];
-    for (const n of nodes) {
-      const hVal = hashBoardState(n.grid, w, h, n.holdIdx);
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const hVal = hashBitboard(n.grid, h, n.holdIdx);
       if (dedup.has(hVal)) continue;
       dedup.add(hVal);
       kept.push(n);
@@ -651,12 +842,14 @@ export function findBestEngineMove(
   };
 
   const isWideSearch = profile === "bestbot" || profile === "xgboost" || profile === "allspin";
-  beam = pruneBeam(beam, isWideSearch ? 8 : 6);
+  const baseW = budget?.beamWidth ?? (isWideSearch ? 10 : 6);
+  beam = pruneBeam(beam, baseW);
 
-  // Iterate across the ENTIRE remaining Next Queue!
   for (let depth = 1; depth < maxDepth; depth++) {
     const nextBeam: BeamNode[] = [];
-    for (const node of beam) {
+    const childCap = budget?.beamWidth ? Math.min(3, budget.beamWidth) : isWideSearch ? 4 : 3;
+    for (let bi = 0; bi < beam.length; bi++) {
+      const node = beam[bi];
       const nextPieceIdx = fullQueue[node.queueOffset];
       if (nextPieceIdx === undefined) {
         nextBeam.push(node);
@@ -665,12 +858,22 @@ export function findBestEngineMove(
       const children = expandNode(node.grid, nextPieceIdx, node.holdIdx, node.queueOffset, false, node);
       if (children.length === 0) continue;
       children.sort((a, b) => b.cumScore - a.cumScore);
-      for (let i = 0; i < Math.min(isWideSearch ? 4 : 3, children.length); i++) {
+      for (let i = 0; i < Math.min(childCap, children.length); i++) {
         nextBeam.push(children[i]);
       }
     }
     if (nextBeam.length === 0) break;
-    const targetWidth = isWideSearch ? (depth <= 2 ? 5 : depth <= 4 ? 4 : 3) : (depth <= 2 ? 4 : depth <= 4 ? 3 : 2);
+    const targetWidth = budget?.beamWidth
+      ? Math.max(2, budget.beamWidth - depth)
+      : isWideSearch
+        ? depth <= 2
+          ? 7
+          : depth <= 4
+            ? 5
+            : 4
+        : depth <= 2
+          ? 4
+          : 3;
     beam = pruneBeam(nextBeam, targetWidth);
   }
 
@@ -678,13 +881,22 @@ export function findBestEngineMove(
   if (!winner) return null;
   winner.rootMove.pv = winner.pv;
   winner.rootMove.spinChainCount = winner.spinChainCount;
+  winner.rootMove.score = winner.cumScore;
+  const baseM = analyzeBoardMetrics(baseGrid, w, h);
+  const leafM = analyzeBoardMetrics(winner.grid, w, h);
+  winner.rootMove.planLabel = inferTacticalPlan(
+    baseM,
+    leafM,
+    winner.rootMove.clearedLines,
+    winner.rootMove.isTuckOrSpin,
+    winner.b2bCount,
+    winner.comboCount,
+    snap.pending_garbage,
+    leafM.maxH === 0 && winner.rootMove.clearedLines > 0
+  );
   return winner.rootMove;
 }
 
-/**
- * Full-Queue Principal-Variation (PV) Engine Coach for Free Play:
- * Compares your move against the full-queue beam search's optimal PV and diagnoses tactical reasons!
- */
 export function evaluateMoveWithEngineCoach(
   prevCells: number[],
   afterCells: number[],
@@ -695,28 +907,15 @@ export function evaluateMoveWithEngineCoach(
   w: number,
   h: number,
   cleared: number,
-  isSpin: boolean
+  isSpin: boolean,
+  profile: EngineBotProfile = "bestbot"
 ): EngineCoachReport {
-  const prevGrid: Uint8Array[] = [];
-  const afterGrid: Uint8Array[] = [];
-  for (let y = 0; y < h + 4; y++) {
-    const pr = new Uint8Array(w);
-    const ar = new Uint8Array(w);
-    if (y < h) {
-      for (let x = 0; x < w; x++) {
-        pr[x] = prevCells[y * w + x] !== 0 ? 1 : 0;
-        ar[x] = afterCells[y * w + x] !== 0 ? 1 : 0;
-      }
-    }
-    prevGrid.push(pr);
-    afterGrid.push(ar);
-  }
-
+  const prevGrid = cellsToBitboard(prevCells, w, h);
+  const afterGrid = cellsToBitboard(afterCells, w, h);
   const prevM = analyzeBoardMetrics(prevGrid, w, h);
   const afterM = analyzeBoardMetrics(afterGrid, w, h);
-  const actualScore = evaluateBoardEngine(afterGrid, w, h, cleared, isSpin, "xgboost", 0, 0);
+  const actualScore = evaluateBoardEngine(afterGrid, w, h, cleared, isSpin, profile, 0, 0, 0, ruleset, ruleset.pieces[prevPieceIdx]?.name);
 
-  // Build synthetic pre-move snapshot for full-queue beam search
   const pseudoSnap = {
     width: w,
     height: h,
@@ -728,7 +927,7 @@ export function evaluateMoveWithEngineCoach(
     pending_garbage: 0,
   } as unknown as RenderSnapshot;
 
-  const bestMove = findBestEngineMove(pseudoSnap, ruleset, "xgboost");
+  const bestMove = findBestEngineMove(pseudoSnap, ruleset, profile, { maxDepth: 3, beamWidth: 5 });
   const piece = ruleset.pieces[prevPieceIdx];
   const bestScore = bestMove ? bestMove.score : actualScore;
   const bestMoveDesc = bestMove
@@ -742,7 +941,6 @@ export function evaluateMoveWithEngineCoach(
     : "Current placement";
   const pvLine = bestMove?.pv?.slice(0, 4).join(" → ") ?? bestMoveDesc;
 
-  // Diagnose tactical reason
   let reason = "Clean stack";
   if (afterM.holes > prevM.holes) reason = `Created +${afterM.holes - prevM.holes} hole(s)`;
   else if (bestMove && bestMove.clearedLines >= 2 && cleared < 2) reason = "Missed multi-line / spin clear";
@@ -752,56 +950,16 @@ export function evaluateMoveWithEngineCoach(
   const loss = Math.max(0, Math.round(bestScore - actualScore));
   const delta = -loss;
   if (loss <= 5) {
-    return {
-      grade: "BEST",
-      color: "#4ade80",
-      delta,
-      message: `Engine-optimal! PV: ${pvLine}`,
-      bestMoveDesc,
-      pvLine,
-      reason,
-    };
+    return { grade: "BEST", color: "#4ade80", delta, message: `Engine-optimal! PV: ${pvLine}`, bestMoveDesc, pvLine, reason };
   }
   if (loss <= 16) {
-    return {
-      grade: "GOOD",
-      color: "#38bdf8",
-      delta,
-      message: `${reason}. PV: ${pvLine}`,
-      bestMoveDesc,
-      pvLine,
-      reason,
-    };
+    return { grade: "GOOD", color: "#38bdf8", delta, message: `${reason}. PV: ${pvLine}`, bestMoveDesc, pvLine, reason };
   }
   if (loss <= 34) {
-    return {
-      grade: "INACCURACY",
-      color: "#fde047",
-      delta,
-      message: `${reason}. Better PV: ${pvLine}`,
-      bestMoveDesc,
-      pvLine,
-      reason,
-    };
+    return { grade: "INACCURACY", color: "#fde047", delta, message: `${reason}. Better PV: ${pvLine}`, bestMoveDesc, pvLine, reason };
   }
   if (loss <= 58) {
-    return {
-      grade: "MISTAKE",
-      color: "#fb923c",
-      delta,
-      message: `${reason}. Engine PV: ${pvLine}`,
-      bestMoveDesc,
-      pvLine,
-      reason,
-    };
+    return { grade: "MISTAKE", color: "#fb923c", delta, message: `${reason}. Engine PV: ${pvLine}`, bestMoveDesc, pvLine, reason };
   }
-  return {
-    grade: "BLUNDER",
-    color: "#f87171",
-    delta,
-    message: `${reason}! Engine PV: ${pvLine}`,
-    bestMoveDesc,
-    pvLine,
-    reason,
-  };
+  return { grade: "BLUNDER", color: "#f87171", delta, message: `${reason}! Engine PV: ${pvLine}`, bestMoveDesc, pvLine, reason };
 }

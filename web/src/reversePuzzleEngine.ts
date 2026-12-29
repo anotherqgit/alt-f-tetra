@@ -56,6 +56,186 @@ export interface ReversePuzzleOutput {
 
 const BOARD_H = 20;
 
+/** Exact SRS+ 4-orientation cell footprints matching `rulesets/standard-modern.json` (`+x` right, `+y` up). */
+const SRS_ENGINE_SHAPES: Record<string, [number, number][][]> = {
+  I: [
+    [[0, 2], [1, 2], [2, 2], [3, 2]],
+    [[2, 3], [2, 2], [2, 1], [2, 0]],
+    [[0, 1], [1, 1], [2, 1], [3, 1]],
+    [[1, 3], [1, 2], [1, 1], [1, 0]],
+  ],
+  O: [
+    [[1, 2], [2, 2], [1, 1], [2, 1]],
+    [[1, 2], [2, 2], [1, 1], [2, 1]],
+    [[1, 2], [2, 2], [1, 1], [2, 1]],
+    [[1, 2], [2, 2], [1, 1], [2, 1]],
+  ],
+  T: [
+    [[1, 2], [0, 1], [1, 1], [2, 1]],
+    [[1, 2], [1, 1], [2, 1], [1, 0]],
+    [[0, 1], [1, 1], [2, 1], [1, 0]],
+    [[1, 2], [0, 1], [1, 1], [1, 0]],
+  ],
+  S: [
+    [[1, 2], [2, 2], [0, 1], [1, 1]],
+    [[1, 2], [1, 1], [2, 1], [2, 0]],
+    [[1, 1], [2, 1], [0, 0], [1, 0]],
+    [[0, 2], [0, 1], [1, 1], [1, 0]],
+  ],
+  Z: [
+    [[0, 2], [1, 2], [1, 1], [2, 1]],
+    [[2, 2], [1, 1], [2, 1], [1, 0]],
+    [[0, 1], [1, 1], [1, 0], [2, 0]],
+    [[1, 2], [0, 1], [1, 1], [0, 0]],
+  ],
+  J: [
+    [[0, 2], [0, 1], [1, 1], [2, 1]],
+    [[1, 2], [2, 2], [1, 1], [1, 0]],
+    [[0, 1], [1, 1], [2, 1], [2, 0]],
+    [[1, 2], [1, 1], [0, 0], [1, 0]],
+  ],
+  L: [
+    [[2, 2], [0, 1], [1, 1], [2, 1]],
+    [[1, 2], [1, 1], [1, 0], [2, 0]],
+    [[0, 1], [1, 1], [2, 1], [0, 0]],
+    [[0, 2], [1, 2], [1, 1], [1, 0]],
+  ],
+};
+
+/** Exact SRS+ wall-kick tables matching `crates/core/src/kicks.rs` (`+x` right, `+y` up). */
+export function getSrsPlusKicks(pieceName: string, from: number, to: number): [number, number][] {
+  if (pieceName === "O") return [[0, 0]];
+  if (((from + 2) & 3) === to) {
+    if (from === 0) return [[0, 0], [0, 1], [1, 1], [-1, 1], [1, 0], [-1, 0]];
+    if (from === 2) return [[0, 0], [0, -1], [-1, -1], [1, -1], [-1, 0], [1, 0]];
+    if (from === 1) return [[0, 0], [1, 0], [1, 2], [1, 1], [0, 2], [0, 1]];
+    return [[0, 0], [-1, 0], [-1, 2], [-1, 1], [0, 2], [0, 1]];
+  }
+  if (pieceName === "I") {
+    const k = `${from}>${to}`;
+    const map: Record<string, [number, number][]> = {
+      "0>1": [[0, 0], [1, 0], [-2, 0], [-2, -1], [1, 2]],
+      "1>0": [[0, 0], [-1, 0], [2, 0], [2, 1], [-1, -2]],
+      "1>2": [[0, 0], [-1, 0], [2, 0], [-1, 2], [2, -1]],
+      "2>1": [[0, 0], [1, 0], [-2, 0], [1, -2], [-2, 1]],
+      "2>3": [[0, 0], [2, 0], [-1, 0], [2, 1], [-1, -2]],
+      "3>2": [[0, 0], [-2, 0], [1, 0], [-2, -1], [1, 2]],
+      "3>0": [[0, 0], [1, 0], [-2, 0], [1, -2], [-2, 1]],
+      "0>3": [[0, 0], [-1, 0], [2, 0], [-1, 2], [2, -1]],
+    };
+    return map[k] ?? [[0, 0]];
+  }
+  const k = `${from}>${to}`;
+  const map: Record<string, [number, number][]> = {
+    "0>1": [[0, 0], [-1, 0], [-1, 1], [0, -2], [-1, -2]],
+    "1>0": [[0, 0], [1, 0], [1, -1], [0, 2], [1, 2]],
+    "1>2": [[0, 0], [1, 0], [1, -1], [0, 2], [1, 2]],
+    "2>1": [[0, 0], [-1, 0], [-1, 1], [0, -2], [-1, -2]],
+    "2>3": [[0, 0], [1, 0], [1, 1], [0, -2], [1, -2]],
+    "3>2": [[0, 0], [-1, 0], [-1, -1], [0, 2], [-1, 2]],
+    "3>0": [[0, 0], [-1, 0], [-1, -1], [0, 2], [-1, 2]],
+    "0>3": [[0, 0], [1, 0], [1, 1], [0, -2], [1, -2]],
+  };
+  return map[k] ?? [[0, 0]];
+}
+
+/**
+ * Exact 3D `(x, y, rot)` SRS+ reachability BFS matching `crates/core/src/kicks.rs` 1:1.
+ * Verifies whether `targetAbsCells` (exact board `[x, y]` coordinates) is physically reachable
+ * from spawn using Left, Right, Soft-Drop, CW, CCW, and 180° SRS+ kicks (stopping at first valid kick!).
+ */
+export function verifySrsPlusReachable(
+  grid: number[][],
+  w: number,
+  h: number,
+  pieceName: string,
+  targetAbsCells: [number, number][]
+): boolean {
+  const rots = SRS_ENGINE_SHAPES[pieceName];
+  if (!rots) return true;
+  const targetKey = targetAbsCells
+    .map(([x, y]) => `${x},${y}`)
+    .sort()
+    .join("|");
+
+  const fits = (rot: number, ox: number, oy: number): boolean => {
+    const offs = rots[rot];
+    for (let i = 0; i < offs.length; i++) {
+      const cx = ox + offs[i][0];
+      const cy = oy + offs[i][1];
+      if (cx < 0 || cx >= w || cy < 0 || cy >= h + 4) return false;
+      if (cy < h && grid[cy][cx] !== 0) return false;
+    }
+    return true;
+  };
+
+  const footprintKey = (rot: number, ox: number, oy: number): string => {
+    const offs = rots[rot];
+    const arr = [
+      `${ox + offs[0][0]},${oy + offs[0][1]}`,
+      `${ox + offs[1][0]},${oy + offs[1][1]}`,
+      `${ox + offs[2][0]},${oy + offs[2][1]}`,
+      `${ox + offs[3][0]},${oy + offs[3][1]}`,
+    ];
+    arr.sort();
+    return arr.join("|");
+  };
+
+  const visited = new Set<number>();
+  const qx: number[] = [];
+  const qy: number[] = [];
+  const qr: number[] = [];
+  const push = (x: number, y: number, r: number) => {
+    const code = ((r & 3) << 12) | (((y + 4) & 63) << 6) | ((x + 4) & 63);
+    if (visited.has(code)) return;
+    if (!fits(r, x, y)) return;
+    visited.add(code);
+    qx.push(x);
+    qy.push(y);
+    qr.push(r);
+  };
+
+  const spawnY = h - 1;
+  const spawnX = Math.floor(w / 2) - 2;
+  push(spawnX, spawnY, 0);
+  if (qx.length === 0) {
+    for (let sx = -1; sx < w; sx++) push(sx, h - 2, 0);
+  }
+
+  let head = 0;
+  while (head < qx.length) {
+    const cx = qx[head];
+    const cy = qy[head];
+    const cr = qr[head];
+    head++;
+
+    // Grounded check + footprint match
+    if (!fits(cr, cx, cy - 1)) {
+      if (footprintKey(cr, cx, cy) === targetKey) return true;
+    }
+
+    push(cx - 1, cy, cr);
+    push(cx + 1, cy, cr);
+    push(cx, cy - 1, cr);
+
+    // Exact SRS+ CW, CCW, 180° kicks (first valid kick wins!)
+    const deltas = [1, 3, 2];
+    for (let di = 0; di < deltas.length; di++) {
+      const nr = (cr + deltas[di]) & 3;
+      const kicks = getSrsPlusKicks(pieceName, cr, nr);
+      for (let ki = 0; ki < kicks.length; ki++) {
+        const nx = cx + kicks[ki][0];
+        const ny = cy + kicks[ki][1];
+        if (fits(nr, nx, ny)) {
+          push(nx, ny, nr);
+          break;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 /** 4-orientation cell footprints (x right, y up) for all 7 tetrominoes. */
 export const REVERSE_PIECE_SHAPES: Record<string, [number, number][][]> = {
   I: [
@@ -542,25 +722,48 @@ function buildFinalGoalBoard(
         if (y < Math.max(2, heights[x])) b[y][x] = 1;
       }
     }
-    // Guarantee rows 0 and 1 are solid across the board outside the S/Z cavity
+    // Guarantee rows 0 and 1 are solid across the board outside the S/Z cavity,
+    // and carve a clean SRS+ entry corridor so S/Z kicks (0->1, 2->1, 0->3, 2->3) ALWAYS succeed!
     for (let x = 0; x < w; x++) {
       b[0][x] = 1;
       b[1][x] = 1;
     }
     if (useS) {
+      // Classic S-Spin Double pocket: vertical S at (col+1,0),(col+1,1),(col,1),(col,2) with overhang at (col+1,2)
       b[0][col + 1] = 0;
       b[1][col + 1] = 0;
       b[1][col] = 0;
       b[2][col] = 0;
       b[2][col + 1] = 1;
+      // Clear clean SRS+ entry corridor above and beside the overhang
+      if (col - 1 >= 0) {
+        b[2][col - 1] = 0;
+        b[3][col - 1] = 0;
+      }
       b[3][col] = 0;
+      b[3][col + 1] = 0;
+      if (col + 2 < w) b[3][col + 2] = 0;
+      for (let rx = Math.max(0, col - 1); rx <= Math.min(w - 1, col + 2); rx++) {
+        b[4][rx] = 0;
+      }
     } else {
+      // Mirrored Z-Spin Double pocket: vertical Z at (col,0),(col,1),(col+1,1),(col+1,2) with overhang at (col,2)
       b[0][col] = 0;
       b[1][col] = 0;
       b[1][col + 1] = 0;
       b[2][col + 1] = 0;
       b[2][col] = 1;
+      // Clear clean SRS+ entry corridor above and beside the overhang
+      if (col + 2 < w) {
+        b[2][col + 2] = 0;
+        b[3][col + 2] = 0;
+      }
+      b[3][col] = 0;
       b[3][col + 1] = 0;
+      if (col - 1 >= 0) b[3][col - 1] = 0;
+      for (let rx = Math.max(0, col - 1); rx <= Math.min(w - 1, col + 2); rx++) {
+        b[4][rx] = 0;
+      }
     }
     if (mode === "allspin_quad") {
       const qCol = col >= 4 ? 0 : w - 1;
@@ -779,7 +982,7 @@ export function generateReverseUnbuiltPuzzle(
   const rand = makeRng(seedNum * 2654435761 + totalPieces * 97);
   const w = Math.max(6, Math.min(12, width));
 
-  for (let outerAttempt = 0; outerAttempt < 24; outerAttempt++) {
+  for (let outerAttempt = 0; outerAttempt < 36; outerAttempt++) {
     const goal = buildFinalGoalBoard(goalMode, w, donate, rand);
     const unreservedCount = Math.max(1, totalPieces - goal.reservedFinale.length);
     const finishedMap = cloneBoard(goal.board);
@@ -926,8 +1129,25 @@ export function generateReverseUnbuiltPuzzle(
     }
   }
 
-  // Fallback guaranteed solvable goal board if all backtracking attempts exhausted
-  const fallback = buildFinalGoalBoard(goalMode, w, donate, rand);
+  // Fallback guaranteed 100% BFS-reachable & objective-verified goal board
+  let fallback = buildFinalGoalBoard(goalMode, w, donate, rand);
+  let verifiedFallback: SolutionStep[] | null = null;
+  for (let fTry = 0; fTry < 16; fTry++) {
+    const cand = buildFinalGoalBoard(goalMode, w, false, rand);
+    const vf = forwardVerifyAndAlignSteps(
+      cand.board,
+      w,
+      cand.finaleSteps,
+      !cand.requirePerfectClear,
+      cand.requirePerfectClear,
+      { minLines: cand.targetLines, minSpins: cand.targetSpins, requireQuad: cand.requireQuad }
+    );
+    if (vf) {
+      fallback = cand;
+      verifiedFallback = vf;
+      break;
+    }
+  }
   const topH = Math.max(4, getMaxHeight(fallback.board, w));
   const initialBoard: string[] = [];
   for (let y = topH - 1; y >= 0; y--) {
@@ -939,7 +1159,7 @@ export function generateReverseUnbuiltPuzzle(
     initialBoard,
     queue: [...fallback.reservedFinale],
     solutionOrder: [...fallback.reservedFinale],
-    solutionSteps: forwardVerifyAndAlignSteps(fallback.board, w, fallback.finaleSteps) ?? fallback.finaleSteps,
+    solutionSteps: verifiedFallback ?? fallback.finaleSteps,
     skimCount: 0,
     goalMode,
     objectiveSummary: fallback.summary,

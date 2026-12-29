@@ -76,6 +76,10 @@ export class QuadBotClient {
   private bestbotTimedSpike = false;
   private lastPlannedCleared = 0;
   private lastPlannedPending = 0;
+  private turnBasedPieces = 0;
+  private isMyTurn = true;
+  private piecesPlacedThisTurn = 0;
+  private turnSeq = 0;
   private planQueue: number[] = [];
   private copycatQueue: number[] = [];
 
@@ -185,6 +189,19 @@ export class QuadBotClient {
           this.rulesetJson = msg.ruleset_json;
           this.ruleset = JSON.parse(msg.ruleset_json) as Ruleset;
         }
+        if (typeof msg.turn_based_pieces === "number") {
+          this.turnBasedPieces = msg.turn_based_pieces;
+        }
+        break;
+      }
+      case "turn_changed": {
+        if (this.turnBasedPieces > 0) {
+          this.isMyTurn = String(msg.active_pubkey) === this.identity.pubkeyHex;
+          if (this.isMyTurn) {
+            this.piecesPlacedThisTurn = 0;
+            this.ticksUntilNextPiece = 8;
+          }
+        }
         break;
       }
       case "relay_input": {
@@ -214,12 +231,21 @@ export class QuadBotClient {
       case "seed_agreed": {
         this.stopLoop();
         const seedHex = String(msg.seed_hex);
-        this.game = new WasmGame(this.rulesetJson, seedHex);
+        let matchRulesetJson = this.rulesetJson;
+        if (this.turnBasedPieces > 0) {
+          const rs = JSON.parse(matchRulesetJson) as Ruleset;
+          rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
+          matchRulesetJson = JSON.stringify(rs, null, 2);
+        }
+        this.game = new WasmGame(matchRulesetJson, seedHex);
         this.roundActive = true;
         this.planQueue = [];
         this.copycatQueue = [];
         this.ticksUntilNextPiece = 10;
         this.pendingGarbageThisTick = 0;
+        this.piecesPlacedThisTurn = 0;
+        this.turnSeq = 0;
+        this.isMyTurn = this.turnBasedPieces === 0;
         const tickMs = Math.max(8, Math.round(1000 / Math.max(30, this.ruleset.tick_rate_hz)));
         this.tickTimer = window.setInterval(() => this.stepBotTick(), tickMs);
         break;
@@ -244,6 +270,7 @@ export class QuadBotClient {
 
   private stepBotTick(): void {
     if (!this.game || !this.roundActive) return;
+    if (this.turnBasedPieces > 0 && !this.isMyTurn) return;
 
     let bits = 0;
     if (this.style === "copycat") {
@@ -324,6 +351,20 @@ export class QuadBotClient {
       }
       this.bestbotTimedSpike = false;
       this.planQueue = [];
+      if (this.turnBasedPieces > 0) {
+        this.piecesPlacedThisTurn++;
+        if (this.piecesPlacedThisTurn >= this.turnBasedPieces) {
+          this.isMyTurn = false;
+          this.piecesPlacedThisTurn = 0;
+          this.turnSeq++;
+          this.sendWs({
+            type: "turn_ended",
+            room_id: this.roomId,
+            from_pubkey: this.identity.pubkeyHex,
+            turn_seq: this.turnSeq,
+          });
+        }
+      }
     }
 
     if (toppedOut) {
