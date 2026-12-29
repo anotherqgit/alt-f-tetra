@@ -139,8 +139,21 @@ impl WasmGame {
     pub fn set_board_cell(&mut self, x: i32, y: i32, val: u16) {
         let cell = match val {
             0 => Cell::Empty,
-            u16::MAX => Cell::Garbage,
-            id => Cell::Piece(id - 1),
+            65535 => Cell::Garbage,
+            65534 => Cell::ArmoredGarbage,
+            65533 => Cell::Bomb,
+            65532 => Cell::Divider,
+            65531 => Cell::ShiftGarbage,
+            65530 => Cell::StealthGarbage,
+            65529 => Cell::SparkGarbage,
+            65528 => Cell::HeavyGarbage,
+            65527 => Cell::IceGarbage,
+            65501..=65520 => Cell::SpecialGarbage((val - 65500) as u8),
+            id => {
+                let idx = (id - 1) as usize;
+                let max_p = self.state.ruleset.pieces.len().max(1);
+                Cell::Piece((idx % max_p) as u16)
+            }
         };
         self.state.set_board_cell(x, y, cell);
     }
@@ -414,6 +427,7 @@ pub fn encode_single_player_replay(
         scenario,
         seed: String::from(seed_hex),
         players: vec![player],
+        garbage_by_tick: Default::default(),
         final_state_hash: String::from(final_state_hash),
         signatures: Vec::new(),
     };

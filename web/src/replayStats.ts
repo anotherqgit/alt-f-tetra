@@ -79,6 +79,7 @@ export function computeAdvancedReplayStats(
 
     const evs = JSON.parse(game.step(bits)) as SimEvent[];
     const sec = Math.floor(t / hz);
+    let lastLockMaxH = 0;
     for (const ev of evs) {
       if (ev.type === "piece_locked") {
         lockTicks.push(t);
@@ -99,6 +100,7 @@ export function computeAdvancedReplayStats(
             if (snap.cells[y * w + x] === 0) curHoles++;
           }
         }
+        lastLockMaxH = curMaxH;
         let curBump = 0;
         for (let x = 0; x < w - 1; x++) curBump += Math.abs(colH[x] - colH[x + 1]);
         heightSamples++;
@@ -161,7 +163,7 @@ export function computeAdvancedReplayStats(
           if (cmb >= 4) combos4++;
           if (cmb >= 7) combos7++;
         }
-        if (lastSnap && maxH >= lastSnap.height - 4 && c >= 2) clutchSaves++;
+        if (lastSnap && lastLockMaxH >= lastSnap.height - 4 && c >= 2) clutchSaves++;
       }
     }
   }
@@ -171,6 +173,19 @@ export function computeAdvancedReplayStats(
   }
 
   const finalSnap = JSON.parse(game.snapshot_json()) as RenderSnapshot;
+  try { game.free(); } catch { /* ignore */ }
+  const finalOccupiedH = (() => {
+    let mh = 0;
+    for (let x = 0; x < finalSnap.width; x++) {
+      for (let y = finalSnap.height - 1; y >= 0; y--) {
+        if ((finalSnap.cells[y * finalSnap.width + x] ?? 0) !== 0) {
+          if (y + 1 > mh) mh = y + 1;
+          break;
+        }
+      }
+    }
+    return mh;
+  })();
   const totalSecs = Math.max(0.01, frames.length / hz);
   const mins = totalSecs / 60;
   const st = finalSnap.stats;
@@ -346,7 +361,7 @@ export function computeAdvancedReplayStats(
       items: [
         ["Avg Stack Height", f(heightSum / Math.max(1, heightSamples), 1)],
         ["Peak Stack Height", String(maxH)],
-        ["Final Stack Height", String(finalSnap.height)],
+        ["Final Stack Height", String(finalOccupiedH)],
         ["Avg Open Holes", f(holeSum / Math.max(1, heightSamples), 2)],
         ["Peak Open Holes", String(maxHoles)],
         ["Zero-Hole Lock %", pct(zeroHoleLocks, heightSamples)],
@@ -604,7 +619,8 @@ export function computeVersusAdvancedStats(
   }
   if (curB2b > 0) { b2bStreaks++; b2bStreakSum += curB2b; }
 
-  const finalSnap = lastSnap ?? (JSON.parse(game.snapshot_json()) as RenderSnapshot);
+  const finalSnap = JSON.parse(game.snapshot_json()) as RenderSnapshot;
+  try { game.free(); } catch { /* ignore */ }
   const st = finalSnap.stats;
   const pcsLocked = Math.max(1, st.pieces_locked);
   const lines = Math.max(1, st.lines_cleared);

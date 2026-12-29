@@ -128,10 +128,14 @@ export function evaluateSingleReplayMove(
   const prevM = analyzeBoardMetrics(prevGrid, w, h);
   const afterM = analyzeBoardMetrics(afterGrid, w, h);
 
-  const pseudoSnap = {
-    ...prevSnap,
-    active: { piece_idx: prevPieceIdx, x: 3, y: h - 2, rotation: 0 },
-  } as RenderSnapshot;
+  // IMPORTANT: Pass `prevSnap` directly when `prevSnap.active` is present so Hold moves do NOT overwrite
+  // `active.piece_idx` with the post-hold locked piece (which would duplicate the held piece and erase the spawned piece)!
+  const pseudoSnap = prevSnap.active
+    ? prevSnap
+    : ({
+        ...prevSnap,
+        active: { piece_idx: prevPieceIdx, x: 3, y: h - 2, rotation: 0 },
+      } as RenderSnapshot);
 
   // Adaptive 1+ ply lookahead: use 2-ply post-boardstate planning in tactical positions (danger, holes, spins, setups, garbage)
   // and 1-ply in quiet positions so live replay review stays fast AND understands multi-piece plans!
@@ -174,8 +178,11 @@ export function evaluateSingleReplayMove(
       actualScore = actualSplit.transientScore + contMove.score;
     }
   }
+  // Discount newly risen garbage rows when grading so a garbage spike arriving on lock doesn't trigger a false blunder!
+  const garbageRisen = Math.max(0, (afterSnap.stats.garbage_received ?? 0) - (prevSnap.stats.garbage_received ?? 0));
   const bestScore = bestMove ? bestMove.score : actualScore;
-  const delta = Math.round(actualScore - bestScore);
+  const rawDelta = Math.round(actualScore - bestScore);
+  const delta = garbageRisen > 0 && rawDelta < 0 ? Math.min(0, rawDelta + garbageRisen * 22) : rawDelta;
   const botSawIt = Boolean(
     bestMove && (bitboardsEqual(afterGrid, bestMove.afterGrid, h) || (delta >= -3 && clearedCnt === bestMove.clearedLines))
   );

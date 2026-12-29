@@ -340,9 +340,16 @@ pub struct MechanicsConfig {
     /// TETR.IO S2: Perfect Clear increments B2B (and awards B2B bonus when already in B2B).
     #[serde(default, skip_serializing_if = "is_false")]
     pub pc_grants_b2b: bool,
+    /// TETR.IO S2: Opener Phase — during the first N pieces, if pending garbage > attack sent, canceling power is 2x.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub opener_phase_pieces: u32,
     /// Campaign & Planetary Mechanics by ID (1..=150). Empty by default so standard ruleset hashes are unaffected.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub campaign_mods: Vec<u16>,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 fn is_zero_u64(v: &u64) -> bool {
@@ -461,6 +468,7 @@ impl Default for MechanicsConfig {
             garbage_margin_ticks: 0,
             garbage_special_bonus: false,
             pc_grants_b2b: false,
+            opener_phase_pieces: 0,
             campaign_mods: Vec::new(),
         }
     }

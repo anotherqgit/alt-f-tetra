@@ -6,7 +6,7 @@ import type { RenderSnapshot, Ruleset, SimEvent } from "./types";
 
 const INPUT_MOVE_LEFT = 1 << 0;
 const INPUT_MOVE_RIGHT = 1 << 1;
-const INPUT_SOFT_DROP = 1 << 2;
+const INPUT_SONIC_DROP = 1 << 5;
 const INPUT_HARD_DROP = 1 << 6;
 const INPUT_ROTATE_CW = 1 << 7;
 const INPUT_ROTATE_CCW = 1 << 8;
@@ -82,6 +82,7 @@ export class QuadBotClient {
   private turnSeq = 0;
   private planQueue: number[] = [];
   private copycatQueue: number[] = [];
+  private disposed = false;
 
   constructor(
     public readonly name: string,
@@ -100,6 +101,7 @@ export class QuadBotClient {
 
   async connect(): Promise<void> {
     this.identity = await createEphemeralBotIdentity();
+    if (this.disposed) return;
     const ws = new WebSocket(this.wsUrl);
     this.ws = ws;
 
@@ -136,6 +138,7 @@ export class QuadBotClient {
   }
 
   disconnect(): void {
+    this.disposed = true;
     this.stopLoop();
     if (this.ws) {
       this.ws.close();
@@ -432,37 +435,47 @@ export class QuadBotClient {
       // Physical soft-drop + tuck / SRS+ spin-kick sequence!
       const preRotDiff = (entry.preRot - startRot + 4) % 4;
       if (preRotDiff === 1) seq.push(INPUT_ROTATE_CW);
-      else if (preRotDiff === 2) seq.push(INPUT_ROTATE_180);
-      else if (preRotDiff === 3) seq.push(INPUT_ROTATE_CCW);
+      else if (preRotDiff === 2) {
+        if (this.ruleset.rotation.allow_180) seq.push(INPUT_ROTATE_180);
+        else seq.push(INPUT_ROTATE_CW, INPUT_ROTATE_CW);
+      } else if (preRotDiff === 3) seq.push(INPUT_ROTATE_CCW);
 
       const preDx = entry.preX - startX;
       const preStep = preDx < 0 ? INPUT_MOVE_LEFT : INPUT_MOVE_RIGHT;
       for (let i = 0; i < Math.abs(preDx); i++) {
         seq.push(preStep);
       }
-      // Soft-drop down to the overhang pocket
-      const dropTicks = Math.max(4, Math.min(22, snap.height - chosen.y));
-      for (let i = 0; i < dropTicks; i++) {
-        seq.push(INPUT_SOFT_DROP);
+      // Instant Sonic Soft-Drop straight to the landing floor / overhang pocket (1 tick!)
+      seq.push(INPUT_SONIC_DROP);
+      // Optional pre-slide under overhang before executing a spin kick
+      if (entry.preSlideDir && entry.preSlides) {
+        const psBit = entry.preSlideDir < 0 ? INPUT_MOVE_LEFT : INPUT_MOVE_RIGHT;
+        for (let i = 0; i < entry.preSlides; i++) seq.push(psBit);
+        seq.push(INPUT_SONIC_DROP);
       }
       // Execute the final tuck slide or SRS+ spin kick!
       if (entry.action === "slide_left") {
         for (let i = 0; i < (entry.slides ?? 1); i++) seq.push(INPUT_MOVE_LEFT);
+        seq.push(INPUT_SONIC_DROP);
       } else if (entry.action === "slide_right") {
         for (let i = 0; i < (entry.slides ?? 1); i++) seq.push(INPUT_MOVE_RIGHT);
+        seq.push(INPUT_SONIC_DROP);
       } else if (entry.action === "rot_cw") {
         seq.push(INPUT_ROTATE_CW);
       } else if (entry.action === "rot_ccw") {
         seq.push(INPUT_ROTATE_CCW);
       } else if (entry.action === "rot_180") {
-        seq.push(INPUT_ROTATE_180);
+        if (this.ruleset.rotation.allow_180) seq.push(INPUT_ROTATE_180);
+        else seq.push(INPUT_ROTATE_CW, INPUT_ROTATE_CW);
       }
       seq.push(INPUT_HARD_DROP);
     } else {
       const rotDiff = (chosen.rot - startRot + 4) % 4;
       if (rotDiff === 1) seq.push(INPUT_ROTATE_CW);
-      else if (rotDiff === 2) seq.push(INPUT_ROTATE_180);
-      else if (rotDiff === 3) seq.push(INPUT_ROTATE_CCW);
+      else if (rotDiff === 2) {
+        if (this.ruleset.rotation.allow_180) seq.push(INPUT_ROTATE_180);
+        else seq.push(INPUT_ROTATE_CW, INPUT_ROTATE_CW);
+      } else if (rotDiff === 3) seq.push(INPUT_ROTATE_CCW);
 
       const dx = chosen.x - startX;
       const stepBit = dx < 0 ? INPUT_MOVE_LEFT : INPUT_MOVE_RIGHT;

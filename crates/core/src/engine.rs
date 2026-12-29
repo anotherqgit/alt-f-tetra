@@ -221,6 +221,7 @@ pub struct GameState {
     pub sentinel: Option<SentinelState>,
     piece_rng: DeterministicRng,
     garbage_rng: DeterministicRng,
+    tetrio_rngex: u64,
     randomizer: PieceRandomizer,
 }
 
@@ -251,8 +252,16 @@ impl GameState {
 
         let mut next_queue = VecDeque::with_capacity(ruleset.next_queue_size + 1);
         let mut sentinel = None;
+        let mut tetrio_rngex: u64 = 0;
 
         if let Some(sc) = scenario {
+            if let Some(rs) = sc.tetrio_rngex_seed {
+                let mut t = (rs as u64) % 2147483647;
+                if t == 0 {
+                    t = 2147483646;
+                }
+                tetrio_rngex = t;
+            }
             // Populate initial board (rows given top-to-bottom, placed at bottom of playfield)
             let row_count = sc.initial_board.len();
             for (i, row_str) in sc.initial_board.iter().enumerate() {
@@ -351,6 +360,7 @@ impl GameState {
             sentinel,
             piece_rng,
             garbage_rng,
+            tetrio_rngex,
             randomizer,
         };
 
@@ -740,7 +750,9 @@ impl GameState {
             if want_l && !want_r {
                 if self.try_move(-1, 0) {
                     let mut dx = -1;
-                    if self.ruleset.mechanics.slippery_floor && self.try_move(-1, 0) {
+                    if (self.ruleset.mechanics.slippery_floor || self.board.has_ice_garbage())
+                        && self.try_move(-1, 0)
+                    {
                         dx -= 1;
                     }
                     if self.finesse_last_move_dir == -1
@@ -761,7 +773,9 @@ impl GameState {
             } else if want_r && !want_l {
                 if self.try_move(1, 0) {
                     let mut dx = 1;
-                    if self.ruleset.mechanics.slippery_floor && self.try_move(1, 0) {
+                    if (self.ruleset.mechanics.slippery_floor || self.board.has_ice_garbage())
+                        && self.try_move(1, 0)
+                    {
                         dx += 1;
                     }
                     if self.finesse_last_move_dir == 1
@@ -788,13 +802,23 @@ impl GameState {
             && (rot_cap == 0 || self.piece_rotations_count < rot_cap);
         if can_rot {
             if input.has(InputFrame::ROTATE_CW) {
-                if let (Some(alt), Some(act)) = (self.quantum_alt_piece_idx, self.active.as_mut()) {
+                let swapped_quantum = if let (Some(alt), Some(act)) =
+                    (self.quantum_alt_piece_idx, self.active.as_mut())
+                {
                     let prev_idx = act.piece_idx;
                     act.piece_idx = alt;
                     self.quantum_alt_piece_idx = Some(prev_idx);
-                }
+                    Some((prev_idx, alt))
+                } else {
+                    None
+                };
                 if self.try_rotate(RotationDir::Cw, &mut events) {
                     self.finesse_inputs = self.finesse_inputs.saturating_add(1);
+                } else if let Some((prev_idx, alt)) = swapped_quantum {
+                    if let Some(act) = self.active.as_mut() {
+                        act.piece_idx = prev_idx;
+                    }
+                    self.quantum_alt_piece_idx = Some(alt);
                 }
             }
             if input.has(InputFrame::ROTATE_CCW) {
@@ -1064,14 +1088,14 @@ impl GameState {
             candidate_xs.push(base_x);
         }
 
+        let max_up = if self.ruleset.mechanics.no_lockout { 3 } else { 1 };
         let mut chosen: Option<(i32, i32)> = None;
-        for cx in candidate_xs {
-            if self.board.can_place_ex(offsets, cx, base_y, wrap, ceil) {
-                chosen = Some((cx, base_y));
-                break;
-            } else if self.board.can_place_ex(offsets, cx, base_y + 1, wrap, ceil) {
-                chosen = Some((cx, base_y + 1));
-                break;
+        'spawn_search: for cx in candidate_xs {
+            for dy in 0..=max_up {
+                if self.board.can_place_ex(offsets, cx, base_y + dy, wrap, ceil) {
+                    chosen = Some((cx, base_y + dy));
+                    break 'spawn_search;
+                }
             }
         }
 
@@ -1406,6 +1430,8 @@ impl GameState {
         kick_index: u8,
     ) -> SpinKind {
         let piece = &self.ruleset.pieces[piece_idx];
+        let wrap = self.ruleset.mechanics.wrap_x;
+        let ceil = self.effective_ceiling;
         match self.ruleset.rotation.spin_detection {
             SpinDetectionMode::None => SpinKind::None,
             SpinDetectionMode::TSpin3Corner => {
@@ -1415,10 +1441,10 @@ impl GameState {
                 // Diagonal corners around the T-piece center `(x + pivot_x, y + pivot_y)`
                 let cx = x + piece.pivot_2x.x / 2;
                 let cy = y + piece.pivot_2x.y / 2;
-                let tl = self.board.is_blocked(cx - 1, cy + 1);
-                let tr = self.board.is_blocked(cx + 1, cy + 1);
-                let bl = self.board.is_blocked(cx - 1, cy - 1);
-                let br = self.board.is_blocked(cx + 1, cy - 1);
+                let tl = self.board.is_blocked_ex(cx - 1, cy + 1, wrap, ceil);
+                let tr = self.board.is_blocked_ex(cx + 1, cy + 1, wrap, ceil);
+                let bl = self.board.is_blocked_ex(cx - 1, cy - 1, wrap, ceil);
+                let br = self.board.is_blocked_ex(cx + 1, cy - 1, wrap, ceil);
                 let count = (tl as u8) + (tr as u8) + (bl as u8) + (br as u8);
                 if count < 3 {
                     return SpinKind::None;
@@ -1438,10 +1464,10 @@ impl GameState {
             }
             SpinDetectionMode::ImmobileAllPieces => {
                 let offsets = &piece.orientations[rotation as usize];
-                let can_up = self.board.can_place(offsets, x, y + 1);
-                let can_down = self.board.can_place(offsets, x, y - 1);
-                let can_left = self.board.can_place(offsets, x - 1, y);
-                let can_right = self.board.can_place(offsets, x + 1, y);
+                let can_up = self.board.can_place_ex(offsets, x, y + 1, wrap, ceil);
+                let can_down = self.board.can_place_ex(offsets, x, y - 1, wrap, ceil);
+                let can_left = self.board.can_place_ex(offsets, x - 1, y, wrap, ceil);
+                let can_right = self.board.can_place_ex(offsets, x + 1, y, wrap, ceil);
                 if !can_up && !can_down && (!can_left || !can_right) {
                     SpinKind::Full
                 } else {
@@ -1452,10 +1478,10 @@ impl GameState {
                 if piece.is_t_piece {
                     let cx = x + piece.pivot_2x.x / 2;
                     let cy = y + piece.pivot_2x.y / 2;
-                    let tl = self.board.is_blocked(cx - 1, cy + 1);
-                    let tr = self.board.is_blocked(cx + 1, cy + 1);
-                    let bl = self.board.is_blocked(cx - 1, cy - 1);
-                    let br = self.board.is_blocked(cx + 1, cy - 1);
+                    let tl = self.board.is_blocked_ex(cx - 1, cy + 1, wrap, ceil);
+                    let tr = self.board.is_blocked_ex(cx + 1, cy + 1, wrap, ceil);
+                    let bl = self.board.is_blocked_ex(cx - 1, cy - 1, wrap, ceil);
+                    let br = self.board.is_blocked_ex(cx + 1, cy - 1, wrap, ceil);
                     let count = (tl as u8) + (tr as u8) + (bl as u8) + (br as u8);
                     if count < 3 {
                         return SpinKind::None;
@@ -1613,6 +1639,21 @@ impl GameState {
             }
         }
 
+        // Evaluate pre-lock 4-direction immobility BEFORE writing piece cells to the board!
+        let pre_lock_immobile = if self.ruleset.rotation.spin_detection
+            == SpinDetectionMode::ImmobileAllPieces
+        {
+            let wrap = self.ruleset.mechanics.wrap_x;
+            let ceil = self.effective_ceiling;
+            let can_up = self.board.can_place_ex(offsets, active.x, active.y + 1, wrap, ceil);
+            let can_down = self.board.can_place_ex(offsets, active.x, active.y - 1, wrap, ceil);
+            let can_left = self.board.can_place_ex(offsets, active.x - 1, active.y, wrap, ceil);
+            let can_right = self.board.can_place_ex(offsets, active.x + 1, active.y, wrap, ceil);
+            !can_up && !can_down && !can_left && !can_right
+        } else {
+            false
+        };
+
         self.board.lock_piece_ex(
             offsets,
             active.x,
@@ -1712,20 +1753,8 @@ impl GameState {
         } else {
             SpinKind::None
         };
-        // In ImmobileAllPieces (used by S/Z/L/J All-Spin puzzles), also recognize a piece
-        // that is 4-direction immobile at its final locked pose (e.g. rotated into overhang then dropped 1 cell).
-        if spin == SpinKind::None
-            && self.ruleset.rotation.spin_detection == SpinDetectionMode::ImmobileAllPieces
-        {
-            let piece = &self.ruleset.pieces[active.piece_idx];
-            let offsets = &piece.orientations[active.rotation as usize];
-            let can_up = self.board.can_place(offsets, active.x, active.y + 1);
-            let can_down = self.board.can_place(offsets, active.x, active.y - 1);
-            let can_left = self.board.can_place(offsets, active.x - 1, active.y);
-            let can_right = self.board.can_place(offsets, active.x + 1, active.y);
-            if !can_up && !can_down && !can_left && !can_right {
-                spin = SpinKind::Full;
-            }
+        if spin == SpinKind::None && pre_lock_immobile {
+            spin = SpinKind::Full;
         }
 
         // Colored Premade Piece Setups (Blueprint Forge) PRIORITIZED OVER regular line clears!
@@ -1930,7 +1959,7 @@ impl GameState {
                     // Season 2 Combo Multiplier: exact integer (base + b2b) * (1 + 0.25 * combo)
                     let scaled = ((base_attack.saturating_add(b2b_bonus)) as u64 * (4 + combo_u32 as u64)) / 4;
                     let special_b = if self.ruleset.mechanics.garbage_special_bonus
-                        && (count >= 4 || matches!(spin, SpinKind::Full))
+                        && matches!(spin, SpinKind::Full)
                     {
                         1u32
                     } else {
@@ -2078,9 +2107,20 @@ impl GameState {
                     .saturating_add(if perfect_clear { 3000 } else { 0 }),
             );
 
-            // Garbage canceling + Spin Counter-Reflect
+            // Garbage canceling + TETR.IO S2 Opener Phase (2x cancel when pending > sent during first N pieces) + Spin Counter-Reflect
             let attack_sent = if self.ruleset.combat.canceling && raw_attack > 0 {
-                let (canceled, remaining) = self.cancel_pending_garbage(raw_attack);
+                let opener_n = self.ruleset.mechanics.opener_phase_pieces as u64;
+                let in_opener_boost = opener_n > 0
+                    && self.stats.pieces_locked <= opener_n
+                    && (self.total_pending_garbage() as u64) > self.stats.attack_sent;
+                let (canceled, remaining) = if in_opener_boost {
+                    let budget = raw_attack.saturating_mul(2);
+                    let (canc, _) = self.cancel_pending_garbage(budget);
+                    let spent_raw = canc.saturating_add(1) / 2;
+                    (canc, raw_attack.saturating_sub(spent_raw))
+                } else {
+                    self.cancel_pending_garbage(raw_attack)
+                };
                 if canceled > 0 {
                     self.stats.garbage_canceled = self
                         .stats
@@ -2310,16 +2350,8 @@ impl GameState {
         }
         let sing_t = self.ruleset.mechanics.singularity_start_ticks;
         if sing_t > 0 && self.tick >= sing_t && self.stats.pieces_locked % 5 == 0 {
-            // Black-hole row deletes bottom row cleanly!
-            for y in 0..(self.board.height.saturating_sub(1)) {
-                for x in 0..self.board.width {
-                    let above = self.board.get(x as i32, (y + 1) as i32).unwrap_or(Cell::Empty);
-                    self.board.set(x as i32, y as i32, above);
-                }
-            }
-            for x in 0..self.board.width {
-                self.board.set(x as i32, (self.board.height - 1) as i32, Cell::Empty);
-            }
+            // Black-hole row deletes bottom row cleanly across full buffer while preserving dividers & metadata!
+            self.board.shift_down_singularity();
         }
         if extra_mech_atk > 0 {
             let (canc, rem) = if self.ruleset.combat.canceling {
@@ -2329,8 +2361,15 @@ impl GameState {
             };
             if canc > 0 {
                 self.stats.garbage_canceled = self.stats.garbage_canceled.saturating_add(canc as u64);
+                events.push(SimEvent::GarbageCanceled { lines: canc });
             }
-            self.stats.attack_sent = self.stats.attack_sent.saturating_add(rem as u64);
+            if rem > 0 {
+                self.stats.attack_sent = self.stats.attack_sent.saturating_add(rem as u64);
+                events.push(SimEvent::ArrangementCompleted {
+                    complexity: 1,
+                    attack_sent: rem,
+                });
+            }
         }
 
         if all_above_visible && count == 0 && !self.ruleset.mechanics.no_lockout {
@@ -2425,6 +2464,18 @@ impl GameState {
             let take = front.lines.min(cap - to_spawn);
             let batch_hole = if let Some(hc) = front.hole_col {
                 Some(hc)
+            } else if self.tetrio_rngex > 0 {
+                // Exact TETR.IO Park-Miller LCG (16807 % 2147483647) evaluated at spawn time:
+                // 1 roll for hole column + 1 inner-messiness check roll per spawned line.
+                self.tetrio_rngex = (self.tetrio_rngex * 16807) % 2147483647;
+                let chosen = (((self.tetrio_rngex - 1) * (width as u64)) / 2147483646)
+                    .min((width.saturating_sub(1)) as u64) as usize;
+                for _ in 0..take {
+                    self.tetrio_rngex = (self.tetrio_rngex * 16807) % 2147483647;
+                }
+                self.last_garbage_hole = Some(chosen);
+                front.hole_col = Some(chosen);
+                Some(chosen)
             } else if per_attack {
                 let chosen = match self.last_garbage_hole {
                     None => self.garbage_rng.gen_range(width as u32) as usize,
@@ -2473,7 +2524,7 @@ impl GameState {
 
         for (slice_lines, fixed_hole) in batch_slices {
         for _ in 0..slice_lines {
-            let primary_col = if let Some(fh) = fixed_hole {
+            let mut primary_col = if let Some(fh) = fixed_hole {
                 fh
             } else {
                 let col = match self.last_garbage_hole {
@@ -2496,6 +2547,11 @@ impl GameState {
                 self.last_garbage_hole = Some(col);
                 col
             };
+            // Never place the sole hole on an indestructible split_column divider
+            if Some(primary_col) == split_col && width > 1 {
+                primary_col = (primary_col + 1) % width;
+                self.last_garbage_hole = Some(primary_col);
+            }
             hole_columns.push(primary_col);
 
             // Multihole garbage: pick additional distinct hole columns deterministically
@@ -2550,7 +2606,21 @@ impl GameState {
         }
         }
 
-        let overflow = self.board.push_typed_garbage_rows(&rows_spec);
+        // Vanguard Shield (Campaign Mods 94 & 110): absorb incoming garbage if shield charges remain
+        if self.vanguard_shield_left > 0 && !rows_spec.is_empty() {
+            let absorbed = (self.vanguard_shield_left as usize).min(rows_spec.len());
+            self.vanguard_shield_left = self.vanguard_shield_left.saturating_sub(absorbed as u32);
+            rows_spec.drain(0..absorbed);
+            hole_columns.drain(0..absorbed);
+            to_spawn = to_spawn.saturating_sub(absorbed as u32);
+            if to_spawn == 0 {
+                return;
+            }
+        }
+
+        let overflow = self
+            .board
+            .push_typed_garbage_rows(&rows_spec, self.stats.pieces_locked);
         self.stats.garbage_received = self
             .stats
             .garbage_received
@@ -2653,7 +2723,23 @@ impl GameState {
         for g in &self.pending_garbage {
             h.update(g.lines.to_le_bytes());
             h.update(g.delay_ticks.to_le_bytes());
+            h.update(g.hole_col.map(|c| c as i32).unwrap_or(-1).to_le_bytes());
         }
+        h.update((self.hold_slot_cursor as u32).to_le_bytes());
+        for slot in &self.hold_slots {
+            h.update(slot.map(|v| v as i32).unwrap_or(-1).to_le_bytes());
+        }
+        h.update(self.greed_charge.to_le_bytes());
+        h.update(self.clean_stack_streak.to_le_bytes());
+        h.update(self.combo_shield_left.to_le_bytes());
+        h.update(self.ticks_since_b2b.to_le_bytes());
+        h.update(self.gravity_freeze_ticks.to_le_bytes());
+        h.update(self.hold_charge_count.to_le_bytes());
+        h.update([self.active_special_piece]);
+        h.update(self.ticks_since_clear.to_le_bytes());
+        h.update(self.last_attack_tick.to_le_bytes());
+        h.update(self.fast_locks_streak.to_le_bytes());
+        h.update(self.last_lock_tick.to_le_bytes());
         match self.last_garbage_hole {
             None => h.update([0u8]),
             Some(col) => {
@@ -2726,6 +2812,9 @@ impl GameState {
             self.ruleset.board.height,
             self.ruleset.board.buffer_height,
         );
+        if let Some(col) = self.ruleset.mechanics.split_column {
+            self.board.apply_split_column(col);
+        }
         self.pending_garbage.clear();
         self.status = MatchStatus::Playing;
         if self.active.is_none() {

@@ -451,7 +451,7 @@ export class AssetPackManager {
   ): boolean {
     const useGhostSheet = kind === "ghost" && Boolean(this.ghostImg);
     const img = useGhostSheet ? this.ghostImg : this.skinImg;
-    if (!img || img.width === 0 || img.height === 0) return false;
+    if (!img || !img.complete || img.naturalWidth === 0 || img.naturalHeight === 0) return false;
 
     let rect: { sx: number; sy: number; sw: number; sh: number };
     if (useGhostSheet) {
@@ -488,20 +488,28 @@ export class AssetPackManager {
   public playAtlasSfx(keys: string[], volume: number): boolean {
     if (!this.soundAtlas || !this.soundBuffer || !this.audioCtx) return false;
     if (this.audioCtx.state === "suspended") {
-      void this.audioCtx.resume();
+      this.audioCtx.resume().catch(() => {});
     }
+    const safeVol = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0.35;
     for (const k of keys) {
       const slice = this.soundAtlas[k];
       if (slice && slice.length >= 2) {
         const [offsetMs, durationMs] = slice;
-        const src = this.audioCtx.createBufferSource();
-        src.buffer = this.soundBuffer;
-        const gain = this.audioCtx.createGain();
-        gain.gain.value = Math.max(0, Math.min(1, volume));
-        src.connect(gain);
-        gain.connect(this.audioCtx.destination);
-        src.start(0, offsetMs / 1000, durationMs / 1000);
-        return true;
+        if (!Number.isFinite(offsetMs) || !Number.isFinite(durationMs) || offsetMs < 0 || durationMs <= 0) {
+          continue;
+        }
+        try {
+          const src = this.audioCtx.createBufferSource();
+          src.buffer = this.soundBuffer;
+          const gain = this.audioCtx.createGain();
+          gain.gain.value = safeVol;
+          src.connect(gain);
+          gain.connect(this.audioCtx.destination);
+          src.start(0, offsetMs / 1000, durationMs / 1000);
+          return true;
+        } catch {
+          return false;
+        }
       }
     }
     return false;

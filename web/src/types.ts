@@ -87,6 +87,7 @@ export interface ScenarioConfig {
   initial_board?: string[];
   fixed_queue?: string[];
   boss?: SentinelConfig | null;
+  tetrio_rngex_seed?: number;
 }
 
 export interface SentinelSnapshot {

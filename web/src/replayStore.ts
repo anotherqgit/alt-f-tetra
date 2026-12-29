@@ -19,8 +19,11 @@ export interface SavedReplayRecord {
 const DB_NAME = "alt-f-tetra-replays";
 const STORE_NAME = "replays";
 
+let cachedReplayDbPromise: Promise<IDBDatabase | null> | null = null;
+
 function openReplayDb(): Promise<IDBDatabase | null> {
-  return new Promise((resolve) => {
+  if (cachedReplayDbPromise) return cachedReplayDbPromise;
+  cachedReplayDbPromise = new Promise((resolve) => {
     if (typeof indexedDB === "undefined") {
       resolve(null);
       return;
@@ -33,8 +36,12 @@ function openReplayDb(): Promise<IDBDatabase | null> {
       }
     };
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => resolve(null);
+    req.onerror = () => {
+      cachedReplayDbPromise = null;
+      resolve(null);
+    };
   });
+  return cachedReplayDbPromise;
 }
 
 export async function listSavedReplays(): Promise<SavedReplayRecord[]> {
@@ -63,13 +70,17 @@ export async function saveReplayToCollection(rec: SavedReplayRecord): Promise<vo
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
-    // Keep collection capped at 100 most recent replays to stay fast
+    // Keep collection capped at 100 most recent replays to stay fast (await deletion!)
     const all = await listSavedReplays();
     if (all.length > 100) {
-      const tx2 = db.transaction(STORE_NAME, "readwrite");
-      for (const old of all.slice(100)) {
-        tx2.objectStore(STORE_NAME).delete(old.id);
-      }
+      await new Promise<void>((resolve) => {
+        const tx2 = db.transaction(STORE_NAME, "readwrite");
+        for (const old of all.slice(100)) {
+          tx2.objectStore(STORE_NAME).delete(old.id);
+        }
+        tx2.oncomplete = () => resolve();
+        tx2.onerror = () => resolve();
+      });
     }
   } catch {
     // ignore quota errors

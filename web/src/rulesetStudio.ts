@@ -371,10 +371,11 @@ export class RulesetStudioController {
               pb.classList.remove("primary");
               pb.textContent = "Set Center";
             }
-            // Re-rotate current piece around new center!
+            // Re-rotate current piece around new center & persist pivot_2x into ruleset!
             const nextRs = structuredClone(this.host.getRuleset());
             const target = nextRs.pieces[this.selectedPieceIdx];
             if (target) {
+              target.pivot_2x = { x: x * 2, y: y * 2 };
               const base = target.orientations[0].slice();
               const rot90 = (pts: Coord[]) =>
                 pts.map((p) => ({ x: x + (p.y - y), y: y - (p.x - x) }));

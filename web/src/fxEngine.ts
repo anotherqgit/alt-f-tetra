@@ -227,6 +227,16 @@ export class GameplayFxEngine {
 
   public update(dtMs: number): void {
     const dt = Math.min(0.05, dtMs / 1000);
+    // Always advance callout banner & spike counter lifetimes (even in Minimal mode!)
+    if (this.clearBanner) {
+      this.clearBanner.life += dt;
+      if (this.clearBanner.life >= this.clearBanner.maxLife) this.clearBanner = null;
+    }
+    if (this.spikeBadge) {
+      this.spikeBadge.life += dt;
+      this.spikeBadge.pop = Math.max(0, this.spikeBadge.pop - dt * 6.5);
+      if (this.spikeBadge.life >= this.spikeBadge.maxLife) this.spikeBadge = null;
+    }
     if (this.mode === "minimal") {
       this.springX = 0;
       this.springY = 0;
@@ -283,17 +293,6 @@ export class GameplayFxEngine {
       const t = this.trails[i];
       t.alpha -= 1.45 * dt;
       if (t.alpha <= 0) this.trails.splice(i, 1);
-    }
-
-    // Left-of-board clear callout & board-side attack spike counter (active even in minimal mode!)
-    if (this.clearBanner) {
-      this.clearBanner.life += dt;
-      if (this.clearBanner.life >= this.clearBanner.maxLife) this.clearBanner = null;
-    }
-    if (this.spikeBadge) {
-      this.spikeBadge.life += dt;
-      this.spikeBadge.pop = Math.max(0, this.spikeBadge.pop - dt * 6.5);
-      if (this.spikeBadge.life >= this.spikeBadge.maxLife) this.spikeBadge = null;
     }
 
     // Attack arcs

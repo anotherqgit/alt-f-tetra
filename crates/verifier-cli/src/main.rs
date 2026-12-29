@@ -54,6 +54,7 @@ fn generate_sample(ruleset_path: &str, out_path: &str, ticks: usize) -> Result<(
             String::from("ed25519:sample-player"),
             &frames,
         )],
+        garbage_by_tick: Default::default(),
         final_state_hash: combine_state_hashes(&[state]),
         signatures: Vec::new(),
     };

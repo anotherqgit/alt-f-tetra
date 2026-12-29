@@ -110,8 +110,14 @@ export class MultiplayerController {
   }
 
   public sendQuickplayChat(text: string): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.sendWs({ type: "chat", text });
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.roomId) return;
+    this.sendWs({
+      type: "room_chat",
+      room_id: this.roomId,
+      pubkey: this.identity.pubkeyHex,
+      callsign: this.myConfig.callsign,
+      text,
+    });
   }
   private opponentGames: Map<
     string,
@@ -136,11 +142,17 @@ export class MultiplayerController {
     seed: string;
     ruleset_json: string;
     winner?: string;
-    players: Array<{ pubkey: string; callsign: string; inputs: number[] }>;
+    players: Array<{
+      pubkey: string;
+      callsign: string;
+      inputs: number[];
+      garbageByTick?: Record<number, Array<{ amt: number }>>;
+    }>;
   }> = [];
   private activeRoundSeed = "";
   private activeRoundRulesetJson = "";
   private activeRoundInputs: Map<string, number[]> = new Map();
+  private activeRoundGarbage: Map<string, Record<number, Array<{ amt: number }>>> = new Map();
   private myConfig: PlayerConfig = loadMyPlayerConfig();
   private players: Map<string, PlayerConfig> = new Map();
   private turnBasedPieces = 0;
@@ -348,9 +360,19 @@ export class MultiplayerController {
 
     this.host.onLocalInputFrame = (tick, bits, stateHash, garbageQueued, boardHeight) => {
       this.latestLocalHeight = boardHeight;
-      if (this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      if (!this.roundActive || this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       const myBuf = this.activeRoundInputs.get(this.identity.pubkeyHex);
-      if (myBuf) myBuf.push(bits);
+      if (myBuf) {
+        if (garbageQueued > 0) {
+          const gMap = this.activeRoundGarbage.get(this.identity.pubkeyHex);
+          if (gMap) {
+            const idx = myBuf.length;
+            if (!gMap[idx]) gMap[idx] = [];
+            gMap[idx].push({ amt: garbageQueued });
+          }
+        }
+        myBuf.push(bits);
+      }
       const includeHash = tick % 60 === 0 ? stateHash : undefined;
       this.sendGamePacket({
         type: "input",
@@ -363,7 +385,7 @@ export class MultiplayerController {
     };
 
     this.host.onLocalAttackSent = (lines) => {
-      if (this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      if (!this.roundActive || this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       const scaled = Math.min(24, Math.floor((lines * this.myConfig.handicap_attack_pct) / 100));
       if (scaled <= 0) return;
       // Team Battles: if on a team, skip friendly-fire when only teammates remain & trigger Team-KO Revive on Quad/TSD (4+ atk)
@@ -386,7 +408,7 @@ export class MultiplayerController {
     };
 
     this.host.onLocalTurnCompleted = () => {
-      if (this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      if (!this.roundActive || this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       this.turnSeq++;
       this.sendWs({
         type: "turn_ended",
@@ -398,7 +420,7 @@ export class MultiplayerController {
     };
 
     this.host.onLocalToppedOut = () => {
-      if (this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN || this.roundLostSent) return;
+      if (!this.roundActive || this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN || this.roundLostSent) return;
       this.roundLostSent = true;
       this.sendWs({
         type: "round_lost",
@@ -814,6 +836,17 @@ export class MultiplayerController {
         });
         row.lastElementChild?.appendChild(tgtBtn);
       }
+      if (!isMe && this.isHost()) {
+        const kickBtn = document.createElement("button");
+        kickBtn.className = "btn btn-sm danger";
+        kickBtn.textContent = "Kick";
+        kickBtn.title = `Kick ${cfg.callsign} from room`;
+        kickBtn.addEventListener("click", () => {
+          this.sendWs({ type: "kick_player", room_id: this.roomId, target_pubkey: pk });
+          this.log(`Kicked ${cfg.callsign}.`);
+        });
+        row.lastElementChild?.appendChild(kickBtn);
+      }
       el.appendChild(row);
     }
     if (ppSelect && prevSel && Array.from(ppSelect.options).some((o) => o.value === prevSel)) {
@@ -886,10 +919,12 @@ export class MultiplayerController {
     this.ws = ws;
 
     ws.onopen = async () => {
+      if (this.ws !== ws) return;
       this.setStatus(`In room ${this.roomId}`);
       this.setTransportBadge("connected", true);
       const rsHash = this.host.getRulesetHash();
       const sig = await this.identity.signHex(`alt-f-tetra:join:${this.roomId}:${rsHash}`);
+      if (this.ws !== ws) return;
       this.sendWs({
         type: "join_room",
         room_id: this.roomId,
@@ -903,14 +938,25 @@ export class MultiplayerController {
     };
 
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
       void this.handleServerMessage(JSON.parse(String(ev.data)));
     };
 
     ws.onerror = () => {
+      if (this.ws !== ws) return;
       this.setStatus("Could not reach server. Start alt-f-tetra-relay-server locally or check the URL.");
     };
 
     ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      this.roundActive = false;
+      this.resetCommitState();
+      this.botManager.removeAll();
+      this.dc?.close();
+      this.dc = null;
+      this.pc?.close();
+      this.pc = null;
       this.setStatus("Left room.");
       this.setTransportBadge("offline", false);
       this.setInRoomUI(false);
@@ -1267,7 +1313,11 @@ export class MultiplayerController {
         this.activeRoundSeed = seedHex;
         this.activeRoundRulesetJson = matchRulesetJson;
         this.activeRoundInputs.clear();
-        for (const pk of activePeers) this.activeRoundInputs.set(pk, []);
+        this.activeRoundGarbage.clear();
+        for (const pk of activePeers) {
+          this.activeRoundInputs.set(pk, []);
+          this.activeRoundGarbage.set(pk, {});
+        }
         const myEffectiveRs = this.perPlayerRulesets.get(this.identity.pubkeyHex) ?? matchRulesetJson;
         if (!amSpectating) {
           this.host.resetMatch(seedHex, myEffectiveRs);
@@ -1342,12 +1392,13 @@ export class MultiplayerController {
         const matchWinner = msg.match_winner ? String(msg.match_winner) : null;
         const roundWinner = msg.winner_pubkey ? String(msg.winner_pubkey) : null;
 
-        // Archive this round (all 2-3+ players) for `/savereplay`!
+        // Archive this round (all 2-3+ players + exact per-tick incoming garbage) for `/savereplay`!
         if (this.activeRoundSeed && this.activeRoundInputs.size > 0) {
           const playersArr = Array.from(this.activeRoundInputs.entries()).map(([pk, inputs]) => ({
             pubkey: pk,
             callsign: this.players.get(pk)?.callsign ?? pk.slice(0, 8),
             inputs: inputs.slice(),
+            garbageByTick: this.activeRoundGarbage.get(pk) ?? {},
           }));
           this.setRoundsHistory.push({
             round: this.setRoundsHistory.length + 1,
@@ -1435,14 +1486,21 @@ export class MultiplayerController {
   ): void {
     const entry = this.opponentGames.get(pubkey);
     if (!entry) return;
-    // Record remote player input for multi-player `/savereplay`
+    // Record remote player input & incoming garbage indexed by tick for out-of-order safety in `/savereplay`
+    const safeTick = Math.max(0, Math.floor(tick));
     const peerBuf = this.activeRoundInputs.get(pubkey);
-    if (peerBuf) peerBuf.push(bits);
-    // Apply exact same incoming garbage on exact same tick -> zero garbage desync!
-    if (garbageQueued > 0) {
-      entry.game.queue_garbage(garbageQueued);
+    if (peerBuf) {
+      while (peerBuf.length < safeTick) peerBuf.push(0);
+      peerBuf[safeTick] = bits;
+      if (garbageQueued > 0) {
+        const gMap = this.activeRoundGarbage.get(pubkey);
+        if (gMap) {
+          if (!gMap[safeTick]) gMap[safeTick] = [];
+          gMap[safeTick].push({ amt: garbageQueued });
+        }
+      }
     }
-    const rbRes = entry.rollback.applyRemoteInput(entry.game, tick, bits);
+    const rbRes = entry.rollback.applyRemoteInput(entry.game, safeTick, bits, garbageQueued);
     entry.game = rbRes.game;
     const oppEvRaw = rbRes.evJson;
     try {

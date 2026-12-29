@@ -479,6 +479,8 @@ export class MusicPlayer {
     }
   }
 
+  private playSeq = 0;
+
   public play(index?: number): void {
     if (this.frequency === "disable") {
       this.pause();
@@ -496,9 +498,14 @@ export class MusicPlayer {
     this.enabledByUser = true;
     localStorage.setItem("alt-f-tetra.bgmEnabled", "on");
     const track = this.currentTrack();
+    const seq = ++this.playSeq;
     this.audio.src = track.url;
     this.audio.volume = this.volume;
-    this.audio.play().catch(() => {
+    this.audio.play().catch((err: unknown) => {
+      if (seq !== this.playSeq) return;
+      if (err && typeof err === "object" && "name" in err && (err as { name: string }).name === "AbortError") {
+        return;
+      }
       // Autoplay blocked until first gesture; keep enabled so first click starts it
       if (this.unlocked && this.playing) {
         this.startSynthFallback();
@@ -511,6 +518,11 @@ export class MusicPlayer {
   }
 
   public pause(): void {
+    this.playSeq++;
+    if (this.gapTimer !== null) {
+      window.clearTimeout(this.gapTimer);
+      this.gapTimer = null;
+    }
     this.playing = false;
     this.enabledByUser = false;
     localStorage.setItem("alt-f-tetra.bgmEnabled", "off");

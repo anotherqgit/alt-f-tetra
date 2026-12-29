@@ -24,6 +24,8 @@ export interface EngineMoveEntry {
   preRot: number;
   action: "drop" | "slide_left" | "slide_right" | "rot_cw" | "rot_ccw" | "rot_180";
   slides?: number;
+  preSlideDir?: -1 | 1;
+  preSlides?: number;
 }
 
 export interface EngineMoveCandidate {
@@ -107,7 +109,7 @@ function cloneAndLockBB(
       next[cy] |= 1 << cx;
     }
   }
-  const fullMask = w >= 31 ? 0x7fffffff : (1 << w) - 1;
+  const fullMask = w >= 32 ? 0xffffffff >>> 0 : (1 << w) - 1;
   let cleared = 0;
   let writeY = 0;
   for (let readY = 0; readY < len; readY++) {
@@ -395,34 +397,50 @@ export function evaluateBoardEngineSplit(
 
     if (spinEnabled) {
       // Explicit T-Spin / All-Spin setup planning valuation on post-boardstate
-      boardScore += m.tSlotCount * 30 + (allSpinMode ? Math.min(3, m.spinOverhangCount) * 12 : 0);
+      boardScore += m.tSlotCount * 38 + (allSpinMode ? Math.min(4, m.spinOverhangCount) * 16 : Math.min(2, m.spinOverhangCount) * 8);
+    }
+    // Lethal spawn-zone obstruction penalty (centered dynamically for any board width!)
+    const spawnMid = Math.max(0, Math.floor(w / 2) - 2);
+    const spawnMask = (0b1111 << spawnMid) & (w >= 32 ? 0xffffffff >>> 0 : (1 << w) - 1);
+    if (((grid[h - 1] | grid[h]) & spawnMask) !== 0) {
+      boardScore -= 4500;
     }
     if (useInfDsMode) {
       boardScore -= m.layersAboveLowestHole * 24;
-      if (m.holes === 0) boardScore += 34;
+      if (m.holes === 0) boardScore += 36;
     } else {
       boardScore -= m.layersAboveLowestHole * 4;
-      if (m.holes === 0) boardScore += 22;
+      if (m.holes === 0) boardScore += 24;
     }
 
     // 2. Transient Action Rewards (accumulated across plies of the plan!)
-    let transientScore = atkOut * (useInfDsMode ? 42 : 36);
+    let transientScore = atkOut * (useInfDsMode ? 44 : 38);
     if (spinEnabled && !useInfDsMode && pieceName === "T" && !isSpin) {
-      transientScore -= 34;
+      transientScore -= 38;
     }
     if (useInfDsMode) {
-      transientScore += cleared * 30 + comboCount * 22 * comboWeight;
+      const comboEsc = comboCount >= 3 ? comboCount * comboCount * 3 : 0;
+      transientScore += cleared * 30 + (comboCount * 24 + comboEsc) * comboWeight;
+      // Reward keeping B2B alive even while digging if a B2B clear is available
+      if (isB2bClear && b2bCount >= 1) {
+        transientScore += (32 + b2bCount * 10) * Math.max(0.6, b2bRewardMult);
+      }
     } else {
       if (isB2bClear) {
-        transientScore += (b2bCount === 0 ? 58 : 48 + b2bCount * 20) * Math.max(0.6, b2bRewardMult);
+        const surgeBonus = ruleset?.mechanics?.surge_b2b_bank && b2bCount >= 3 ? 35 : 0;
+        transientScore += (b2bCount === 0 ? 64 : 60 + b2bCount * 24 + surgeBonus) * Math.max(0.6, b2bRewardMult);
       } else if (cleared > 0) {
         const skimBase = cleared === 1 ? -38 : cleared === 2 ? -26 : -15;
         const quadOnlyExtra = ruleset?.mechanics?.quad_and_spin_only_attack ? -25 : 0;
         transientScore += skimBase + quadOnlyExtra;
-        if (breaksB2b) transientScore -= Math.round(95 * Math.max(0.6, b2bRewardMult));
+        if (breaksB2b) {
+          const b2bLoss = b2bCount >= 3 ? 130 : 105;
+          transientScore -= Math.round(b2bLoss * Math.max(0.6, b2bRewardMult));
+        }
       }
       if (cleared > 0 && comboCount >= 1) {
-        transientScore += comboCount * 16 * comboWeight;
+        const comboEsc = comboCount >= 3 ? comboCount * comboCount * 2.5 : 0;
+        transientScore += (comboCount * 22 + comboEsc) * comboWeight;
       }
     }
     if (isPc) {
@@ -574,13 +592,21 @@ export function generateReachablePlacements(
     baseY: number,
     baseRot: number,
     preX: number,
-    preRot: number
+    preRot: number,
+    preSlideDir?: -1 | 1,
+    preSlides?: number
   ) => {
-    const rotDeltas: [number, "rot_cw" | "rot_ccw" | "rot_180"][] = [
-      [1, "rot_cw"],
-      [3, "rot_ccw"],
-      [2, "rot_180"],
-    ];
+    const rotDeltas: [number, "rot_cw" | "rot_ccw" | "rot_180"][] =
+      ruleset && !ruleset.rotation.allow_180
+        ? [
+            [1, "rot_cw"],
+            [3, "rot_ccw"],
+          ]
+        : [
+            [1, "rot_cw"],
+            [3, "rot_ccw"],
+            [2, "rot_180"],
+          ];
     for (let di = 0; di < rotDeltas.length; di++) {
       const [delta, action] = rotDeltas[di];
       const nextRot = (baseRot + delta) % numRots;
@@ -622,7 +648,7 @@ export function generateReachablePlacements(
               transientScore: ev.transientScore,
               boardScore: ev.boardScore,
               afterGrid: next,
-              entry: { preX, preRot, action },
+              entry: { preX, preRot, action, preSlideDir, preSlides },
             });
           }
         }
@@ -631,13 +657,30 @@ export function generateReachablePlacements(
     }
   };
 
+  const spawnX = Math.floor(w / 2) - 2;
   for (let rot = 0; rot < numRots; rot++) {
     const offsets = piece.orientations[rot];
     if (!offsets) continue;
-    for (let x = -2; x < w + 2; x++) {
-      // Start in buffer zone (`y = h`) so high stacks (rows 18-19) never cause blind columns!
-      let y = h;
-      if (!canPlaceBB(grid, offsets, x, y, w, maxH)) continue;
+    // Sweep left and right from spawnX at buffer row `y = h` so bot never teleports across a high spire wall!
+    const reachableXs: number[] = [];
+    if (canPlaceBB(grid, offsets, spawnX, h, w, maxH)) {
+      reachableXs.push(spawnX);
+      for (let lx = spawnX - 1; lx >= -2; lx--) {
+        if (!canPlaceBB(grid, offsets, lx, h, w, maxH)) break;
+        reachableXs.push(lx);
+      }
+      for (let rx = spawnX + 1; rx < w + 2; rx++) {
+        if (!canPlaceBB(grid, offsets, rx, h, w, maxH)) break;
+        reachableXs.push(rx);
+      }
+    } else {
+      for (let x = -2; x < w + 2; x++) {
+        if (canPlaceBB(grid, offsets, x, h + 1, w, maxH)) reachableXs.push(x);
+      }
+    }
+    for (let xi = 0; xi < reachableXs.length; xi++) {
+      const x = reachableXs[xi];
+      let y = canPlaceBB(grid, offsets, x, h, w, maxH) ? h : h + 1;
       while (y > 0 && canPlaceBB(grid, offsets, x, y - 1, w, maxH)) y--;
       const key = ((rot & 3) << 12) | (((x + 4) & 63) << 6) | (y & 63);
       if (!seen.has(key)) {
@@ -700,7 +743,7 @@ export function generateReachablePlacements(
               });
             }
             if (deepSpinSearch && numRots > 1 && dist === 1) {
-              trySrsKicksFrom(tx, ty, rot, x, rot);
+              trySrsKicksFrom(tx, ty, rot, x, rot, dir as -1 | 1, dist);
             }
           }
         }
@@ -772,8 +815,8 @@ export function findBestEngineMove(
       const multiSpinBonus =
         didSpinClear && nextChain >= 2
           ? profile === "allspin"
-            ? nextChain * 130
-            : nextChain * 70
+            ? nextChain * 155
+            : nextChain * 95
           : 0;
       // Cold Clear post-boardstate evaluation: accumulate transient rewards across plies + leaf post-boardstate health ONCE!
       const isSplitProfile = profile === "bestbot" || profile === "xgboost";
@@ -914,7 +957,23 @@ export function evaluateMoveWithEngineCoach(
   const afterGrid = cellsToBitboard(afterCells, w, h);
   const prevM = analyzeBoardMetrics(prevGrid, w, h);
   const afterM = analyzeBoardMetrics(afterGrid, w, h);
-  const actualScore = evaluateBoardEngine(afterGrid, w, h, cleared, isSpin, profile, 0, 0, 0, ruleset, ruleset.pieces[prevPieceIdx]?.name);
+  const actualSplit = evaluateBoardEngineSplit(
+    afterGrid, w, h, cleared, isSpin, profile, 0, 0, 0, ruleset, ruleset.pieces[prevPieceIdx]?.name
+  );
+  const pseudoAfterSnap = {
+    width: w,
+    height: h,
+    cells: afterCells,
+    active: nextQueue[0] !== undefined ? { piece_idx: nextQueue[0], x: 3, y: h - 2, rotation: 0 } : null,
+    next_queue: nextQueue.slice(1),
+    hold_piece: holdPiece,
+    b2b_count: 0,
+    pending_garbage: 0,
+  } as unknown as RenderSnapshot;
+  const contMove = pseudoAfterSnap.active
+    ? findBestEngineMove(pseudoAfterSnap, ruleset, profile, { maxDepth: 1, beamWidth: 4, skipDeepSpins: true })
+    : null;
+  const actualScore = contMove ? actualSplit.transientScore + contMove.score : actualSplit.total;
 
   const pseudoSnap = {
     width: w,
@@ -927,7 +986,7 @@ export function evaluateMoveWithEngineCoach(
     pending_garbage: 0,
   } as unknown as RenderSnapshot;
 
-  const bestMove = findBestEngineMove(pseudoSnap, ruleset, profile, { maxDepth: 3, beamWidth: 5 });
+  const bestMove = findBestEngineMove(pseudoSnap, ruleset, profile, { maxDepth: 2, beamWidth: 5 });
   const piece = ruleset.pieces[prevPieceIdx];
   const bestScore = bestMove ? bestMove.score : actualScore;
   const bestMoveDesc = bestMove

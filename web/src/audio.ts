@@ -10,7 +10,10 @@ export class SoundEngine {
   private ctx: AudioContext | null = null;
   private noiseBuf: AudioBuffer | null = null;
   public enabled = localStorage.getItem("alt-f-tetra.sfx") !== "off";
-  public volume = Number(localStorage.getItem("alt-f-tetra.vol") ?? "0.35");
+  public volume = (() => {
+    const v = Number(localStorage.getItem("alt-f-tetra.vol") ?? "0.35");
+    return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.35;
+  })();
   public hearOpponent1v1 = localStorage.getItem("alt-f-tetra.hearOpp") !== "off";
   /** Stereo pan for local board (-0.25 in 1v1 duels so local sits left and opponent sits right). */
   public localPan = 0;
@@ -21,10 +24,16 @@ export class SoundEngine {
       const Ctor =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (Ctor) this.ctx = new Ctor();
+      if (Ctor) {
+        try {
+          this.ctx = new Ctor();
+        } catch {
+          return null;
+        }
+      }
     }
     if (this.ctx && this.ctx.state === "suspended") {
-      void this.ctx.resume();
+      this.ctx.resume().catch(() => {});
     }
     return this.ctx;
   }

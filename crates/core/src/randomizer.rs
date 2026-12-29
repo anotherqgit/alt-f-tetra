@@ -327,5 +327,11 @@ impl PieceRandomizer {
         for &p in &self.history {
             hasher.update((p as u32).to_le_bytes());
         }
+        hasher.update((self.bag_index as u64).to_le_bytes());
+        hasher.update((self.last_piece.map(|p| p as u32 + 1).unwrap_or(0)).to_le_bytes());
+        hasher.update(self.repeat_left.to_le_bytes());
+        for &a in &self.chaos_age {
+            hasher.update(a.to_le_bytes());
+        }
     }
 }

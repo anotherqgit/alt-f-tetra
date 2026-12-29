@@ -1,3 +1,4 @@
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
@@ -20,12 +21,22 @@ pub struct DeltaInput {
     pub bits: u16,
 }
 
+/// Recorded incoming garbage event on a specific tick (for deterministic replay parity).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayGarbageEvent {
+    pub amt: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
+}
+
 /// Recorded input stream for a single player in a replay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerReplay {
     pub pubkey: String,
     pub total_ticks: u64,
     pub inputs: Vec<DeltaInput>,
+    #[serde(default, alias = "garbageByTick", skip_serializing_if = "BTreeMap::is_empty")]
+    pub garbage_by_tick: BTreeMap<u64, Vec<ReplayGarbageEvent>>,
 }
 
 impl PlayerReplay {
@@ -48,16 +59,18 @@ impl PlayerReplay {
             pubkey,
             total_ticks: frames.len() as u64,
             inputs,
+            garbage_by_tick: BTreeMap::new(),
         }
     }
 
-    /// Expands delta-encoded inputs back into a per-tick iterator/vector up to `total_ticks`.
+    /// Expands delta-encoded inputs back into a per-tick vector up to `total_ticks` (capped at 1_000_000 to prevent OOM).
     pub fn decode_frames(&self) -> Vec<InputFrame> {
-        let mut frames = alloc::vec![InputFrame::EMPTY; self.total_ticks as usize];
+        let safe_ticks = self.total_ticks.min(1_000_000);
+        let mut frames = alloc::vec![InputFrame::EMPTY; safe_ticks as usize];
         let mut current_tick: u64 = 0;
         for entry in &self.inputs {
             current_tick = current_tick.saturating_add(entry.dt);
-            if current_tick >= 1 && current_tick <= self.total_ticks {
+            if current_tick >= 1 && current_tick <= safe_ticks {
                 frames[(current_tick - 1) as usize] = InputFrame::new(entry.bits);
             }
         }
@@ -83,6 +96,9 @@ pub struct Replay {
     /// Hex-encoded 32-byte match seed.
     pub seed: String,
     pub players: Vec<PlayerReplay>,
+    /// Optional top-level incoming garbage map for single-player replays.
+    #[serde(default, alias = "garbageByTick", skip_serializing_if = "BTreeMap::is_empty")]
+    pub garbage_by_tick: BTreeMap<u64, Vec<ReplayGarbageEvent>>,
     /// Combined SHA-256 hex digest of all players' final `state_hash()` values.
     pub final_state_hash: String,
     #[serde(default)]
@@ -192,21 +208,48 @@ impl Replay {
                     };
                 }
             };
-            max_ticks = max_ticks.max(player.total_ticks);
+            max_ticks = max_ticks.max(player.total_ticks.min(1_000_000));
             states.push(st);
             decoded_inputs.push(player.decode_frames());
         }
 
         // Lockstep simulation across all players
         let num_players = states.len();
+        let has_recorded_garbage = !self.garbage_by_tick.is_empty()
+            || self.players.iter().any(|pl| !pl.garbage_by_tick.is_empty());
         for tick_idx in 0..(max_ticks as usize) {
+            let tick_u64 = tick_idx as u64;
             let mut outgoing_attacks: Vec<(usize, u32)> = Vec::new();
             for p in 0..num_players {
-                let frame = decoded_inputs[p]
-                    .get(tick_idx)
-                    .copied()
-                    .unwrap_or(InputFrame::EMPTY);
-                if (tick_idx as u64) < self.players[p].total_ticks {
+                if tick_u64 < self.players[p].total_ticks.min(1_000_000) {
+                    // Apply recorded incoming garbage on exact tick before stepping!
+                    if let Some(g_list) = self.players[p].garbage_by_tick.get(&tick_u64) {
+                        for g in g_list {
+                            if g.amt > 0 {
+                                if let Some(col) = g.col {
+                                    states[p].queue_garbage_at(g.amt, col);
+                                } else {
+                                    states[p].queue_garbage(g.amt);
+                                }
+                            }
+                        }
+                    } else if p == 0 {
+                        if let Some(g_list) = self.garbage_by_tick.get(&tick_u64) {
+                            for g in g_list {
+                                if g.amt > 0 {
+                                    if let Some(col) = g.col {
+                                        states[p].queue_garbage_at(g.amt, col);
+                                    } else {
+                                        states[p].queue_garbage(g.amt);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let frame = decoded_inputs[p]
+                        .get(tick_idx)
+                        .copied()
+                        .unwrap_or(InputFrame::EMPTY);
                     let events = states[p].step(frame);
                     for ev in events {
                         if let SimEvent::LinesCleared { attack_sent, .. } = ev {
@@ -217,8 +260,8 @@ impl Replay {
                     }
                 }
             }
-            // Route attacks to all other alive players (1v1 sends directly to opponent)
-            if num_players > 1 {
+            // Route attacks to all other alive players when explicit per-tick garbage wasn't recorded
+            if num_players > 1 && !has_recorded_garbage {
                 for (sender, lines) in outgoing_attacks {
                     for (target, st) in states.iter_mut().enumerate() {
                         if target != sender && st.status == MatchStatus::Playing {

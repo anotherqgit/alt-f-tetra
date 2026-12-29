@@ -325,7 +325,7 @@ export function renderGame(
   const W = ctx.canvas.width;
   const H = ctx.canvas.height;
   ctx.clearRect(0, 0, W, H);
-  if (boardGraphics.boardBgOpacity > 0.01) {
+  if (compact || boardGraphics.boardBgOpacity > 0.01) {
     ctx.fillStyle = `rgba(9, 12, 16, ${(compact ? 1 : boardGraphics.boardBgOpacity).toFixed(2)})`;
     ctx.fillRect(0, 0, W, H);
   }
@@ -783,6 +783,7 @@ export function renderGame(
     ctx.strokeStyle = "#30363d";
     ctx.strokeRect(nextX, boardY, nextW, 22 + visibleNext * slotH);
     ctx.fillStyle = "#8b949e";
+    ctx.font = "bold 11px system-ui";
     ctx.fillText("NEXT", nextX + 8, boardY + 15);
     for (let i = 0; i < visibleNext; i++) {
       const pIdx = snap.next_queue[i];

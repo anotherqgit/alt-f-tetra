@@ -636,10 +636,47 @@ impl Board {
                 continue;
             }
             let last_c = self.cells[row + w - 1];
+            let last_t = self.cell_lock_tick[row + w - 1];
+            let last_g = self.cell_lock_gen[row + w - 1];
             for x in (1..w).rev() {
                 self.cells[row + x] = self.cells[row + x - 1];
+                self.cell_lock_tick[row + x] = self.cell_lock_tick[row + x - 1];
+                self.cell_lock_gen[row + x] = self.cell_lock_gen[row + x - 1];
             }
             self.cells[row] = last_c;
+            self.cell_lock_tick[row] = last_t;
+            self.cell_lock_gen[row] = last_g;
+        }
+    }
+
+    /// Shifts all non-divider rows down by 1 (Singularity mechanic) while preserving metadata and buffer rows.
+    pub fn shift_down_singularity(&mut self) {
+        let w = self.width;
+        let total_h = self.total_height();
+        if total_h < 2 {
+            return;
+        }
+        for y in 0..(total_h - 1) {
+            let dst = y * w;
+            let src = (y + 1) * w;
+            for x in 0..w {
+                if matches!(self.cells[dst + x], Cell::Divider)
+                    || matches!(self.cells[src + x], Cell::Divider)
+                {
+                    continue;
+                }
+                self.cells[dst + x] = self.cells[src + x];
+                self.cell_lock_tick[dst + x] = self.cell_lock_tick[src + x];
+                self.cell_lock_gen[dst + x] = self.cell_lock_gen[src + x];
+            }
+        }
+        let top = (total_h - 1) * w;
+        for x in 0..w {
+            if !matches!(self.cells[top + x], Cell::Divider) {
+                self.cells[top + x] = Cell::Empty;
+                self.cell_lock_tick[top + x] = 0;
+                self.cell_lock_gen[top + x] = 0;
+            }
         }
     }
 
@@ -647,6 +684,7 @@ impl Board {
     pub fn push_typed_garbage_rows(
         &mut self,
         rows_spec: &[(Vec<usize>, Cell, Option<usize>)],
+        lock_gen: u64,
     ) -> bool {
         let count = rows_spec.len();
         if count == 0 {
@@ -690,13 +728,20 @@ impl Board {
                     continue;
                 }
                 self.cell_lock_tick[start + col] = 0;
-                self.cell_lock_gen[start + col] = 0;
                 if holes.contains(&col) {
                     self.cells[start + col] = Cell::Empty;
+                    self.cell_lock_gen[start + col] = 0;
                 } else if *bomb_col == Some(col) {
                     self.cells[start + col] = Cell::Bomb;
+                    self.cell_lock_gen[start + col] = 0;
                 } else {
                     self.cells[start + col] = *fill_cell;
+                    // Void garbage (SpecialGarbage(14)) requires lock_gen > 0 to decay after 8 locks
+                    self.cell_lock_gen[start + col] = if matches!(fill_cell, Cell::SpecialGarbage(14)) {
+                        lock_gen.max(1)
+                    } else {
+                        0
+                    };
                 }
             }
         }
@@ -775,6 +820,16 @@ impl Board {
                 Cell::StealthGarbage => hasher.update([9u8, 0u8, 0u8]),
                 Cell::ShiftGarbage => hasher.update([10u8, 0u8, 0u8]),
                 Cell::SpecialGarbage(k) => hasher.update([11u8, k, 0u8]),
+            }
+        }
+        for &t in &self.cell_lock_tick {
+            if t != 0 {
+                hasher.update(t.to_le_bytes());
+            }
+        }
+        for &g in &self.cell_lock_gen {
+            if g != 0 {
+                hasher.update(g.to_le_bytes());
             }
         }
     }

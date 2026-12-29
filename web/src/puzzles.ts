@@ -777,7 +777,7 @@ export function buildPuzzlePlayConfig(puzzle: PuzzleDef): {
   const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
   rs.name = `Puzzle: ${puzzle.title}`;
   rs.board.width = puzzle.boardWidth || 10;
-  rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
+  rs.gravity.curve = [{ at: 0, rows_per_tick: puzzle.liveGravity ? 1092 : 0 }];
   rs.rotation.kick_table = { type: (puzzle.kickTable || "srs_plus") as Ruleset["rotation"]["kick_table"]["type"] };
   rs.rotation.allow_180 = puzzle.allow180 ?? true;
   rs.rotation.spin_detection = puzzle.spinMode;

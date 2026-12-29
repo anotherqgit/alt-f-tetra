@@ -97,11 +97,20 @@ export class TouchControlsOverlay {
     this.render();
   }
 
+  private releaseAllActivePointers(): void {
+    for (const act of this.activePointers.values()) {
+      this.onActionChange(act, false);
+    }
+    this.activePointers.clear();
+  }
+
   public setVisibleForPlay(inPlay: boolean): void {
+    if (!inPlay) this.releaseAllActivePointers();
     this.container.style.display = this.settings.enabled && inPlay ? "block" : "none";
   }
 
   public setEditMode(editing: boolean): void {
+    if (editing) this.releaseAllActivePointers();
     this.editMode = editing;
     this.container.classList.toggle("editing", editing);
     this.render();
@@ -128,6 +137,7 @@ export class TouchControlsOverlay {
   }
 
   public render(): void {
+    this.releaseAllActivePointers();
     this.container.innerHTML = "";
     this.container.style.opacity = String(this.settings.opacity);
 

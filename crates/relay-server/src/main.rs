@@ -336,6 +336,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         });
                         continue;
                     }
+                    if !existing.peers.contains_key(&pubkey)
+                        && existing.peers.len() >= existing.max_players
+                    {
+                        let _ = tx.try_send(ServerMessage::Error {
+                            message: String::from("Room is full."),
+                        });
+                        continue;
+                    }
                 }
                 let room = rooms.entry(room_id.clone()).or_insert_with(|| Room {
                     room_id: room_id.clone(),
@@ -415,22 +423,31 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let Some(auth_pk) = current_pubkey.clone() else {
                     continue;
                 };
+                if current_room.as_deref() != Some(room_id.as_str()) {
+                    continue;
+                }
                 config.handicap_attack_pct = config.handicap_attack_pct.clamp(50, 200);
                 config.handicap_garbage_delay_ticks = config.handicap_garbage_delay_ticks.min(180);
                 config.start_garbage_lines = config.start_garbage_lines.min(12);
                 let mut rooms = state.rooms.write().await;
                 if let Some(room) = rooms.get_mut(&room_id) {
                     if let Some(peer) = room.peers.get_mut(&auth_pk) {
+                        // Prevent mid-round spectator toggle from soft-locking round end
+                        if room.round_active {
+                            config.spectator = peer.config.spectator;
+                        } else if peer.config.spectator != config.spectator {
+                            room.commit_reveal.clear();
+                        }
                         peer.config = config.clone();
+                        room.broadcast(
+                            &ServerMessage::PlayerConfigUpdated {
+                                room_id,
+                                pubkey: auth_pk,
+                                config,
+                            },
+                            None,
+                        );
                     }
-                    room.broadcast(
-                        &ServerMessage::PlayerConfigUpdated {
-                            room_id,
-                            pubkey: auth_pk,
-                            config,
-                        },
-                        None,
-                    );
                 }
             }
 
@@ -443,6 +460,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let Some(auth_pk) = current_pubkey.clone() else {
                     continue;
                 };
+                if current_room.as_deref() != Some(room_id.as_str()) {
+                    continue;
+                }
                 let trimmed = text.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -450,6 +470,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let clipped: String = trimmed.chars().take(240).collect();
                 let rooms = state.rooms.read().await;
                 if let Some(room) = rooms.get(&room_id) {
+                    if !room.peers.contains_key(&auth_pk) {
+                        continue;
+                    }
                     if room.muted.contains(&auth_pk) {
                         let _ = tx.try_send(ServerMessage::SystemNotice {
                             room_id,
@@ -698,10 +721,21 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         })
                         .unwrap_or_else(|| (String::from("random"), None, None));
 
+                    let sender_team = room
+                        .peers
+                        .get(&auth_pk)
+                        .map(|p| p.config.team.clone())
+                        .unwrap_or_else(|| String::from("FFA"));
+
                     let mut candidates: Vec<(String, u16)> = room
                         .peers
                         .iter()
-                        .filter(|(pk, p)| *pk != &auth_pk && p.alive)
+                        .filter(|(pk, p)| {
+                            *pk != &auth_pk
+                                && p.alive
+                                && !p.config.spectator
+                                && (sender_team == "FFA" || sender_team.is_empty() || p.config.team != sender_team)
+                        })
                         .map(|(pk, p)| (pk.clone(), p.board_height))
                         .collect();
                     candidates.sort_by(|a, b| a.0.cmp(&b.0));
@@ -816,21 +850,32 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     if room.turn_owner.as_deref() != Some(auth_pk.as_str()) {
                         continue;
                     }
-                    let peers = room.peer_pubkeys();
-                    if let Some(pos) = peers.iter().position(|p| p == &auth_pk) {
-                        let next_pk = peers[(pos + 1) % peers.len()].clone();
-                        room.turn_owner = Some(next_pk.clone());
-                        room.turn_seq = room.turn_seq.wrapping_add(1);
-                        let seq = room.turn_seq;
-                        room.broadcast(
-                            &ServerMessage::TurnChanged {
-                                room_id,
-                                active_pubkey: next_pk,
-                                turn_seq: seq,
-                            },
-                            None,
-                        );
+                    let mut active_peers: Vec<String> = room
+                        .peers
+                        .iter()
+                        .filter(|(_, p)| p.alive && !p.config.spectator)
+                        .map(|(pk, _)| pk.clone())
+                        .collect();
+                    active_peers.sort();
+                    if active_peers.is_empty() {
+                        continue;
                     }
+                    let next_pk = if let Some(pos) = active_peers.iter().position(|p| p == &auth_pk) {
+                        active_peers[(pos + 1) % active_peers.len()].clone()
+                    } else {
+                        active_peers[0].clone()
+                    };
+                    room.turn_owner = Some(next_pk.clone());
+                    room.turn_seq = room.turn_seq.wrapping_add(1);
+                    let seq = room.turn_seq;
+                    room.broadcast(
+                        &ServerMessage::TurnChanged {
+                            room_id,
+                            active_pubkey: next_pk,
+                            turn_seq: seq,
+                        },
+                        None,
+                    );
                 }
             }
 
@@ -902,7 +947,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                             );
                             room.broadcast(
                                 &ServerMessage::SystemNotice {
-                                    room_id,
+                                    room_id: room_id.clone(),
                                     text: format!(
                                         "{} was {} by host.",
                                         removed.config.callsign,
@@ -911,6 +956,61 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                                 },
                                 None,
                             );
+                            if !room.round_active {
+                                room.commit_reveal.clear();
+                            } else {
+                                let mut alive_peers: Vec<String> = room
+                                    .peers
+                                    .iter()
+                                    .filter(|(_, p)| p.alive && !p.config.spectator)
+                                    .map(|(pk, _)| pk.clone())
+                                    .collect();
+                                alive_peers.sort();
+                                if alive_peers.len() <= 1 {
+                                    room.round_active = false;
+                                    room.turn_owner = None;
+                                    let winner = alive_peers.into_iter().next();
+                                    let mut match_winner = None;
+                                    if let Some(ref w) = winner {
+                                        let score = room.scores.entry(w.clone()).or_insert(0);
+                                        *score += 1;
+                                        if *score >= room.first_to {
+                                            match_winner = Some(w.clone());
+                                        }
+                                    }
+                                    let scores = room.scores.clone();
+                                    let ft = room.first_to;
+                                    room.broadcast(
+                                        &ServerMessage::RoundEnded {
+                                            room_id,
+                                            loser_pubkey: target_pk,
+                                            winner_pubkey: winner,
+                                            scores,
+                                            first_to: ft,
+                                            match_winner: match_winner.clone(),
+                                        },
+                                        None,
+                                    );
+                                    if match_winner.is_some() {
+                                        room.scores.clear();
+                                    }
+                                } else if room.turn_based_pieces > 0
+                                    && room.turn_owner.as_deref() == Some(target_pk.as_str())
+                                {
+                                    let next_pk = alive_peers[0].clone();
+                                    room.turn_owner = Some(next_pk.clone());
+                                    room.turn_seq = room.turn_seq.wrapping_add(1);
+                                    let seq = room.turn_seq;
+                                    room.broadcast(
+                                        &ServerMessage::TurnChanged {
+                                            room_id,
+                                            active_pubkey: next_pk,
+                                            turn_seq: seq,
+                                        },
+                                        None,
+                                    );
+                                }
+                            }
                         }
                     }
                     "unban" => {
@@ -982,25 +1082,53 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let Some(auth_pk) = current_pubkey.clone() else {
                     continue;
                 };
+                if current_room.as_deref() != Some(room_id.as_str()) {
+                    continue;
+                }
                 let mut rooms = state.rooms.write().await;
                 if let Some(room) = rooms.get_mut(&room_id) {
-                    if !room.round_active {
+                    if !room.round_active || !room.peers.contains_key(&auth_pk) {
                         continue;
                     }
                     if let Some(p) = room.peers.get_mut(&auth_pk) {
                         p.alive = false;
                     }
-                    let alive_peers: Vec<String> = room
+                    let mut alive_peers: Vec<(String, String)> = room
                         .peers
                         .iter()
-                        .filter(|(_, p)| p.alive)
-                        .map(|(pk, _)| pk.clone())
+                        .filter(|(_, p)| p.alive && !p.config.spectator)
+                        .map(|(pk, p)| (pk.clone(), p.config.team.clone()))
                         .collect();
-                    if alive_peers.len() > 1 {
+                    alive_peers.sort_by(|a, b| a.0.cmp(&b.0));
+
+                    let single_team_remains = alive_peers.len() > 1
+                        && alive_peers[0].1 != "FFA"
+                        && !alive_peers[0].1.is_empty()
+                        && alive_peers.iter().all(|(_, t)| t == &alive_peers[0].1);
+
+                    if alive_peers.len() > 1 && !single_team_remains {
+                        // In 3+ player Chess-Turn mode, advance turn if the eliminated player owned the turn
+                        if room.turn_based_pieces > 0
+                            && room.turn_owner.as_deref() == Some(auth_pk.as_str())
+                        {
+                            let next_pk = alive_peers[0].0.clone();
+                            room.turn_owner = Some(next_pk.clone());
+                            room.turn_seq = room.turn_seq.wrapping_add(1);
+                            let seq = room.turn_seq;
+                            room.broadcast(
+                                &ServerMessage::TurnChanged {
+                                    room_id,
+                                    active_pubkey: next_pk,
+                                    turn_seq: seq,
+                                },
+                                None,
+                            );
+                        }
                         continue;
                     }
                     room.round_active = false;
-                    let winner = alive_peers.into_iter().next();
+                    room.turn_owner = None;
+                    let winner = alive_peers.into_iter().next().map(|(pk, _)| pk);
                     let mut match_winner = None;
                     if let Some(ref w) = winner {
                         let score = room.scores.entry(w.clone()).or_insert(0);
@@ -1032,10 +1160,20 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 pubkey,
                 player_config,
             } => {
+                if let (Some(old_r), Some(old_pk)) = (current_room.take(), current_pubkey.take()) {
+                    leave_room(&state, &old_r, &old_pk).await;
+                }
                 let cfg = player_config.unwrap_or_default();
                 let mut mm = state.matchmaking_queue.write().await;
-                mm.retain(|t| t.pubkey != pubkey);
-                if let Some(opponent) = mm.pop_front() {
+                mm.retain(|t| t.pubkey != pubkey && !t.tx.is_closed());
+                let mut matched = None;
+                while let Some(cand) = mm.pop_front() {
+                    if !cand.tx.is_closed() {
+                        matched = Some(cand);
+                        break;
+                    }
+                }
+                if let Some(opponent) = matched {
                     let seq = state.mm_seq.fetch_add(1, Ordering::Relaxed);
                     let room_id = format!("CASUAL-MM{seq:04}");
                     let notice = format!("Casual 1v1 Matched! Join room {room_id} (FT5 Standard Modern)");

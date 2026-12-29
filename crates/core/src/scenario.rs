@@ -51,6 +51,9 @@ pub struct ScenarioConfig {
     /// Optional deterministic Sentinel boss encounter.
     #[serde(default)]
     pub boss: Option<SentinelConfig>,
+    /// Optional TETR.IO Park-Miller LCG (`rngex`) seed for 1:1 `.ttrm` spawn-time garbage hole parity.
+    #[serde(default)]
+    pub tetrio_rngex_seed: Option<u32>,
 }
 
 /// Live deterministic state of an active Sentinel boss inside `GameState`.

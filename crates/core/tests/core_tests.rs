@@ -422,6 +422,7 @@ fn determinism_10500_ticks_and_replay_roundtrip() {
         scenario: None,
         seed: hex::encode(seed),
         players: vec![player_replay],
+        garbage_by_tick: Default::default(),
         final_state_hash: combine_state_hashes(&[run_a]),
         signatures: Vec::new(),
     };
@@ -466,6 +467,7 @@ fn sentinel_boss_and_scenario_initial_board_are_deterministic() {
                 messiness: Some(0),
             }],
         }),
+        tetrio_rngex_seed: None,
     };
 
     let mut a = GameState::new_with_scenario(ruleset.clone(), test_seed(), Some(scenario.clone())).unwrap();

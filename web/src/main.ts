@@ -334,6 +334,7 @@ class AltFTetraApp {
   // Chess-Turn 1v1, Time Control & FT(x) state
   private inMultiplayerMatch = false;
   private garbageQueuedThisTick = 0;
+  private recordedGarbageByTick: Record<number, GarbageTickEvent[]> = {};
   private timeControlMs = 0;
   private remainingClockMs = 0;
   private chessTurnLimit = 0;
@@ -383,6 +384,7 @@ class AltFTetraApp {
     seed: string;
     scenario: ScenarioConfig | null;
     inputs: number[];
+    garbageByTick?: Record<number, GarbageTickEvent[]>;
   }> = [];
 
   // Custom puzzle painter & streak state
@@ -882,6 +884,13 @@ class AltFTetraApp {
     this.isFreePlay = false;
     this.fpHighlightMode = false;
     this.fpHighlightStrokes = [];
+    this.fpFrozenQueue = null;
+    const fqChk = document.getElementById("fp-freeze-queue") as HTMLInputElement | null;
+    if (fqChk) fqChk.checked = false;
+    if (this.autoContinueTimer !== null) {
+      window.clearTimeout(this.autoContinueTimer);
+      this.autoContinueTimer = null;
+    }
     this.fpBotGhostCache = null;
     this.fpBotGhostCacheKey = "";
     this.freePlayPaintMode = false;
@@ -905,6 +914,9 @@ class AltFTetraApp {
     const rc = document.getElementById("replay-controls-bar");
     if (rc) rc.style.display = "none";
     if (this.replayPeerGames.length > 0) {
+      for (const peer of this.replayPeerGames) {
+        try { peer.game.free(); } catch { /* ignore */ }
+      }
       this.replayPeerGames = [];
       const oppWrap = document.getElementById("opp-ingame-wrap");
       if (oppWrap && !this.inMultiplayerMatch) oppWrap.style.display = "none";
@@ -1077,6 +1089,9 @@ class AltFTetraApp {
     if (lines > 0 && !this.playbackMode) {
       this.game.queue_garbage(lines);
       this.garbageQueuedThisTick += lines;
+      const tickIdx = this.recordedInputs.length;
+      if (!this.recordedGarbageByTick[tickIdx]) this.recordedGarbageByTick[tickIdx] = [];
+      this.recordedGarbageByTick[tickIdx].push({ amt: lines });
     }
   }
 
@@ -1223,6 +1238,7 @@ class AltFTetraApp {
     this.telemetry = [];
     this.lastSampledSec = 0;
     this.garbageQueuedThisTick = 0;
+    this.recordedGarbageByTick = {};
     this.lockTickHistory = [0];
     this.redoInputSnapshots = [];
     document.getElementById("postgame-modal")?.classList.remove("open");
@@ -3218,8 +3234,13 @@ class AltFTetraApp {
     } else {
       this.game = new WasmGame(this.rulesetJson, this.seedHex);
     }
-    for (const bits of savedInputs) {
-      this.game.step(bits);
+    this.puzzleDidQuad = false;
+    for (let t = 0; t < savedInputs.length; t++) {
+      this.applyReplayGarbageTick(this.game, this.recordedGarbageByTick[t]);
+      const evs = JSON.parse(this.game.step(savedInputs[t])) as SimEvent[];
+      for (const ev of evs) {
+        if (ev.type === "lines_cleared" && (ev.count ?? 0) >= 4) this.puzzleDidQuad = true;
+      }
     }
     this.recordedInputs = savedInputs;
     this.translator = new WasmInputTranslator(JSON.stringify(this.getEffectiveHandling()));
@@ -3267,7 +3288,7 @@ class AltFTetraApp {
 
   private performImmediateRestart(): void {
     if (this.isTowerRun) {
-      this.startTowerClimb();
+      this.startTowerClimb(this.towerIsDailyRun ? this.seedHex : undefined, this.towerIsDailyRun, this.towerIsLiveRoom);
       return;
     }
     if (this.activeMission) {
@@ -3335,10 +3356,13 @@ class AltFTetraApp {
 
       if (this.activeTab !== "play" || this.isRestarting) return;
 
-      // Replay keyboard transport shortcuts (Space = Pause/Play, Left/Right = Frame Step)
+      // Replay keyboard transport shortcuts (Space / Pause = Pause/Play, Left/Right = Frame Step)
       if (this.playbackMode && this.loadedReplay) {
-        if (e.code === "Space") {
+        if (e.code === "Space" || (this.keybinds.pause.includes(e.code) && !e.repeat)) {
           e.preventDefault();
+          if (this.playbackPaused && this.playbackIndex >= this.loadedReplay.total_ticks) {
+            this.seekReplayToTick(0);
+          }
           this.playbackPaused = !this.playbackPaused;
           const btn = document.getElementById("btn-rep-playpause");
           if (btn) btn.textContent = this.playbackPaused ? "▶ Play" : "⏸ Pause";
@@ -3357,7 +3381,11 @@ class AltFTetraApp {
           this.playbackPaused = true;
           const btn = document.getElementById("btn-rep-playpause");
           if (btn) btn.textContent = "▶ Play";
-          if (this.playbackIndex < this.loadedReplay.total_ticks) this.stepSingleReplayFrame(true);
+          if (this.playbackIndex < this.loadedReplay.total_ticks) {
+            this.stepSingleReplayFrame(true);
+            this.renderReplayPeerBoards();
+            this.updateReplayScrubberUI();
+          }
           return;
         }
       }
@@ -4289,6 +4317,7 @@ class AltFTetraApp {
                 seed: this.seedHex,
                 scenario: this.currentScenario,
                 inputs: this.recordedInputs.slice(),
+                garbageByTick: { ...this.recordedGarbageByTick },
               },
             ]
           : []),
@@ -4319,21 +4348,30 @@ class AltFTetraApp {
     );
     let finalJson = replayJson;
     let filename = `alt-f-tetra-${this.rulesetHash.slice(0, 8)}-${Date.now()}.altftreplay`;
-    if (this.streakReplayLevels.length > 0) {
+    const hasGarb = Object.keys(this.recordedGarbageByTick).length > 0;
+    if (hasGarb || this.streakReplayLevels.length > 0) {
       const parsed = JSON.parse(replayJson) as Record<string, unknown>;
-      const allLevels = [
-        ...this.streakReplayLevels,
-        ...(this.recordedInputs.length > 0
-          ? [{ level: this.streakReplayLevels.length + 1, title: this.activePuzzle?.title ?? this.ruleset.name, replay_json: replayJson }]
-          : []),
-      ];
-      parsed.streak_levels = allLevels.map((lv) => ({
-        level: lv.level,
-        title: lv.title,
-        replay: JSON.parse(lv.replay_json),
-      }));
+      if (hasGarb) {
+        parsed.garbage_by_tick = this.recordedGarbageByTick;
+        if (Array.isArray(parsed.players) && parsed.players[0]) {
+          (parsed.players[0] as Record<string, unknown>).garbage_by_tick = this.recordedGarbageByTick;
+        }
+      }
+      if (this.streakReplayLevels.length > 0) {
+        const allLevels = [
+          ...this.streakReplayLevels,
+          ...(this.recordedInputs.length > 0
+            ? [{ level: this.streakReplayLevels.length + 1, title: this.activePuzzle?.title ?? this.ruleset.name, replay_json: JSON.stringify(parsed) }]
+            : []),
+        ];
+        parsed.streak_levels = allLevels.map((lv) => ({
+          level: lv.level,
+          title: lv.title,
+          replay: JSON.parse(lv.replay_json),
+        }));
+        filename = `alt-f-tetra-streak-${allLevels.length}levels-${Date.now()}.altftreplay`;
+      }
       finalJson = JSON.stringify(parsed, null, 2);
-      filename = `alt-f-tetra-streak-${allLevels.length}levels-${Date.now()}.altftreplay`;
     }
     return { finalJson, filename };
   }
@@ -4762,6 +4800,8 @@ class AltFTetraApp {
 
     const loadReplayText = (text: string) => {
       try {
+        this.selectedReplayPlayerName = null;
+        if (playerSel) playerSel.value = "0";
         const parsed = JSON.parse(text);
         if (isTtrmJson(parsed)) {
           const conv = convertTtrmToReplaySet(parsed);
@@ -4800,10 +4840,50 @@ class AltFTetraApp {
           uiToast.show(`Loaded .ttrm (${conv.rounds.length} rounds · ${conv.rounds[0].playerNames.length} players)`, "warn");
           return;
         }
+        // Multi-level Puzzle Streak replay support
+        if (Array.isArray(parsed.streak_levels) && parsed.streak_levels.length > 0) {
+          multiRounds = parsed.streak_levels.map(
+            (lv: { level: number; title?: string; replay: { ruleset_json: string; seed: string; scenario?: ScenarioConfig | null; garbage_by_tick?: Record<number, GarbageTickEvent[]>; garbageByTick?: Record<number, GarbageTickEvent[]>; players?: Array<{ pubkey?: string; total_ticks?: number; inputs?: Array<{ dt: number; bits: number }>; garbage_by_tick?: Record<number, GarbageTickEvent[]>; garbageByTick?: Record<number, GarbageTickEvent[]> }> } }) => {
+              const p0 = lv.replay.players?.[0];
+              const tot = Number(p0?.total_ticks ?? 0);
+              const frames = new Array<number>(tot).fill(0);
+              let t = 0;
+              for (const entry of p0?.inputs ?? []) {
+                t += entry.dt;
+                if (t >= 1 && t <= tot) frames[t - 1] = entry.bits;
+              }
+              return {
+                round: lv.level,
+                seed: lv.replay.seed,
+                ruleset_json: lv.replay.ruleset_json,
+                winner: lv.title ?? `Level ${lv.level}`,
+                scenario: lv.replay.scenario ?? null,
+                players: [
+                  {
+                    pubkey: String(p0?.pubkey ?? "local"),
+                    callsign: lv.title ?? `Level ${lv.level}`,
+                    inputs: frames,
+                    garbageByTick: p0?.garbage_by_tick ?? p0?.garbageByTick ?? lv.replay.garbage_by_tick ?? lv.replay.garbageByTick,
+                  },
+                ],
+              };
+            }
+          );
+          if (roundWrap) roundWrap.style.display = "inline-flex";
+          if (playerWrap) playerWrap.style.display = "none";
+          if (roundSel) {
+            roundSel.innerHTML = multiRounds!
+              .map((r, i) => `<option value="${i}">Level ${r.round}${r.winner ? ` · ${r.winner}` : ""}</option>`)
+              .join("");
+            roundSel.value = "0";
+          }
+          selectMultiRoundAndPlayer();
+          return;
+        }
         // Generic multi-player replay support (2-3+ players in players[] array!)
         if (Array.isArray(parsed.players) && parsed.players.length >= 2 && parsed.ruleset_json) {
           const decodedPlayers = parsed.players.map(
-            (p: { pubkey?: string; callsign?: string; total_ticks?: number; inputs?: Array<{ dt: number; bits: number }> }, i: number) => {
+            (p: { pubkey?: string; callsign?: string; total_ticks?: number; inputs?: Array<{ dt: number; bits: number }>; garbage_by_tick?: Record<number, GarbageTickEvent[]>; garbageByTick?: Record<number, GarbageTickEvent[]> }, i: number) => {
               const tot = Number(p.total_ticks ?? 0);
               const frames = new Array<number>(tot).fill(0);
               let t = 0;
@@ -4815,6 +4895,7 @@ class AltFTetraApp {
                 pubkey: String(p.pubkey ?? `p${i}`),
                 callsign: String(p.callsign ?? `Player ${i + 1}`),
                 inputs: frames,
+                garbageByTick: p.garbage_by_tick ?? p.garbageByTick,
               };
             }
           );
@@ -4837,13 +4918,13 @@ class AltFTetraApp {
           return;
         }
         if (parsed.kind === "tower_climb" && Array.isArray(parsed.floors) && parsed.floors.length > 0) {
-          multiRounds = parsed.floors.map((fl: { floor: number; name: string; ruleset_json: string; seed: string; scenario?: ScenarioConfig | null; inputs: number[] }) => ({
+          multiRounds = parsed.floors.map((fl: { floor: number; name: string; ruleset_json: string; seed: string; scenario?: ScenarioConfig | null; inputs: number[]; garbageByTick?: Record<number, GarbageTickEvent[]>; garbage_by_tick?: Record<number, GarbageTickEvent[]> }) => ({
             round: fl.floor,
             seed: fl.seed,
             ruleset_json: fl.ruleset_json,
             winner: fl.name,
             scenario: fl.scenario ?? null,
-            players: [{ pubkey: "local", callsign: `Floor ${fl.floor}`, inputs: fl.inputs ?? [] }],
+            players: [{ pubkey: "local", callsign: `Floor ${fl.floor}`, inputs: fl.inputs ?? [], garbageByTick: fl.garbageByTick ?? fl.garbage_by_tick }],
           }));
           if (roundWrap) roundWrap.style.display = "inline-flex";
           if (playerWrap) playerWrap.style.display = "none";
@@ -4889,12 +4970,15 @@ class AltFTetraApp {
             t += entry.dt;
             if (t >= 1 && t <= p0.total_ticks) frames[t - 1] = entry.bits;
           }
+          this.selectedReplayPlayerName = null;
           this.loadedReplay = {
             ruleset_json: parsed.ruleset_json,
             scenario: parsed.scenario ?? null,
             seed: parsed.seed,
+            playerName: p0.callsign ?? "Local Player",
             frames,
             total_ticks: p0.total_ticks,
+            garbageByTick: p0.garbage_by_tick ?? p0.garbageByTick ?? parsed.garbage_by_tick ?? parsed.garbageByTick,
           };
           const audit = auditReplayXGBoost(frames, 60);
           report.textContent =
@@ -4913,7 +4997,10 @@ class AltFTetraApp {
 
     fileInput.addEventListener("change", async () => {
       const f = fileInput.files?.[0];
-      if (f) loadReplayText(await decodeAltftReplayFile(f));
+      if (f) {
+        loadReplayText(await decodeAltftReplayFile(f));
+        fileInput.value = "";
+      }
     });
     const ttrmInput = document.getElementById("ttrm-file-input") as HTMLInputElement | null;
     ttrmInput?.addEventListener("change", async () => {
@@ -5023,7 +5110,10 @@ class AltFTetraApp {
       if (btn) btn.textContent = this.playbackPaused ? "▶ Play" : "⏸ Pause";
     };
     document.getElementById("btn-rep-playpause")?.addEventListener("click", () => {
-      if (!this.playbackMode) return;
+      if (!this.playbackMode || !this.loadedReplay) return;
+      if (this.playbackPaused && this.playbackIndex >= this.loadedReplay.total_ticks) {
+        this.seekReplayToTick(0);
+      }
       this.playbackPaused = !this.playbackPaused;
       updatePlayPauseBtn();
     });
@@ -5039,6 +5129,8 @@ class AltFTetraApp {
       updatePlayPauseBtn();
       if (this.playbackIndex < this.loadedReplay.total_ticks) {
         this.stepSingleReplayFrame(true);
+        this.renderReplayPeerBoards();
+        this.updateReplayScrubberUI();
       }
     });
     document.getElementById("btn-rep-prev-piece")?.addEventListener("click", () => {
@@ -5047,7 +5139,7 @@ class AltFTetraApp {
       updatePlayPauseBtn();
       let target = 0;
       for (let i = this.replayLockTicks.length - 1; i >= 0; i--) {
-        if (this.replayLockTicks[i] < this.playbackIndex - 1) {
+        if (this.replayLockTicks[i] < this.playbackIndex) {
           target = this.replayLockTicks[i];
           break;
         }
@@ -5109,6 +5201,7 @@ class AltFTetraApp {
       this.activeTraining = null;
       this.returnTab = "replay";
       this.setChessTurnState(0, true);
+      try { this.game?.free(); } catch { /* ignore */ }
       if (this.loadedReplay.scenario) {
         this.game = WasmGame.new_with_scenario(
           this.rulesetJson,
@@ -5118,6 +5211,7 @@ class AltFTetraApp {
       } else {
         this.game = new WasmGame(this.rulesetJson, this.loadedReplay.seed);
       }
+      this.paused = false;
       this.playbackMode = true;
       this.playbackPaused = false;
       updatePlayPauseBtn();
@@ -5177,6 +5271,9 @@ class AltFTetraApp {
   }
 
   private initReplayPeerBoards(): void {
+    for (const old of this.replayPeerGames) {
+      try { old.game.free(); } catch { /* ignore */ }
+    }
     this.replayPeerGames = [];
     const peers = this.loadedReplay?.peerStreams ?? [];
     const oppWrap = document.getElementById("opp-ingame-wrap");
@@ -5423,6 +5520,7 @@ class AltFTetraApp {
   private seekReplayToTick(targetTick: number): void {
     if (!this.loadedReplay) return;
     const clamped = Math.max(0, Math.min(this.loadedReplay.total_ticks, targetTick));
+    try { this.game?.free(); } catch { /* ignore */ }
     if (this.loadedReplay.scenario) {
       this.game = WasmGame.new_with_scenario(
         this.rulesetJson,
@@ -5432,14 +5530,48 @@ class AltFTetraApp {
     } else {
       this.game = new WasmGame(this.rulesetJson, this.loadedReplay.seed);
     }
+    // Trim future evaluated moves beyond seeked tick for BOTH main player and peers (preserving history <= clamped!)
+    const keptMain = new Map<number, LiveMoveReview>();
+    this.replayGradeCounts = {
+      brilliant: 0, great: 0, tricky: 0, best: 0, good: 0, inacc: 0, mistake: 0, blunder: 0,
+    };
+    this.replayAccuracySum = 0;
+    this.replayReviewedCount = 0;
+    for (const [mv, rev] of this.replayEvaluatedMoves.entries()) {
+      if (rev.tick <= clamped) {
+        keptMain.set(mv, rev);
+        this.replayGradeCounts[rev.gradeKey]++;
+        this.replayAccuracySum += rev.accVal;
+        this.replayReviewedCount++;
+      }
+    }
+    this.replayEvaluatedMoves = keptMain;
     for (const peer of this.replayPeerGames) {
+      try { peer.game.free(); } catch { /* ignore */ }
       peer.game = peer.scenario
         ? WasmGame.new_with_scenario(this.rulesetJson, this.loadedReplay.seed, JSON.stringify(peer.scenario))
         : new WasmGame(this.rulesetJson, this.loadedReplay.seed);
-      peer.evaluatedMoves.clear();
+      const keptPeer = new Map<number, LiveMoveReview>();
       peer.accSum = 0;
       peer.reviewedCount = 0;
-      peer.badgeEl.textContent = "—";
+      let lastPeerRev: LiveMoveReview | null = null;
+      for (const [mv, rev] of peer.evaluatedMoves.entries()) {
+        if (rev.tick <= clamped) {
+          keptPeer.set(mv, rev);
+          peer.accSum += rev.accVal;
+          peer.reviewedCount++;
+          lastPeerRev = rev;
+        }
+      }
+      peer.evaluatedMoves = keptPeer;
+      if (peer.reviewedCount === 0 || !lastPeerRev) {
+        peer.badgeEl.className = "cr-badge cr-best";
+        peer.badgeEl.textContent = "—";
+      } else {
+        const avgAcc = (peer.accSum / peer.reviewedCount).toFixed(0);
+        peer.badgeEl.className = `cr-badge ${lastPeerRev.cssClass}`;
+        peer.badgeEl.textContent = `${lastPeerRev.symbol} ${avgAcc}%`;
+      }
     }
     this.playbackIndex = 0;
     this.replayLockTicks = [0];
@@ -5471,9 +5603,11 @@ class AltFTetraApp {
     if (this.replayWinProbHistory.length === 0) {
       this.replayWinProbHistory = [{ tick: 0, prob: 50 }];
     }
+    this.updateWinProbBar(this.replayWinProbHistory[this.replayWinProbHistory.length - 1].prob);
     this.renderReplayPeerBoards();
     this.renderPeerEvalSummary();
     this.renderReplayWinProbChart();
+    this.renderReplayReviewSummary();
     this.updateReplayScrubberUI();
   }
 
@@ -5856,8 +5990,10 @@ class AltFTetraApp {
               seed: this.seedHex,
               scenario: this.currentScenario,
               inputs: this.recordedInputs.slice(),
+              garbageByTick: { ...this.recordedGarbageByTick },
             });
             this.recordedInputs = [];
+            this.recordedGarbageByTick = {};
             this.towerFloor = nextFloor.floor;
             // Preserve current board stack & next queue while activating the new Floor's WASM ruleset!
             const curSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
@@ -6021,11 +6157,13 @@ class AltFTetraApp {
 
         // Tick down Time Control clock in multiplayer
         let clockText: string | undefined;
-        if (this.inMultiplayerMatch && this.timeControlMs > 0 && snap.status === "playing" && !this.paused) {
+        if (this.inMultiplayerMatch && this.timeControlMs > 0 && snap.status === "playing" && !this.paused && !this.matchOutcomeHandled) {
           const clockRunning = this.chessTurnLimit === 0 || this.isMyChessTurn;
           if (clockRunning) {
             this.remainingClockMs = Math.max(0, this.remainingClockMs - dt);
             if (this.remainingClockMs === 0) {
+              this.matchOutcomeHandled = true;
+              this.paused = true;
               this.showCallout("TIME OUT");
               this.onLocalToppedOut?.();
             }
@@ -6210,10 +6348,12 @@ class AltFTetraApp {
         }
 
         // Check Campaign Failure Modes
-        if (this.activeMission && !this.missionFailedReason && !this.playbackMode) {
+        if (this.activeMission && !this.missionFailedReason && !this.playbackMode && !this.matchOutcomeHandled) {
           const fail = checkMissionFailure(this.activeMission, snap, stepEvents, this.hadB2b);
           if (fail) {
             this.missionFailedReason = fail;
+            this.matchOutcomeHandled = true;
+            this.paused = true;
             this.showCallout(`FAILED: ${fail}`);
             this.openPostGameModal("MISSION FAILED", fail, snap);
           }
@@ -6242,13 +6382,18 @@ class AltFTetraApp {
           if (selectedBranch) {
             const lockedEv = stepEvents.some((e) => e.type === "piece_locked");
             if (lockedEv && this.openerPrevCells && this.openerPrevActiveName) {
+              const clearedInStep = stepEvents.reduce(
+                (acc, e) => acc + (e.type === "lines_cleared" ? (e.count ?? 0) : 0),
+                0
+              );
               const ok = checkOpenerPlacementMatch(
                 selectedBranch,
                 this.openerPrevActiveName,
                 this.openerPrevCells,
                 snap.cells,
                 snap.width,
-                snap.height
+                snap.height,
+                clearedInStep
               );
               if (!ok) {
                 // Misplace detected -> Cancel placement and restore exact pre-lock state immediately!
@@ -6309,9 +6454,8 @@ class AltFTetraApp {
               : null;
           }
           if (this.fpBotGhostCache) botGhostsPayload = [this.fpBotGhostCache];
-        } else if (this.playbackMode && snap.status === "playing" && snap.active) {
-          this.replayPrevPieceIdx = snap.active.piece_idx;
-          // Batch peer board rendering & scrubber updates ONCE per animation frame (only when tick changed!)
+        } else if (this.playbackMode) {
+          // Always update scrubber & peer boards during playback, even after main player tops out / wins!
           if (this.replayLastScrubberTick !== this.playbackIndex) {
             this.replayLastScrubberTick = this.playbackIndex;
             this.updateReplayScrubberUI();
@@ -6320,8 +6464,10 @@ class AltFTetraApp {
             this.replayLastPeerRenderTick = this.playbackIndex;
             this.renderReplayPeerBoards();
           }
-
-          if (this.replayReviewBots.size > 0) {
+          if (snap.status === "playing" && snap.active) {
+            this.replayPrevPieceIdx = snap.active.piece_idx;
+          }
+          if (snap.status === "playing" && snap.active && this.replayReviewBots.size > 0) {
             const activeList = Array.from(this.replayReviewBots).sort().join(",");
             const cacheKey = `rev:${activeList}:${snap.stats.pieces_locked}:${snap.active.piece_idx}:${snap.hold_piece ?? -1}:${snap.next_queue.slice(0, 4).join(",")}`;
             if (cacheKey !== this.replayBotCacheKey) {

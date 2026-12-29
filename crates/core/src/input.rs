@@ -204,24 +204,19 @@ impl InputTranslator {
         }
 
         // Horizontal DAS / ARR / DCD handling
-        let mut switched_dir = false;
         if press_left && !press_right {
-            if self.active_dir != Some(HorizDir::Left) {
-                switched_dir = true;
-            }
+            let was_idle = self.active_dir.is_none();
             self.active_dir = Some(HorizDir::Left);
             frame.set(InputFrame::MOVE_LEFT);
-            if self.config.cancel_opposite_das || switched_dir {
+            if self.config.cancel_opposite_das || was_idle {
                 self.das_timer = 0;
                 self.arr_timer = 0;
             }
         } else if press_right && !press_left {
-            if self.active_dir != Some(HorizDir::Right) {
-                switched_dir = true;
-            }
+            let was_idle = self.active_dir.is_none();
             self.active_dir = Some(HorizDir::Right);
             frame.set(InputFrame::MOVE_RIGHT);
-            if self.config.cancel_opposite_das || switched_dir {
+            if self.config.cancel_opposite_das || was_idle {
                 self.das_timer = 0;
                 self.arr_timer = 0;
             }

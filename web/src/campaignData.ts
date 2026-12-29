@@ -916,8 +916,8 @@ function generateGalaxy(pack: CampaignPackId): CampaignSector[] {
           rs.gravity.curve = [{ at: 0, rows_per_tick: baseG }];
           rs.win_condition = { type: "last_standing" };
         };
-      } else if (slot === 5 && secIdx % 2 === 0) {
-        // Ancient Monolith: Perfect Clear Relic Box
+      } else if (slot === 5 && secIdx % 2 === 0 && arch.rulesetRef === "standard-modern") {
+        // Ancient Monolith: Perfect Clear Relic Box (10-wide standard tetrominoes only)
         title = `${planetName} · PC Monolith`;
         briefing = "Solve this ancient 4-column Perfect Clear box to weaken the Planetary Core!";
         scenario = {
@@ -931,8 +931,8 @@ function generateGalaxy(pack: CampaignPackId): CampaignSector[] {
           rs.gravity.curve = [{ at: 0, rows_per_tick: pack === "expert" ? 2184 : 0 }];
           rs.win_condition = { type: "sprint_lines", target_lines: 4 };
         };
-      } else if (slot === 5) {
-        // Ancient Monolith: Sculptor Relic
+      } else if (slot === 5 && arch.rulesetRef === "standard-modern") {
+        // Ancient Monolith: Sculptor Relic (10-wide standard tetrominoes only)
         const shape = SCULPTOR_SHAPES[(secIdx + packOffset) % SCULPTOR_SHAPES.length];
         title = `${planetName} · Sculptor Relic`;
         briefing = "Build the exact glowing silhouette to weaken the Planetary Core!";

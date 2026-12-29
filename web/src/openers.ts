@@ -232,11 +232,12 @@ export function checkOpenerPlacementMatch(
   prevCells: number[],
   nextCells: number[],
   width: number,
-  height: number
+  height: number,
+  linesCleared = 0
 ): boolean {
+  if (linesCleared > 0) return true; // Line-clearing locks shift rows above down; never falsely reject as misplace!
   const target = branch.targets.find((t) => t.piece === pieceName);
   if (!target) return true;
-  // Find cells that changed from 0 -> non-zero (if a line cleared, allow any clear as valid!)
   const added: [number, number][] = [];
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -246,7 +247,7 @@ export function checkOpenerPlacementMatch(
       }
     }
   }
-  if (added.length === 0) return true; // line clear occurred
+  if (added.length === 0) return true;
   const targetSet = new Set(target.cells.map(([x, y]) => `${x},${y}`));
   let matches = 0;
   for (const [ax, ay] of added) {

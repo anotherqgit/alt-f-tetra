@@ -132,7 +132,7 @@ export function isTtrmJson(parsed: Record<string, unknown>): boolean {
   if (rep && Array.isArray(rep.events)) return true;
   if (Array.isArray(parsed.endcontext) && parsed.replay) return true;
   const data = parsed.data as Record<string, unknown> | undefined;
-  if (data && (Array.isArray(data.events) || Array.isArray(data.rounds))) return true;
+  if (data && (Array.isArray(data.events) || Array.isArray(data.rounds) || Array.isArray((data.replay as Record<string, unknown> | undefined)?.events))) return true;
   return false;
 }
 
@@ -168,13 +168,14 @@ function translateEventsFast(
   }
   keyEvs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 
-  // Subframe hardDrop deferral: if a non-hardDrop keydown occurs on the same frame AFTER hardDrop, shift it to f+1
+  // Subframe hardDrop deferral: if ANY non-hardDrop keydown OR keyup occurs on the same frame AFTER hardDrop,
+  // shift it to f+1 so releasing a direction key after hardDrop never cancels DAS on frame f!
   for (let i = 0; i < keyEvs.length; i++) {
     if (keyEvs[i][2] === 3 && keyEvs[i][3] === 1) {
       const hdFrame = keyEvs[i][0];
       const hdSub = keyEvs[i][1];
       for (let j = i + 1; j < keyEvs.length && keyEvs[j][0] === hdFrame; j++) {
-        if (keyEvs[j][3] === 1 && keyEvs[j][2] !== 3 && keyEvs[j][1] > hdSub && hdFrame + 1 < totalFrames) {
+        if (keyEvs[j][2] !== 3 && keyEvs[j][1] > hdSub && hdFrame + 1 < totalFrames) {
           keyEvs[j][0] = hdFrame + 1;
           keyEvs[j][1] = 0;
         }
@@ -238,10 +239,6 @@ function translateEventsFast(
     const leftEdge = pressedThisFrame[0] === 1;
     const rightEdge = pressedThisFrame[1] === 1;
 
-    if (dcdLeft > 0) {
-      dcdLeft = Math.max(0, dcdLeft - 10);
-    }
-
     if (leftEdge) {
       bits |= BIT_LEFT;
     } else if (rightEdge) {
@@ -259,6 +256,10 @@ function translateEventsFast(
           }
         }
       }
+    }
+
+    if (dcdLeft > 0) {
+      dcdLeft = Math.max(0, dcdLeft - 10);
     }
 
     if (held[2] || pressedThisFrame[2]) bits |= sdfInstant ? BIT_SONIC_DROP : BIT_SOFT_DROP;
@@ -284,16 +285,6 @@ function translateEventsFast(
     if (pressedThisFrame[5]) bits |= BIT_ROT_CCW;
     if (pressedThisFrame[6]) bits |= BIT_ROT_180;
     if (pressedThisFrame[7]) bits |= BIT_HOLD;
-
-    // Buffer tap IRS/IHS if pressed on the exact same frame as hardDrop
-    if (pressedThisFrame[3]) {
-      if (irsMode === "tap") {
-        if (pressedThisFrame[4]) pendingIrsBit = BIT_ROT_CW;
-        else if (pressedThisFrame[5]) pendingIrsBit = BIT_ROT_CCW;
-        else if (pressedThisFrame[6]) pendingIrsBit = BIT_ROT_180;
-      }
-      if (ihsMode === "tap" && pressedThisFrame[7]) pendingIhs = true;
-    }
 
     frames[f - startFrame] = bits;
   }
@@ -388,8 +379,13 @@ export function convertTtrmToReplaySet(parsed: Record<string, unknown>): Convert
   )?.options as Record<string, unknown> | undefined;
   const firstOpts = (firstEntry?.replay?.options ?? firstFullOpts) as Record<string, unknown> | undefined;
 
-  const gSpeed = typeof firstOpts?.garbagespeed === "number" && firstOpts.garbagespeed > 0 ? firstOpts.garbagespeed : 20;
-  s2Ruleset.combat.garbage_delay_ticks = anyConfirmIge ? 0 : Math.max(1, Math.round(600 / gSpeed));
+  const gSpeed =
+    typeof firstOpts?.garbagespeed === "number" && firstOpts.garbagespeed >= 0
+      ? Math.floor(firstOpts.garbagespeed)
+      : 20;
+  // In TETR.IO, `garbagespeed` (default 20 frames) is the exact counter/cancel window AFTER `interaction_confirm`
+  // (`frameOfThreat = confirmationFrame + garbageSpeed`). When only `interaction` exists, add ~10 frames of transit.
+  s2Ruleset.combat.garbage_delay_ticks = anyConfirmIge ? gSpeed : gSpeed + 10;
 
   if (firstOpts) {
     if (typeof firstOpts.allow180 === "boolean") s2Ruleset.rotation.allow_180 = firstOpts.allow180;
@@ -430,6 +426,8 @@ export function convertTtrmToReplaySet(parsed: Record<string, unknown>): Convert
       garbage_special_bonus:
         typeof firstOpts.garbagespecialbonus === "boolean" ? firstOpts.garbagespecialbonus : true,
       pc_grants_b2b: typeof firstOpts.allclear_b2b === "number" ? firstOpts.allclear_b2b > 0 : true,
+      opener_phase_pieces:
+        typeof firstOpts.openerphase === "number" ? Math.max(0, Math.floor(firstOpts.openerphase)) : 14,
     };
   }
   const rulesetJson = JSON.stringify(s2Ruleset, null, 2);
@@ -467,6 +465,65 @@ export function convertTtrmToReplaySet(parsed: Record<string, unknown>): Convert
         let actualSeedHex = seedHex;
         const players: ConvertedTtrmRoundPlayer[] = [];
 
+        // Pre-scan every player's raw incoming garbage IGEs by gameid so we can run exact TETR.IO
+        // `iid`/`ackiid` mutual in-flight canceling before queuing net garbage into each player's board.
+        interface RawIgeGarb {
+          frame: number;
+          innerFrame: number;
+          amt: number;
+          iid: number;
+          ackiid: number;
+          fromGameId: number | null;
+          explicitCol?: number;
+        }
+        const rawIncomingByIdx: RawIgeGarb[][] = [];
+        const gameIdByIdx: Array<number | null> = [];
+        roundEntries.forEach((entry) => {
+          const events = entry.replay?.events ?? entry.events ?? [];
+          const opts = entry.replay?.options ?? {};
+          const gid = typeof opts.gameid === "number" ? opts.gameid : null;
+          gameIdByIdx.push(gid);
+          let hasConfirm = false;
+          for (let i = 0; i < events.length; i++) {
+            if (events[i].type === "ige" && (events[i].data as Record<string, unknown> | undefined)?.type === "interaction_confirm") {
+              hasConfirm = true;
+              break;
+            }
+          }
+          const want = hasConfirm ? "interaction_confirm" : "interaction";
+          const list: RawIgeGarb[] = [];
+          for (let i = 0; i < events.length; i++) {
+            const ev = events[i];
+            if (ev.type === "ige" && ev.data) {
+              const evKind = String(ev.data.type ?? "");
+              const inner =
+                evKind === want
+                  ? (ev.data.data as Record<string, unknown> | undefined)
+                  : evKind === "garbage" && !hasConfirm
+                    ? ev.data
+                    : undefined;
+              if (inner && inner.type === "garbage") {
+                const amt = Math.max(0, Math.floor(Number(inner.amt ?? 0)));
+                if (amt > 0) {
+                  list.push({
+                    frame: Math.max(0, Math.floor(Number(ev.frame ?? 0))),
+                    innerFrame: Math.max(0, Math.floor(Number(inner.frame ?? ev.frame ?? 0))),
+                    amt,
+                    iid: Math.floor(Number(inner.iid ?? 0)),
+                    ackiid: Math.floor(Number(inner.ackiid ?? 0)),
+                    fromGameId: typeof inner.gameid === "number" ? inner.gameid : null,
+                    explicitCol:
+                      typeof inner.column === "number"
+                        ? Math.max(0, Math.min(9, Math.floor(inner.column)))
+                        : undefined,
+                  });
+                }
+              }
+            }
+          }
+          rawIncomingByIdx.push(list);
+        });
+
         roundEntries.forEach((entry, pIdx) => {
           const events = entry.replay?.events ?? entry.events ?? [];
           if (events.length === 0) return;
@@ -480,14 +537,11 @@ export function convertTtrmToReplaySet(parsed: Record<string, unknown>): Convert
               : handlingById.get(pid)) ?? {};
 
           let maxFrame = Number(entry.replay?.frames ?? entry.frames ?? 0);
-          let hasConfirmIge = false;
           for (let i = 0; i < events.length; i++) {
             const ev = events[i];
             const f = Math.max(0, Math.floor(Number(ev.frame ?? 0)));
             if (f > maxFrame) maxFrame = f;
-            if (ev.type === "ige" && (ev.data as Record<string, unknown> | undefined)?.type === "interaction_confirm") {
-              hasConfirmIge = true;
-            } else if (ev.type === "full" && ev.data) {
+            if (ev.type === "full" && ev.data) {
               const fullOpts = ev.data.options as Record<string, unknown> | undefined;
               if (fullOpts) {
                 if (typeof fullOpts.seed === "number") seedNum = fullOpts.seed;
@@ -501,40 +555,57 @@ export function convertTtrmToReplaySet(parsed: Record<string, unknown>): Convert
           // Modern TETR.IO (.ttrm v15+) records frame 0 as active gameplay start (no countdown offset in replay frames!).
           const startFrame = 0;
 
+          // Apply exact TETR.IO `iid`/`ackiid` mutual in-flight canceling against own unacknowledged outgoing attacks.
+          const myGid = gameIdByIdx[pIdx];
+          const ownOutByOpp = new Map<number, Array<{ iid: number; sentFrame: number; remaining: number }>>();
+          if (myGid !== null) {
+            for (let oIdx = 0; oIdx < roundEntries.length; oIdx++) {
+              if (oIdx === pIdx) continue;
+              const oppGid = gameIdByIdx[oIdx];
+              if (oppGid === null) continue;
+              ownOutByOpp.set(
+                oppGid,
+                rawIncomingByIdx[oIdx]
+                  .filter((x) => x.fromGameId === myGid)
+                  .map((x) => ({ iid: x.iid, sentFrame: x.innerFrame, remaining: x.amt }))
+              );
+            }
+          }
+
           const garbageByTick: Record<number, GarbageTickEvent[]> = {};
-          const wantIge = hasConfirmIge ? "interaction_confirm" : "interaction";
-          // Deterministic TETR.IO Park-Miller LCG fallback if an IGE lacks explicit column/x
-          let gRng = Math.floor(seedNum) % 2147483647;
-          if (gRng <= 0) gRng += 2147483646;
-          const nextGarbCol = (): number => {
-            gRng = (gRng * 16807) % 2147483647;
-            return Math.floor(((gRng - 1) / 2147483646) * 10);
-          };
-          for (let i = 0; i < events.length; i++) {
-            const ev = events[i];
-            if (ev.type === "ige" && ev.data && String(ev.data.type ?? "") === wantIge) {
-              const inner = ev.data.data as Record<string, unknown> | undefined;
-              if (inner && inner.type === "garbage") {
-                const amt = Math.max(0, Math.floor(Number(inner.amt ?? 0)));
-                const f = Math.max(0, Math.floor(Number(ev.frame ?? 0)) - startFrame);
-                // IMPORTANT: In TETR.IO IGE packets, `inner.x` is the SENDER's visual lock X coordinate, NOT the garbage hole column!
-                // Only use explicit `inner.column`; otherwise derive the hole column with TETR.IO's receiver Park-Miller LCG!
-                const rawCol =
-                  typeof inner.column === "number"
-                    ? inner.column
-                    : nextGarbCol();
-                const col = Math.max(0, Math.min(9, Math.floor(rawCol)));
-                if (amt > 0) {
-                  if (!garbageByTick[f]) garbageByTick[f] = [];
-                  garbageByTick[f].push({ amt, col });
+          const myRawInc = rawIncomingByIdx[pIdx] ?? [];
+          for (let i = 0; i < myRawInc.length; i++) {
+            const inc = myRawInc[i];
+            let rem = inc.amt;
+            if (inc.fromGameId !== null && inc.iid > 0) {
+              const ownOut = ownOutByOpp.get(inc.fromGameId);
+              if (ownOut) {
+                for (let j = 0; j < ownOut.length && rem > 0; j++) {
+                  const o = ownOut[j];
+                  if (o.iid > inc.ackiid && o.sentFrame < inc.frame && o.remaining > 0) {
+                    const take = Math.min(rem, o.remaining);
+                    o.remaining -= take;
+                    rem -= take;
+                  }
                 }
+              }
+            }
+            if (rem > 0) {
+              const f = Math.max(0, inc.frame - startFrame);
+              if (!garbageByTick[f]) garbageByTick[f] = [];
+              if (inc.explicitCol !== undefined) {
+                garbageByTick[f].push({ amt: rem, col: inc.explicitCol });
+              } else {
+                // Omit `col` so crates/core evaluates exact spawn-time TETR.IO `rngex` after local/opener canceling.
+                garbageByTick[f].push({ amt: rem });
               }
             }
           }
 
           actualSeedHex = seedNumberToHex64(seedNum);
-          const fixedQueue = generateTetrioLcgQueue(seedNum, 1200);
-          const totalFrames = Math.max(startFrame + 60, Math.min(24000, maxFrame + 30));
+          const totalFrames = Math.max(startFrame + 60, Math.min(360000, maxFrame + 30));
+          const queueLen = Math.max(1200, Math.ceil(totalFrames / 8));
+          const fixedQueue = generateTetrioLcgQueue(seedNum, queueLen);
           const dasTenths = Math.round(Math.max(0.5, Math.min(20, Number(hObj.das ?? 8))) * 10);
           const arrTenths = Math.round(Math.max(0, Math.min(10, Number(hObj.arr ?? 1))) * 10);
           const dcdTenths = Math.round(Math.max(0, Math.min(10, Number(hObj.dcd ?? 0))) * 10);
@@ -561,7 +632,7 @@ export function convertTtrmToReplaySet(parsed: Record<string, unknown>): Convert
             pubkey: pid,
             alive: Boolean(entry.alive),
             frames,
-            scenario: { fixed_queue: fixedQueue },
+            scenario: { fixed_queue: fixedQueue, tetrio_rngex_seed: Math.max(1, Math.floor(seedNum) >>> 0) },
             garbageByTick,
           });
         });
