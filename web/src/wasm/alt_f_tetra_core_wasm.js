@@ -209,6 +209,109 @@ export function encode_single_player_replay(ruleset_json, seed_hex, pubkey, inpu
     }
 }
 
+/**
+ * 7σ Engine #4: Inverse-Problem Constraint Puzzle Synthesizer in WASM.
+ * @param {string} ruleset_json
+ * @param {string} spec_json
+ * @returns {string}
+ */
+export function synthesize_puzzle_json(ruleset_json, spec_json) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(ruleset_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(spec_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.synthesize_puzzle_json(ptr0, len0, ptr1, len1);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * 7σ Gameplay #6: Darwinian Memetic Ruleset Evolution (deterministic crossover + mutation).
+ * @param {string} parent_a_json
+ * @param {string} parent_b_json
+ * @param {number} generation
+ * @param {bigint} mutation_seed
+ * @param {number} mutation_rate_pct
+ * @returns {string}
+ */
+export function breed_rulesets_json(parent_a_json, parent_b_json, generation, mutation_seed, mutation_rate_pct) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(parent_a_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(parent_b_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.breed_rulesets_json(ptr0, len0, ptr1, len1, generation, mutation_seed, mutation_rate_pct);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * 7σ Engine #1: Generate a deterministic ZK-VM-ready Execution Receipt from a replay.
+ * @param {string} replay_json
+ * @param {bigint} checkpoint_interval
+ * @returns {string}
+ */
+export function prove_replay_zk_json(replay_json, checkpoint_interval) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(replay_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.prove_replay_zk_json(ptr0, len0, checkpoint_interval);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * 7σ Engine #1: Verify a ZK Execution Receipt in O(checkpoints) without raw inputs.
+ * @param {string} receipt_json
+ * @returns {boolean}
+ */
+export function verify_zk_receipt_json(receipt_json) {
+    const ptr0 = passStringToWasm0(receipt_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.verify_zk_receipt_json(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0] !== 0;
+}
+
 function getArrayU16FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getUint16ArrayMemory0().subarray(ptr / 2, ptr / 2 + len);
@@ -254,6 +357,14 @@ export class WasmGame {
             wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
         }
     }
+    /**
+     * 7σ Gameplay #1: Starts a Chrono-Fork branch from the current state (costs 1 Chrono Charge).
+     * @returns {boolean}
+     */
+    chrono_fork() {
+        const ret = wasm.wasmgame_chrono_fork(this.__wbg_ptr);
+        return ret !== 0;
+    }
     clear_board() {
         wasm.wasmgame_clear_board(this.__wbg_ptr);
     }
@@ -265,6 +376,28 @@ export class WasmGame {
         let deferred2_1;
         try {
             const ret = wasm.wasmgame_ruleset_hash(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * 7σ Engine #2: Export DAG multiverse metadata as JSON.
+     * @returns {string}
+     */
+    dag_meta_json() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.wasmgame_dag_meta_json(this.__wbg_ptr);
             var ptr1 = ret[0];
             var len1 = ret[1];
             if (ret[3]) {
@@ -322,6 +455,13 @@ export class WasmGame {
         }
     }
     /**
+     * @returns {number}
+     */
+    render_bin_ptr() {
+        const ret = wasm.wasmgame_render_bin_ptr(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * @param {number} x
      * @param {number} y
      * @param {number} val
@@ -349,6 +489,42 @@ export class WasmGame {
         return ret >>> 0;
     }
     /**
+     * 7σ Gameplay #7: Toggle Electronic Warfare vs Kinetic attack spending.
+     * @returns {boolean}
+     */
+    toggle_ew_mode() {
+        const ret = wasm.wasmgame_toggle_ew_mode(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * 7σ Gameplay #1: Collapses an active Chrono-Fork (`keep_fork == true` switches to forked branch).
+     * @param {boolean} keep_fork
+     * @returns {boolean}
+     */
+    chrono_collapse(keep_fork) {
+        const ret = wasm.wasmgame_chrono_collapse(this.__wbg_ptr, keep_fork);
+        return ret !== 0;
+    }
+    /**
+     * Binary Flat-Buffer Render ABI (zero JSON per frame):
+     * Header (16 u16s) + visible cells (`w * h`) + 4-bit connected-mino neighbor masks (`N=1, E=2, S=4, W=8`).
+     * @returns {number}
+     */
+    sync_render_bin() {
+        const ret = wasm.wasmgame_sync_render_bin(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * 7σ Gameplay #8: Stamp a cell into the 4×4 Nexus micro-well; returns bonus attack if cleared.
+     * @param {number} mx
+     * @param {number} my
+     * @returns {number}
+     */
+    nexus_stamp_cell(mx, my) {
+        const ret = wasm.wasmgame_nexus_stamp_cell(this.__wbg_ptr, mx, my);
+        return ret >>> 0;
+    }
+    /**
      * @param {number} lines
      * @param {number} hole_col
      * @returns {string}
@@ -372,12 +548,39 @@ export class WasmGame {
         }
     }
     /**
+     * 7σ Gameplay #7: Apply an incoming Electronic Warfare pulse (1=Spoof, 2=Scramble, 3=Trojan).
+     * @param {number} mode
+     * @param {number} duration_ticks
+     */
+    receive_ew_pulse(mode, duration_ticks) {
+        wasm.wasmgame_receive_ew_pulse(this.__wbg_ptr, mode, duration_ticks);
+    }
+    /**
+     * 7σ Engine #2: O(1) rollback to any cached snapshot at or before `target_tick` in the DAG ring buffer.
+     * Returns the restored tick, or -1 if no snapshot exists at/before `target_tick`.
+     * @param {bigint} target_tick
+     * @returns {bigint}
+     */
+    rollback_to_tick(target_tick) {
+        const ret = wasm.wasmgame_rollback_to_tick(this.__wbg_ptr, target_tick);
+        return ret;
+    }
+    /**
      * @param {string} name
      */
     set_hold_by_name(name) {
         const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         wasm.wasmgame_set_hold_by_name(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
+     * 7σ Gameplay #5: Buy a priority piece using Piece Economy credits.
+     * @param {number} piece_idx
+     * @returns {boolean}
+     */
+    economy_buy_piece(piece_idx) {
+        const ret = wasm.wasmgame_economy_buy_piece(this.__wbg_ptr, piece_idx);
+        return ret !== 0;
     }
     /**
      * @param {string} ruleset_json
@@ -399,6 +602,14 @@ export class WasmGame {
         return WasmGame.__wrap(ret[0]);
     }
     /**
+     * 7σ Gameplay #5: Short-sell S/Z flood for +120 credits and 3× T-piece payout in 8 locks.
+     * @returns {boolean}
+     */
+    economy_short_sell() {
+        const ret = wasm.wasmgame_economy_short_sell(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @param {string} name
      */
     set_active_by_name(name) {
@@ -415,6 +626,16 @@ export class WasmGame {
         var v1 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
         return v1;
+    }
+    /**
+     * 7σ Gameplay #1: Retroactively injects `lines` of garbage `ticks_ago` in the past and re-simulates forward!
+     * @param {bigint} ticks_ago
+     * @param {number} lines
+     * @returns {bigint}
+     */
+    chrono_retroactive_garbage(ticks_ago, lines) {
+        const ret = wasm.wasmgame_chrono_retroactive_garbage(this.__wbg_ptr, ticks_ago, lines);
+        return BigInt.asUintN(64, ret);
     }
     /**
      * @param {string} ruleset_json

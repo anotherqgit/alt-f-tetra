@@ -346,6 +346,61 @@
               <h3>Zero-Rotation Morph</h3>
               <p>Random orientations, rotation disabled, 3 Hold slots that morph pieces + Cascade.</p>
             </button>
+            <button class="mode-card" data-solo="singularity-cascade">
+              <span class="menu-tag">CANTILEVER + CASCADE</span>
+              <h3>Event Horizon Cascade</h3>
+              <p>Unsupported overhang islands hinge and topple 90°, chaining Cascade clears above a rising Singularity.</p>
+            </button>
+            <button class="mode-card" data-solo="mobius-circuit">
+              <span class="menu-tag">MÖBIUS + RAILGUN</span>
+              <h3>Möbius Railgun</h3>
+              <p>Horizontal seam wrap flips pieces 180°; connect left-to-right piece conduits to fire jagged Railgun clears.</p>
+            </button>
+            <button class="mode-card" data-solo="chrono-gauntlet">
+              <span class="menu-tag">CHRONO + VM</span>
+              <h3>Chrono-Paradox Survival</h3>
+              <p>Earn Chrono Charges on Full Spins to fork timelines or inject retroactive past garbage under rising pressure.</p>
+            </button>
+            <button class="mode-card" data-solo="market-blitz">
+              <span class="menu-tag">PIECE ECONOMY</span>
+              <h3>Hyper-Liquidity Blitz</h3>
+              <p>2-minute Blitz with dynamic piece prices—buy priority I/T pieces or short-sell S/Z floods for T-piece payouts.</p>
+            </button>
+            <button class="mode-card" data-solo="nexus-architect">
+              <span class="menu-tag">FRACTAL MICRO-WELL</span>
+              <h3>Fractal Architect</h3>
+              <p>Solid 3×3 clusters charge an interactive 4×4 Nexus micro-well; clear micro-rows to annihilate macro rows.</p>
+            </button>
+            <button class="mode-card" data-solo="kriegsspiel-ghost">
+              <span class="menu-tag">EW + PHANTOM</span>
+              <h3>Phantom Kriegsspiel</h3>
+              <p>Invisible stack + Greed Meter + Electronic Warfare mode (Spoof, Scramble, Trojan) with Vampire Heal.</p>
+            </button>
+            <button class="mode-card" data-solo="darwin-endless">
+              <span class="menu-tag">CROSS-WELL + MARKET</span>
+              <h3>Darwinian Mutation Endless</h3>
+              <p>Dual-axis Cross-Well (clears both horizontal rows and vertical columns) with Cascade &amp; Piece Economy.</p>
+            </button>
+            <button class="mode-card" data-solo="chrono-fork">
+              <span class="menu-tag">TIMELINE FORK</span>
+              <h3>Chrono-Fork Multiverse</h3>
+              <p>2-minute Blitz with B2B Surge Bank and full Timeline Fork / Collapse / Retroactive Garbage controls.</p>
+            </button>
+            <button class="mode-card" data-solo="mobius-cross">
+              <span class="menu-tag">NON-EUCLIDEAN</span>
+              <h3>Möbius Cross-Well</h3>
+              <p>40-Line Sprint on a Möbius-wrapped playfield where crossing the edge flips piece rotation parity.</p>
+            </button>
+            <button class="mode-card" data-solo="circuit-railgun">
+              <span class="menu-tag">CONDUIT + TOPPLE</span>
+              <h3>Circuit Stacker Railgun</h3>
+              <p>2-minute Blitz combining left-to-right Circuit Railgun paths with Cantilever 90° overhang toppling.</p>
+            </button>
+            <button class="mode-card" data-solo="market-nexus">
+              <span class="menu-tag">ECONOMY + NEXUS + EW</span>
+              <h3>Market-Maker &amp; Nexus</h3>
+              <p>All-in-one sandbox combining Piece Economy trading, 4×4 Nexus micro-well detonations, and EW pulses.</p>
+            </button>
           </div>
         </div>
       </section>
@@ -911,6 +966,11 @@
           </div>
 
           <div class="sector-tabs" id="campaign-sector-tabs" style="align-items:center"></div>
+          <div class="rank-legend-bar" id="campaign-galactic-banner" style="margin-top:6px;justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <span id="camp-constellation-status">Constellation: Unlinked Sector</span>
+            <span id="camp-invasion-status">Invasions: Sector Quiet</span>
+            <span id="camp-chronicle-status">Chronicle: 0 verified conquests</span>
+          </div>
 
           <div class="galaxy-layout">
             <div class="galaxy-3d-wrap card" id="galaxy-3d-wrap">
@@ -988,8 +1048,12 @@
             </div>
 
             <div class="card">
-              <h3>15 Tower Floors &amp; Soundtracks</h3>
+              <h3>14 Tower Floors &amp; Soundtracks</h3>
               <div id="qp-floors-list" class="stack-list"></div>
+              <div id="qp-beacons-box" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">
+                <h4 style="margin:0 0 6px 0;font-size:13px">Verified Async Ghost Beacons &amp; Singularity Stakes</h4>
+                <div id="qp-beacons-list" class="mono-sm" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -1788,6 +1852,40 @@
               <div class="btn-row" style="margin:6px 0 10px 0">
                 <button id="btn-edit-touch-layout" class="btn btn-sm">Edit Touch Layout</button>
                 <button id="btn-reset-touch-layout" class="btn btn-sm">Reset Layout</button>
+              </div>
+
+              <h3 style="margin-top:14px">Pro Tuning, Audio DSP &amp; Diagnostics</h3>
+              <div id="pro-settings-panel" class="pro-settings-panel">
+                <div class="btn-row" style="margin:4px 0 8px 0;align-items:center">
+                  <select id="opt-pro-profile" style="flex:1">
+                    <option value="standard">Profile: Standard Modern (DAS 8.0 / ARR 1.0)</option>
+                    <option value="master20g">Profile: Master 20G (DAS 6.5 / ARR 0.0)</option>
+                    <option value="mobius">Profile: Möbius / Warp (DAS 7.5 / ARR 0.5)</option>
+                  </select>
+                  <button type="button" class="btn btn-sm" id="btn-pro-load-profile">Load Profile</button>
+                </div>
+                <label class="field">
+                  <span>Anti-Chatter Debounce: <strong id="val-pro-debounce">0ms</strong></span>
+                  <input type="range" id="opt-pro-debounce" min="0" max="12" step="1" value="0" />
+                </label>
+                <label class="field">
+                  <span>SOCD Direction Resolution</span>
+                  <select id="opt-pro-socd">
+                    <option value="last">Last-Input-Priority (Recommended)</option>
+                    <option value="neutral">Neutral (Cancel Both)</option>
+                    <option value="first">First-Held Priority</option>
+                  </select>
+                </label>
+                <label class="field checkbox"><input type="checkbox" id="opt-pro-dsp" /><span>Psychoacoustic Procedural DSP Synth (Column-to-Pitch)</span></label>
+                <label class="field checkbox"><input type="checkbox" id="opt-pro-haptic" checked /><span>Gamepad Haptic Pulse on Spin / Clear / Garbage</span></label>
+                <label class="field checkbox"><input type="checkbox" id="opt-pro-semantic" /><span>Colorblind Semantic Shape-Pattern Overlays</span></label>
+                <label class="field checkbox"><input type="checkbox" id="opt-pro-tunnel" checked /><span>Adaptive Tunnel-Vision Stress UI (High Stack Focus)</span></label>
+                <label class="field checkbox"><input type="checkbox" id="opt-pro-tournament" /><span>Tournament Lock (Hide Experimental HUD Overlays)</span></label>
+                <div class="btn-row" style="margin:8px 0 4px 0;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm" id="btn-pro-diag">Run Latency &amp; GPU Diagnostics</button>
+                  <button type="button" class="btn btn-sm" id="btn-pro-copy-url">Copy Portable Config URL</button>
+                </div>
+                <p class="status-msg mono-sm" id="pro-diag-output">Diagnostics idle.</p>
               </div>
 
               <h3 style="margin-top:14px">Controls (click a key to change)</h3>

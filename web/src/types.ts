@@ -158,6 +158,26 @@ export interface RenderSnapshot {
   solar_flare_ticks?: number;
   vanguard_shield_left?: number;
   celestial_ward_ready?: boolean;
+  chrono_charges?: number;
+  chrono_fork_active?: boolean;
+  topology?: "standard" | "cylinder" | "mobius" | "cross_well" | "torus";
+  piece_economy?: {
+    prices: number[];
+    credits: number;
+    short_contracts: [number, number, number][];
+  };
+  ew_mode_active?: boolean;
+  ew_spoof_ticks?: number;
+  ew_scramble_ticks?: number;
+  ew_trojan_active?: boolean;
+  nexus_well?: {
+    micro_cells: number[];
+    charge: number;
+    active_dive: boolean;
+    detonations: number;
+  };
+  last_railgun_path?: [number, number][];
+  last_vm_fuel?: number;
   stats: GameStats;
   sentinel: SentinelSnapshot | null;
   state_hash: string;
@@ -241,7 +261,18 @@ export type SoloModeId =
   | "chaos-decay"
   | "zero-rot-sculptor"
   | "earthquake-shift"
-  | "reverse-brain";
+  | "reverse-brain"
+  | "chrono-fork"
+  | "mobius-cross"
+  | "circuit-railgun"
+  | "market-nexus"
+  | "singularity-cascade"
+  | "mobius-circuit"
+  | "chrono-gauntlet"
+  | "market-blitz"
+  | "nexus-architect"
+  | "kriegsspiel-ghost"
+  | "darwin-endless";
 
 export interface SimEvent {
   type: string;

@@ -4,27 +4,90 @@ export function hash_ruleset(ruleset_json: string): string;
 export function validate_ruleset(ruleset_json: string): string;
 export function verify_replay(replay_json: string): string;
 export function encode_single_player_replay(ruleset_json: string, seed_hex: string, pubkey: string, inputs_u16: Uint16Array, final_state_hash: string, scenario_json: string): string;
+/**
+ * 7σ Engine #4: Inverse-Problem Constraint Puzzle Synthesizer in WASM.
+ */
+export function synthesize_puzzle_json(ruleset_json: string, spec_json: string): string;
+/**
+ * 7σ Gameplay #6: Darwinian Memetic Ruleset Evolution (deterministic crossover + mutation).
+ */
+export function breed_rulesets_json(parent_a_json: string, parent_b_json: string, generation: number, mutation_seed: bigint, mutation_rate_pct: number): string;
+/**
+ * 7σ Engine #1: Generate a deterministic ZK-VM-ready Execution Receipt from a replay.
+ */
+export function prove_replay_zk_json(replay_json: string, checkpoint_interval: bigint): string;
+/**
+ * 7σ Engine #1: Verify a ZK Execution Receipt in O(checkpoints) without raw inputs.
+ */
+export function verify_zk_receipt_json(receipt_json: string): boolean;
 export class WasmGame {
   free(): void;
   state_hash(): string;
+  /**
+   * 7σ Gameplay #1: Starts a Chrono-Fork branch from the current state (costs 1 Chrono Charge).
+   */
+  chrono_fork(): boolean;
   clear_board(): void;
   ruleset_hash(): string;
+  /**
+   * 7σ Engine #2: Export DAG multiverse metadata as JSON.
+   */
+  dag_meta_json(): string;
   queue_garbage(lines: number): string;
   snapshot_json(): string;
+  render_bin_ptr(): number;
   set_board_cell(x: number, y: number, val: number): void;
   set_queue_json(names_json: string): void;
   /**
    * Refreshes internal WASM linear-memory cell buffer and returns length for zero-copy `Uint16Array` views.
    */
   sync_cells_u16(): number;
+  /**
+   * 7σ Gameplay #7: Toggle Electronic Warfare vs Kinetic attack spending.
+   */
+  toggle_ew_mode(): boolean;
+  /**
+   * 7σ Gameplay #1: Collapses an active Chrono-Fork (`keep_fork == true` switches to forked branch).
+   */
+  chrono_collapse(keep_fork: boolean): boolean;
+  /**
+   * Binary Flat-Buffer Render ABI (zero JSON per frame):
+   * Header (16 u16s) + visible cells (`w * h`) + 4-bit connected-mino neighbor masks (`N=1, E=2, S=4, W=8`).
+   */
+  sync_render_bin(): number;
+  /**
+   * 7σ Gameplay #8: Stamp a cell into the 4×4 Nexus micro-well; returns bonus attack if cleared.
+   */
+  nexus_stamp_cell(mx: number, my: number): number;
   queue_garbage_at(lines: number, hole_col: number): string;
+  /**
+   * 7σ Gameplay #7: Apply an incoming Electronic Warfare pulse (1=Spoof, 2=Scramble, 3=Trojan).
+   */
+  receive_ew_pulse(mode: number, duration_ticks: number): void;
+  /**
+   * 7σ Engine #2: O(1) rollback to any cached snapshot at or before `target_tick` in the DAG ring buffer.
+   * Returns the restored tick, or -1 if no snapshot exists at/before `target_tick`.
+   */
+  rollback_to_tick(target_tick: bigint): bigint;
   set_hold_by_name(name: string): void;
+  /**
+   * 7σ Gameplay #5: Buy a priority piece using Piece Economy credits.
+   */
+  economy_buy_piece(piece_idx: number): boolean;
   static new_with_scenario(ruleset_json: string, seed_hex: string, scenario_json: string): WasmGame;
+  /**
+   * 7σ Gameplay #5: Short-sell S/Z flood for +120 credits and 3× T-piece payout in 8 locks.
+   */
+  economy_short_sell(): boolean;
   set_active_by_name(name: string): void;
   /**
    * Zero-copy-friendly flat Uint16Array board cells view (avoids JSON encoding 400 cells per frame).
    */
   snapshot_cells_u16(): Uint16Array;
+  /**
+   * 7σ Gameplay #1: Retroactively injects `lines` of garbage `ticks_ago` in the past and re-simulates forward!
+   */
+  chrono_retroactive_garbage(ticks_ago: bigint, lines: number): bigint;
   constructor(ruleset_json: string, seed_hex: string);
   step(input_bits: number): string;
   tick(): bigint;
@@ -47,16 +110,30 @@ export interface InitOutput {
   readonly memory: WebAssembly.Memory;
   readonly __wbg_wasmgame_free: (a: number, b: number) => void;
   readonly __wbg_wasminputtranslator_free: (a: number, b: number) => void;
+  readonly breed_rulesets_json: (a: number, b: number, c: number, d: number, e: number, f: bigint, g: number) => [number, number, number, number];
   readonly encode_single_player_replay: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
   readonly hash_ruleset: (a: number, b: number) => [number, number, number, number];
+  readonly prove_replay_zk_json: (a: number, b: number, c: bigint) => [number, number, number, number];
+  readonly synthesize_puzzle_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
   readonly validate_ruleset: (a: number, b: number) => [number, number, number, number];
   readonly verify_replay: (a: number, b: number) => [number, number, number, number];
+  readonly verify_zk_receipt_json: (a: number, b: number) => [number, number, number];
   readonly wasmgame_cells_ptr: (a: number) => number;
+  readonly wasmgame_chrono_collapse: (a: number, b: number) => number;
+  readonly wasmgame_chrono_fork: (a: number) => number;
+  readonly wasmgame_chrono_retroactive_garbage: (a: number, b: bigint, c: number) => bigint;
   readonly wasmgame_clear_board: (a: number) => void;
+  readonly wasmgame_dag_meta_json: (a: number) => [number, number, number, number];
+  readonly wasmgame_economy_buy_piece: (a: number, b: number) => number;
+  readonly wasmgame_economy_short_sell: (a: number) => number;
   readonly wasmgame_new: (a: number, b: number, c: number, d: number) => [number, number, number];
   readonly wasmgame_new_with_scenario: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+  readonly wasmgame_nexus_stamp_cell: (a: number, b: number, c: number) => number;
   readonly wasmgame_queue_garbage: (a: number, b: number) => [number, number, number, number];
   readonly wasmgame_queue_garbage_at: (a: number, b: number, c: number) => [number, number, number, number];
+  readonly wasmgame_receive_ew_pulse: (a: number, b: number, c: number) => void;
+  readonly wasmgame_render_bin_ptr: (a: number) => number;
+  readonly wasmgame_rollback_to_tick: (a: number, b: bigint) => bigint;
   readonly wasmgame_ruleset_hash: (a: number) => [number, number, number, number];
   readonly wasmgame_set_active_by_name: (a: number, b: number, c: number) => void;
   readonly wasmgame_set_board_cell: (a: number, b: number, c: number, d: number) => void;
@@ -67,7 +144,9 @@ export interface InitOutput {
   readonly wasmgame_state_hash: (a: number) => [number, number];
   readonly wasmgame_step: (a: number, b: number) => [number, number, number, number];
   readonly wasmgame_sync_cells_u16: (a: number) => number;
+  readonly wasmgame_sync_render_bin: (a: number) => number;
   readonly wasmgame_tick: (a: number) => bigint;
+  readonly wasmgame_toggle_ew_mode: (a: number) => number;
   readonly wasminputtranslator_new: (a: number, b: number) => [number, number, number];
   readonly wasminputtranslator_on_piece_lock: (a: number) => void;
   readonly wasminputtranslator_set_config: (a: number, b: number, c: number) => [number, number];

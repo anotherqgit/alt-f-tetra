@@ -794,6 +794,279 @@ impl Board {
         true
     }
 
+    /// 7σ Gameplay #2 (CrossWell): Clears any vertical column completely filled in `0..self.height`
+    /// (excluding Divider columns) and returns the cleared column indices.
+    pub fn clear_full_columns(&mut self) -> Vec<usize> {
+        let mut cleared_cols = Vec::new();
+        for x in 0..self.width {
+            let mut full = true;
+            for y in 0..self.height {
+                let c = self.cells[y * self.width + x];
+                if c.is_empty() || matches!(c, Cell::Divider) {
+                    full = false;
+                    break;
+                }
+            }
+            if full {
+                cleared_cols.push(x);
+                for y in 0..self.height {
+                    self.cells[y * self.width + x] = Cell::Empty;
+                    self.cell_lock_tick[y * self.width + x] = 0;
+                    self.cell_lock_gen[y * self.width + x] = 0;
+                }
+            }
+        }
+        cleared_cols
+    }
+
+    /// 7σ Gameplay #3 (Circuit Stacker): Runs a deterministic BFS from occupied cells on the left wall
+    /// (`x == 0`) to the right wall (`x == width - 1`) through 4-connected piece cells. If a live
+    /// conduit path exists, fires a Railgun Clear removing all cells on the shortest energized path
+    /// and returns the cleared `(x, y)` coordinates!
+    pub fn run_circuit_railgun(&mut self) -> Vec<(usize, usize)> {
+        let w = self.width;
+        let h = self.height;
+        if w < 2 || h == 0 {
+            return Vec::new();
+        }
+        let total = w * h;
+        let mut visited = vec![false; total];
+        let mut parent: Vec<Option<usize>> = vec![None; total];
+        let mut queue: Vec<usize> = Vec::new();
+
+        for y in 0..h {
+            let idx = y * w;
+            if matches!(self.cells[idx], Cell::Piece(_)) {
+                visited[idx] = true;
+                queue.push(idx);
+            }
+        }
+
+        let mut head = 0usize;
+        let mut target: Option<usize> = None;
+        while head < queue.len() {
+            let cur = queue[head];
+            head += 1;
+            let cx = cur % w;
+            let cy = cur / w;
+            if cx == w - 1 {
+                target = Some(cur);
+                break;
+            }
+            let dirs: [(i32, i32); 4] = [(1, 0), (0, 1), (0, -1), (-1, 0)];
+            for (dx, dy) in dirs {
+                let nx = cx as i32 + dx;
+                let ny = cy as i32 + dy;
+                if nx >= 0 && nx < w as i32 && ny >= 0 && ny < h as i32 {
+                    let nidx = (ny as usize) * w + (nx as usize);
+                    if !visited[nidx] && matches!(self.cells[nidx], Cell::Piece(_)) {
+                        visited[nidx] = true;
+                        parent[nidx] = Some(cur);
+                        queue.push(nidx);
+                    }
+                }
+            }
+        }
+
+        let Some(mut cur) = target else {
+            return Vec::new();
+        };
+
+        let mut path = Vec::new();
+        loop {
+            let px = cur % w;
+            let py = cur / w;
+            path.push((px, py));
+            self.cells[cur] = Cell::Empty;
+            self.cell_lock_tick[cur] = 0;
+            self.cell_lock_gen[cur] = 0;
+            if let Some(p) = parent[cur] {
+                cur = p;
+            } else {
+                break;
+            }
+        }
+        path.reverse();
+        path
+    }
+
+    /// 7σ Gameplay #4 (Cantilever Physics): Finds connected floating islands (not anchored to `y == 0`)
+    /// and deterministically rotates each unanchored island 90° around its integer center-of-mass
+    /// before dropping it to rest, returning the number of islands fractured/toppled.
+    pub fn apply_cantilever_fracture(&mut self) -> u32 {
+        let w = self.width;
+        let h = self.total_height();
+        let total = w * h;
+        let mut visited = vec![false; total];
+        let mut islands: Vec<Vec<(usize, usize, Cell, u64, u64)>> = Vec::new();
+
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                if visited[idx] || self.cells[idx].is_empty() || matches!(self.cells[idx], Cell::Divider) {
+                    continue;
+                }
+                // BFS connected component
+                let mut comp = Vec::new();
+                let mut stack = vec![(x, y)];
+                visited[idx] = true;
+                let mut anchored = false;
+                while let Some((cx, cy)) = stack.pop() {
+                    if cy == 0 {
+                        anchored = true;
+                    }
+                    let cidx = cy * w + cx;
+                    comp.push((cx, cy, self.cells[cidx], self.cell_lock_tick[cidx], self.cell_lock_gen[cidx]));
+                    for (dx, dy) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                        let nx = cx as i32 + dx;
+                        let ny = cy as i32 + dy;
+                        if nx >= 0 && nx < w as i32 && ny >= 0 && ny < h as i32 {
+                            let nidx = (ny as usize) * w + (nx as usize);
+                            if !visited[nidx] && !self.cells[nidx].is_empty() && !matches!(self.cells[nidx], Cell::Divider) {
+                                visited[nidx] = true;
+                                stack.push((nx as usize, ny as usize));
+                            }
+                        }
+                    }
+                }
+                if !anchored && !comp.is_empty() {
+                    islands.push(comp);
+                }
+            }
+        }
+
+        if islands.is_empty() {
+            return 0;
+        }
+
+        let mut toppled = 0u32;
+        for comp in islands {
+            // Clear original cells
+            for &(x, y, _, _, _) in &comp {
+                let idx = y * w + x;
+                self.cells[idx] = Cell::Empty;
+                self.cell_lock_tick[idx] = 0;
+                self.cell_lock_gen[idx] = 0;
+            }
+            // Compute integer center of mass
+            let n = comp.len() as i32;
+            let cx: i32 = comp.iter().map(|c| c.0 as i32).sum::<i32>() / n;
+            let cy: i32 = comp.iter().map(|c| c.1 as i32).sum::<i32>() / n;
+
+            // Rotate 90° CW around (cx, cy) if it fits in bounds, else keep upright and drop
+            let mut rotated: Vec<(i32, i32, Cell, u64, u64)> = comp
+                .iter()
+                .map(|&(x, y, cell, lt, lg)| {
+                    let rx = cx + (y as i32 - cy);
+                    let ry = cy - (x as i32 - cx);
+                    (rx, ry, cell, lt, lg)
+                })
+                .collect();
+
+            let rot_valid = rotated.iter().all(|&(rx, ry, _, _, _)| {
+                rx >= 0 && rx < w as i32 && ry >= 0 && ry < h as i32 && self.cells[(ry as usize) * w + (rx as usize)].is_empty()
+            });
+            if !rot_valid {
+                rotated = comp
+                    .iter()
+                    .map(|&(x, y, cell, lt, lg)| (x as i32, y as i32, cell, lt, lg))
+                    .collect();
+            }
+
+            // Drop the island straight down until it hits floor or occupied cell
+            let mut drop_dy = 0i32;
+            loop {
+                let next_dy = drop_dy + 1;
+                let can_drop = rotated.iter().all(|&(rx, ry, _, _, _)| {
+                    let ny = ry - next_dy;
+                    ny >= 0 && self.cells[(ny as usize) * w + (rx as usize)].is_empty()
+                });
+                if can_drop {
+                    drop_dy = next_dy;
+                } else {
+                    break;
+                }
+            }
+
+            for (rx, ry, cell, lt, lg) in rotated {
+                let fy = (ry - drop_dy) as usize;
+                let fx = rx as usize;
+                let idx = fy * w + fx;
+                self.cells[idx] = cell;
+                self.cell_lock_tick[idx] = lt;
+                self.cell_lock_gen[idx] = lg;
+            }
+            toppled += 1;
+        }
+        toppled
+    }
+
+    /// Clears a single row `y` via Railgun / Nexus laser (preserving Divider cells) and shifts above rows down.
+    pub fn clear_row_laser(&mut self, row: usize) -> bool {
+        if row >= self.height {
+            return false;
+        }
+        let mut any = false;
+        for x in 0..self.width {
+            let idx = row * self.width + x;
+            if !self.cells[idx].is_empty() && !matches!(self.cells[idx], Cell::Divider) {
+                any = true;
+            }
+        }
+        if !any {
+            return false;
+        }
+        let total_h = self.total_height();
+        for y in row..total_h - 1 {
+            for x in 0..self.width {
+                let dst = y * self.width + x;
+                let src = (y + 1) * self.width + x;
+                if !matches!(self.cells[dst], Cell::Divider) {
+                    self.cells[dst] = if matches!(self.cells[src], Cell::Divider) {
+                        Cell::Empty
+                    } else {
+                        self.cells[src]
+                    };
+                    self.cell_lock_tick[dst] = self.cell_lock_tick[src];
+                    self.cell_lock_gen[dst] = self.cell_lock_gen[src];
+                }
+            }
+        }
+        for x in 0..self.width {
+            let top = (total_h - 1) * self.width + x;
+            if !matches!(self.cells[top], Cell::Divider) {
+                self.cells[top] = Cell::Empty;
+                self.cell_lock_tick[top] = 0;
+                self.cell_lock_gen[top] = 0;
+            }
+        }
+        true
+    }
+
+    /// 7σ Gameplay #8 (Nexus Well): Detects whether any solid 3×3 piece cluster exists on the board.
+    pub fn has_solid_3x3_cluster(&self) -> Option<(usize, usize)> {
+        if self.width < 3 || self.height < 3 {
+            return None;
+        }
+        for y in 0..=(self.height - 3) {
+            for x in 0..=(self.width - 3) {
+                let mut solid = true;
+                'check: for dy in 0..3 {
+                    for dx in 0..3 {
+                        if !matches!(self.cells[(y + dy) * self.width + (x + dx)], Cell::Piece(_)) {
+                            solid = false;
+                            break 'check;
+                        }
+                    }
+                }
+                if solid {
+                    return Some((x, y));
+                }
+            }
+        }
+        None
+    }
+
     #[inline]
     pub fn cells(&self) -> &[Cell] {
         &self.cells

@@ -6,6 +6,27 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::fixed::Fixed16;
+use crate::mechanics_vm::MechanicsProgram;
+
+/// Non-Euclidean / topological playfield geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardTopology {
+    #[default]
+    Standard,
+    /// Horizontal wrap-around cylinder.
+    Cylinder,
+    /// Möbius Strip: wrapping horizontally inverts active piece rotation parity (flips 180°).
+    Mobius,
+    /// Orthogonal Cross-Well: clears BOTH full horizontal rows and full vertical columns.
+    CrossWell,
+    /// Torus: horizontal wrap + vertical wrap-clearing bonus.
+    Torus,
+}
+
+fn is_standard_topology(t: &BoardTopology) -> bool {
+    *t == BoardTopology::Standard
+}
 
 /// Validation or serialization error for a `Ruleset`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +56,64 @@ impl Coord {
     pub const fn new(x: i32, y: i32) -> Self {
         Self { x, y }
     }
+}
+
+/// Data-driven scoring table (defaults match Guideline/Modern scoring).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScoreTable {
+    pub line_clear_points: [u64; 5],
+    pub soft_drop_per_row: u64,
+    pub hard_drop_per_row: u64,
+    pub full_spin_mult: u64,
+}
+
+impl Default for ScoreTable {
+    fn default() -> Self {
+        Self {
+            line_clear_points: [0, 100, 300, 500, 800],
+            soft_drop_per_row: 1,
+            hard_drop_per_row: 2,
+            full_spin_mult: 2,
+        }
+    }
+}
+
+fn is_default_score_table(s: &ScoreTable) -> bool {
+    *s == ScoreTable::default()
+}
+
+/// Data-driven tuning parameters for Piece Economy, Chrono-Fork, and Nexus Well.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrontierTuningConfig {
+    pub economy_start_credits: u32,
+    pub economy_base_price: u32,
+    pub economy_buy_inflation: u32,
+    pub economy_lock_decay: u32,
+    pub economy_short_credits: u32,
+    pub economy_short_locks: u32,
+    pub economy_short_payout_count: u32,
+    pub chrono_max_charges: u32,
+    pub nexus_attack_per_row: u32,
+}
+
+impl Default for FrontierTuningConfig {
+    fn default() -> Self {
+        Self {
+            economy_start_credits: 120,
+            economy_base_price: 100,
+            economy_buy_inflation: 35,
+            economy_lock_decay: 2,
+            economy_short_credits: 120,
+            economy_short_locks: 8,
+            economy_short_payout_count: 3,
+            chrono_max_charges: 3,
+            nexus_attack_per_row: 4,
+        }
+    }
+}
+
+fn is_default_frontier_tuning(t: &FrontierTuningConfig) -> bool {
+    *t == FrontierTuningConfig::default()
 }
 
 /// Complete, versioned, content-addressed gameplay ruleset manifest.
@@ -346,6 +425,36 @@ pub struct MechanicsConfig {
     /// Campaign & Planetary Mechanics by ID (1..=150). Empty by default so standard ruleset hashes are unaffected.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub campaign_mods: Vec<u16>,
+    /// 7σ Gameplay #2: Non-Euclidean playfield topology (Standard, Cylinder, Mobius, CrossWell, Torus).
+    #[serde(default, skip_serializing_if = "is_standard_topology")]
+    pub topology: BoardTopology,
+    /// 7σ Gameplay #1: Chrono-Fork PvP (earn Chrono Charges on Spins/PCs to fork/collapse timelines or send past garbage).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub chrono_fork_enabled: bool,
+    /// 7σ Gameplay #3: Turing-Complete Circuit Stacker (left-to-right energized conduit path triggers Railgun Clear).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub circuit_stacker: bool,
+    /// 7σ Gameplay #4: Continuous-Fracture Cantilever Physics (unsupported overhang islands hinge/topple 90°).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cantilever_physics: bool,
+    /// 7σ Gameplay #5: Real-Time Piece Economy (dynamic integer piece prices, buy priority piece, short-sell S/Z).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub piece_economy: bool,
+    /// 7σ Gameplay #7: Kriegsspiel Information Warfare (toggle Kinetic vs Electronic Warfare: spoof, scramble, trojan, radar).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub info_warfare: bool,
+    /// 7σ Gameplay #8: Fractal Nexus Well (solid 3×3 clusters charge a playable 4×4 micro-well inside your board).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub nexus_well: bool,
+    /// 7σ Engine #5: Sandboxed fuel-metered Mechanics VM programs embedded directly in the Ruleset.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vm_programs: Vec<MechanicsProgram>,
+    /// Data-driven scoring table (omitted when default to preserve existing ruleset hashes).
+    #[serde(default, skip_serializing_if = "is_default_score_table")]
+    pub score_table: ScoreTable,
+    /// Data-driven tuning for Piece Economy, Chrono-Fork, and Nexus Well.
+    #[serde(default, skip_serializing_if = "is_default_frontier_tuning")]
+    pub frontier_tuning: FrontierTuningConfig,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -470,6 +579,16 @@ impl Default for MechanicsConfig {
             pc_grants_b2b: false,
             opener_phase_pieces: 0,
             campaign_mods: Vec::new(),
+            topology: BoardTopology::Standard,
+            chrono_fork_enabled: false,
+            circuit_stacker: false,
+            cantilever_physics: false,
+            piece_economy: false,
+            info_warfare: false,
+            nexus_well: false,
+            vm_programs: Vec::new(),
+            score_table: ScoreTable::default(),
+            frontier_tuning: FrontierTuningConfig::default(),
         }
     }
 }

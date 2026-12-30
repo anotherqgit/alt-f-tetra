@@ -100,4 +100,10 @@ export const MECHANIC_FIELDS: MechanicFieldDef[] = [
   { key: "stall_pressure_ticks", label: "Versus: Anti-Stall Pressure (ticks)", kind: "num", defaultVal: 0, min: 0, max: 3600 },
   { key: "spin_heals_pending", label: "Versus: Full Spin Cancels +1 Extra", kind: "bool", defaultVal: false },
   { key: "sd_uncaps_garbage", label: "Versus: Sudden Death Uncaps Garbage", kind: "bool", defaultVal: false },
+  { key: "chrono_fork_enabled", label: "Chrono-Fork Timeline & Past Garbage", kind: "bool", defaultVal: false },
+  { key: "circuit_stacker", label: "Circuit Stacker (Left-to-Right Railgun)", kind: "bool", defaultVal: false },
+  { key: "cantilever_physics", label: "Cantilever Physics (Overhang 90° Topple)", kind: "bool", defaultVal: false },
+  { key: "piece_economy", label: "Piece Economy (Dynamic Prices & Short-Sell)", kind: "bool", defaultVal: false },
+  { key: "info_warfare", label: "Kriegsspiel Electronic Warfare Pulses", kind: "bool", defaultVal: false },
+  { key: "nexus_well", label: "Fractal Nexus 4×4 Micro-Well", kind: "bool", defaultVal: false },
 ];

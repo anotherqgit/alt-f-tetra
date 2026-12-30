@@ -1,3 +1,7 @@
+pub mod gossip;
+
+pub use gossip::{gossip_signing_payload, GossipEvent, GossipMeshState, SlashingRecord};
+
 use std::collections::BTreeMap;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};

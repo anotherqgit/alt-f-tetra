@@ -61,12 +61,28 @@ export class RollbackTimeline {
       return { game: currentGame, rolledBack: false, evJson };
     }
 
-    // Late/mismatched input for a past tick -> deterministic rollback & re-simulate with garbage!
+    // Late/mismatched input for a past tick -> O(k) deterministic StateDag rollback!
     if (prevBits === bits && garbageQueued === 0) {
       return { game: currentGame, rolledBack: false, evJson: "[]" };
     }
     const framesRolledBack = this.latestSimTick - safeTick;
     this.totalRollbacks++;
+
+    // Engine #2: Attempt O(k) StateDag ring-buffer rollback directly inside WasmGame
+    const restoredTick = Number(currentGame.rollback_to_tick(BigInt(safeTick)));
+    if (restoredTick >= 0 && restoredTick <= safeTick) {
+      let lastEv = "[]";
+      for (let t = restoredTick; t < this.latestSimTick; t++) {
+        const g = this.confirmedGarbage.get(t) ?? 0;
+        if (g > 0) currentGame.queue_garbage(g);
+        const b = this.confirmedInputs.get(t) ?? 0;
+        lastEv = currentGame.step(b);
+      }
+      eventBus.emit("mp:rollback", { pubkey: this.pubkey, framesRolledBack });
+      return { game: currentGame, rolledBack: true, evJson: lastEv };
+    }
+
+    // Fallback when rollback exceeds the 256-tick ring buffer: full deterministic replay
     const fresh = new WasmGame(this.rulesetJson, this.seedHex);
     let lastEv = "[]";
     for (let t = 0; t < this.latestSimTick; t++) {

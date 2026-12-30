@@ -528,7 +528,14 @@ export class MultiplayerController {
       for (const r of data.rooms) {
         const row = document.createElement("div");
         row.className = "roster-row";
-        row.innerHTML = `<div><strong>${r.room_id}</strong> · <span class="mono-sm">${r.ruleset_name}</span> (${r.player_count}/${r.max_players})</div>`;
+        const info = document.createElement("div");
+        const strong = document.createElement("strong");
+        strong.textContent = r.room_id;
+        const rsSpan = document.createElement("span");
+        rsSpan.className = "mono-sm";
+        rsSpan.textContent = r.ruleset_name;
+        info.append(strong, " · ", rsSpan, ` (${r.player_count}/${r.max_players})`);
+        row.appendChild(info);
         const joinBtn = document.createElement("button");
         joinBtn.className = "btn primary btn-sm";
         joinBtn.textContent = "Join";
@@ -540,7 +547,11 @@ export class MultiplayerController {
         listEl.appendChild(row);
       }
     } catch (err) {
-      listEl.innerHTML = `<div class="status-msg">Could not load rooms (${String(err)})</div>`;
+      listEl.innerHTML = "";
+      const errDiv = document.createElement("div");
+      errDiv.className = "status-msg";
+      errDiv.textContent = `Could not load rooms (${String(err)})`;
+      listEl.appendChild(errDiv);
     }
   }
 
@@ -984,6 +995,13 @@ export class MultiplayerController {
     }
     this.hostPubkey = "";
     this.remotePubkey = null;
+    for (const opp of this.opponentGames.values()) {
+      try {
+        opp.game.free();
+      } catch {
+        // ignore if already freed
+      }
+    }
     this.opponentGames.clear();
     const gridEl = document.getElementById("opp-boards-grid");
     if (gridEl) gridEl.innerHTML = "";
@@ -1184,7 +1202,14 @@ export class MultiplayerController {
         this.amSpectatingRound = false;
         document.getElementById("board-stage")!.style.display = "flex";
         this.scores = {};
-        this.opponentGames.clear();
+        for (const opp of this.opponentGames.values()) {
+      try {
+        opp.game.free();
+      } catch {
+        // ignore if already freed
+      }
+    }
+    this.opponentGames.clear();
         const gridEl = document.getElementById("opp-boards-grid");
         if (gridEl) gridEl.innerHTML = "";
         document.getElementById("opp-ingame-wrap")!.style.display = "none";
@@ -1328,7 +1353,14 @@ export class MultiplayerController {
         }
         this.updateFtDisplay();
 
-        this.opponentGames.clear();
+        for (const opp of this.opponentGames.values()) {
+      try {
+        opp.game.free();
+      } catch {
+        // ignore if already freed
+      }
+    }
+    this.opponentGames.clear();
         const oppPeers = amSpectating
           ? activePeers
           : activePeers.filter((pk) => pk !== this.identity.pubkeyHex);

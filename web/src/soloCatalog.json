@@ -1,0 +1,18 @@
+[
+  { "id": "free-play", "tag": "SANDBOX", "category": "classic", "title": "Free Play", "desc": "0G open sandbox with undo/redo, piece pickers, and board painting." },
+  { "id": "sprint-40", "tag": "SPEEDRUN", "category": "classic", "title": "40-Line Sprint", "desc": "Clear 40 lines as fast as possible under Standard Modern rules." },
+  { "id": "blitz-2m", "tag": "SCORE ATTACK", "category": "classic", "title": "2-Minute Blitz", "desc": "Maximize score and B2B chains before the 2-minute clock expires." },
+  { "id": "cheese-20", "tag": "DOWNSTACK", "category": "classic", "title": "Cheese Dig (10L)", "desc": "Excavate 10 rows of 100%-messy cheese garbage as cleanly as possible." },
+  { "id": "tetra-league-s2", "tag": "COMPETITIVE", "category": "combat", "title": "Tetra League S2", "desc": "All-Mini spins, B2B Surge bank, and margin-time attack escalation." },
+  { "id": "singularity-cascade", "tag": "CANTILEVER + CASCADE", "category": "physics", "title": "Event Horizon Cascade", "desc": "Unsupported overhang islands hinge and topple 90°, chaining Cascade clears above a rising Singularity." },
+  { "id": "mobius-circuit", "tag": "MÖBIUS + RAILGUN", "category": "topology", "title": "Möbius Railgun", "desc": "Horizontal seam wrap flips pieces 180°; connect left-to-right conduits to fire jagged Railgun clears." },
+  { "id": "chrono-gauntlet", "tag": "CHRONO + VM", "category": "time", "title": "Chrono-Paradox Survival", "desc": "Earn Chrono Charges on Full Spins to fork timelines or inject retroactive past garbage under rising pressure." },
+  { "id": "market-blitz", "tag": "PIECE ECONOMY", "category": "economy", "title": "Hyper-Liquidity Blitz", "desc": "2-minute Blitz with dynamic piece prices—buy priority I/T pieces or short-sell S/Z floods for T-piece payouts." },
+  { "id": "nexus-architect", "tag": "FRACTAL MICRO-WELL", "category": "topology", "title": "Fractal Architect", "desc": "Solid 3×3 clusters charge an interactive 4×4 Nexus micro-well; clear micro-rows to annihilate macro rows." },
+  { "id": "kriegsspiel-ghost", "tag": "EW + PHANTOM", "category": "combat", "title": "Phantom Kriegsspiel", "desc": "Invisible stack + Greed Meter + Electronic Warfare pulses (Spoof, Scramble, Trojan) with Vampire Heal." },
+  { "id": "darwin-endless", "tag": "CROSS-WELL + MARKET", "category": "economy", "title": "Darwinian Mutation Endless", "desc": "Dual-axis Cross-Well (clears horizontal rows & vertical columns) with Cascade & Piece Economy." },
+  { "id": "chrono-fork", "tag": "TIMELINE FORK", "category": "time", "title": "Chrono-Fork Multiverse", "desc": "2-minute Blitz with B2B Surge Bank and full Timeline Fork / Collapse / Retroactive Garbage controls." },
+  { "id": "mobius-cross", "tag": "NON-EUCLIDEAN", "category": "topology", "title": "Möbius Cross-Well", "desc": "40-Line Sprint on a Möbius-wrapped playfield where crossing the edge flips piece rotation parity." },
+  { "id": "circuit-railgun", "tag": "CONDUIT + TOPPLE", "category": "physics", "title": "Circuit Stacker Railgun", "desc": "2-minute Blitz combining left-to-right Circuit Railgun paths with Cantilever 90° overhang toppling." },
+  { "id": "market-nexus", "tag": "ECONOMY + NEXUS + EW", "category": "economy", "title": "Market-Maker & Nexus", "desc": "All-in-one sandbox combining Piece Economy trading, 4×4 Nexus micro-well detonations, and EW pulses." }
+]

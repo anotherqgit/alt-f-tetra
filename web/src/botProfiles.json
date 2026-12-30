@@ -1,0 +1,42 @@
+{
+  "quad": {
+    "label": "Clean 6-3 Quad Stacker",
+    "holePenalty": -42,
+    "heightPenalty": -4.5,
+    "bumpinessPenalty": -3.2,
+    "b2bWeight": 28,
+    "spinWeight": 12,
+    "quadWeight": 48,
+    "downstackWeight": 16
+  },
+  "infds": {
+    "label": "Infinite Downstack Specialist",
+    "holePenalty": -58,
+    "heightPenalty": -9.0,
+    "bumpinessPenalty": -4.0,
+    "b2bWeight": 14,
+    "spinWeight": 18,
+    "quadWeight": 20,
+    "downstackWeight": 52
+  },
+  "allspin": {
+    "label": "T-Spin & All-Spin Architect",
+    "holePenalty": -36,
+    "heightPenalty": -4.2,
+    "bumpinessPenalty": -2.6,
+    "b2bWeight": 44,
+    "spinWeight": 55,
+    "quadWeight": 26,
+    "downstackWeight": 22
+  },
+  "bestbot": {
+    "label": "Balanced Grandmaster Hybrid",
+    "holePenalty": -48,
+    "heightPenalty": -5.5,
+    "bumpinessPenalty": -3.4,
+    "b2bWeight": 38,
+    "spinWeight": 42,
+    "quadWeight": 36,
+    "downstackWeight": 34
+  }
+}

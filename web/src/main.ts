@@ -59,6 +59,60 @@ import {
 import { pickRandomSplash } from "./splashes";
 import { TouchControlsOverlay } from "./touchControls";
 import { UIEngineController, uiToast } from "./uiEngine";
+import { webGpuSim } from "./webgpuSim";
+import { gossipMesh } from "./gossipMesh";
+import { psychoAudio } from "./psychoAudio";
+import { kinematicsTracker } from "./kinematics";
+import { frontierUi } from "./uiFrontier";
+import { proSettings } from "./settingsPro";
+import { BOT_PROFILE_MANIFEST, uiOverhaul } from "./uiOverhaul";
+import { gpuSdfBoard } from "./gpuBoardEngine";
+import {
+  adaptSentinelToDna,
+  applyBossPhaseTopology,
+  buildWarpGateOffer,
+  checkSlipstreamOvertake,
+  computeConstellationBonuses,
+  computeInvasionWaves,
+  estimateClearRatePct,
+  loadGalacticChronicle,
+  recordChronicleEntry,
+  TOWER_GHOST_BEACONS,
+} from "./galacticCampaign";
+import {
+  evolveDarwinianRuleset,
+  proveReplayZk,
+  synthesizeConstraintPuzzle,
+  verifyZkReceipt,
+} from "./sevenSigma";
+
+// Expose Frontier Engine, UI & Galactic Campaign Suite globally
+(globalThis as unknown as Record<string, unknown>).altFTetraFrontier = {
+  webGpuSim,
+  gossipMesh,
+  psychoAudio,
+  kinematicsTracker,
+  frontierUi,
+  uiOverhaul,
+  gpuSdfBoard,
+  BOT_PROFILE_MANIFEST,
+  synthesizeConstraintPuzzle,
+  evolveDarwinianRuleset,
+  proveReplayZk,
+  verifyZkReceipt,
+  adaptSentinelToDna,
+  applyBossPhaseTopology,
+  buildWarpGateOffer,
+  checkSlipstreamOvertake,
+  computeConstellationBonuses,
+  computeInvasionWaves,
+  estimateClearRatePct,
+  loadGalacticChronicle,
+  recordChronicleEntry,
+  TOWER_GHOST_BEACONS,
+};
+void webGpuSim.init();
+window.addEventListener("keydown", () => kinematicsTracker.recordKeyInput(), { passive: true });
 import {
   buildPuzzlePlayConfig,
   dailyPuzzleSeedNum,
@@ -1245,6 +1299,16 @@ class AltFTetraApp {
     document.getElementById("freeplay-tools")!.style.display = this.isFreePlay ? "flex" : "none";
     this.rulesetHash = hash_ruleset(this.rulesetJson);
 
+    try {
+      this.game?.free();
+    } catch {
+      // ignore if already freed
+    }
+    try {
+      this.translator?.free();
+    } catch {
+      // ignore if already freed
+    }
     if (this.currentScenario) {
       this.game = WasmGame.new_with_scenario(
         this.rulesetJson,
@@ -1483,27 +1547,31 @@ class AltFTetraApp {
     });
   }
 
+  public async launchSoloMode(modeId: SoloModeId): Promise<void> {
+    const cfg = await buildSoloModeConfig(modeId);
+    this.clearAllModeFlags();
+    this.returnTab = "modes";
+    this.isFreePlay = modeId === "free-play";
+    this.isGridRun = modeId === "grid-run";
+    this.gridRunWave = 1;
+    this.setChessTurnState(0, true);
+    this.resetMatch(
+      cfg.seedHex ?? randomSeedHex(),
+      JSON.stringify(cfg.ruleset, null, 2),
+      cfg.scenario ?? null,
+      null,
+      null,
+      null
+    );
+    this.switchTab("play");
+    this.showCallout(cfg.label.toUpperCase());
+  }
+
   private setupModeMenu(): void {
     document.querySelectorAll<HTMLButtonElement>("[data-solo]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const modeId = btn.dataset.solo as SoloModeId;
-        const cfg = await buildSoloModeConfig(modeId);
-        this.clearAllModeFlags();
-        this.returnTab = "modes";
-        this.isFreePlay = modeId === "free-play";
-        this.isGridRun = modeId === "grid-run";
-        this.gridRunWave = 1;
-        this.setChessTurnState(0, true);
-        this.resetMatch(
-          cfg.seedHex ?? randomSeedHex(),
-          JSON.stringify(cfg.ruleset, null, 2),
-          cfg.scenario ?? null,
-          null,
-          null,
-          null
-        );
-        this.switchTab("play");
-        this.showCallout(cfg.label.toUpperCase());
+        await this.launchSoloMode(modeId);
       });
     });
 
@@ -1520,11 +1588,14 @@ class AltFTetraApp {
         const card = document.createElement("div");
         card.className = "mode-card";
         card.style.position = "relative";
-        card.innerHTML = `
-          <span class="menu-tag">CUSTOM LINK</span>
-          <h3>${cm.name}</h3>
-          <p>${cm.summary}</p>
-        `;
+        const tagSpan = document.createElement("span");
+        tagSpan.className = "menu-tag";
+        tagSpan.textContent = "CUSTOM LINK";
+        const h3 = document.createElement("h3");
+        h3.textContent = cm.name;
+        const p = document.createElement("p");
+        p.textContent = cm.summary;
+        card.append(tagSpan, h3, p);
         card.addEventListener("click", () => {
           this.clearAllModeFlags();
           this.returnTab = "modes";
@@ -1847,6 +1918,11 @@ class AltFTetraApp {
       const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
       this.ruleset.gravity.curve = [{ at: 0, rows_per_tick: gVal }];
       this.rulesetJson = JSON.stringify(this.ruleset, null, 2);
+      try {
+        this.game?.free();
+      } catch {
+        // ignore
+      }
       this.game = new WasmGame(this.rulesetJson, this.seedHex);
       for (let y = 0; y < snap.height; y++) {
         for (let x = 0; x < snap.width; x++) {
@@ -3225,6 +3301,16 @@ class AltFTetraApp {
   }
 
   private restoreRecordedInputs(savedInputs: number[]): void {
+    try {
+      this.game?.free();
+    } catch {
+      // ignore
+    }
+    try {
+      this.translator?.free();
+    } catch {
+      // ignore
+    }
     if (this.currentScenario) {
       this.game = WasmGame.new_with_scenario(
         this.rulesetJson,
@@ -3355,6 +3441,7 @@ class AltFTetraApp {
       }
 
       if (this.activeTab !== "play" || this.isRestarting) return;
+      if (!e.repeat && !proSettings.allowKeyPress(e.code)) return;
 
       // Replay keyboard transport shortcuts (Space / Pause = Pause/Play, Left/Right = Frame Step)
       if (this.playbackMode && this.loadedReplay) {
@@ -5853,9 +5940,15 @@ class AltFTetraApp {
     const eventsJson = this.game.step(bits);
     const events = JSON.parse(eventsJson) as SimEvent[];
     this.sfx.playEvents(events);
+    if (psychoAudio.enabled && events.length > 0) {
+      const liveSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      psychoAudio.onTelemetry(liveSnap, events as unknown as Array<Record<string, unknown>>);
+    }
 
     for (const ev of events) {
       if (ev.type === "piece_locked") {
+        kinematicsTracker.recordPieceLock();
+        proSettings.triggerHaptic(0.18, 22);
         this.translator.on_piece_lock();
         this.justSpawned = true;
         this.lockTickHistory.push(this.recordedInputs.length);
@@ -5888,6 +5981,7 @@ class AltFTetraApp {
           }
         }
       } else if (ev.type === "garbage_received") {
+        proSettings.triggerHaptic(0.55, 60);
         if (this.isFreePlay) this.pushFreePlayUndoSnapshot();
         if (!this.reducedMotion) {
           this.nudgeY = -5;
@@ -6707,6 +6801,16 @@ class AltFTetraApp {
             };
             saveCampaignProgress(this.campaignProgress);
             const starBadge = `${"★".repeat(stars)}${"☆".repeat(3 - stars)}`;
+            recordChronicleEntry({
+              timestamp: Date.now(),
+              title: this.activeMission.title,
+              mode: "campaign",
+              peakB2b: snap.stats.max_b2b,
+              score: snap.stats.score,
+              archetype: kinematicsTracker.computeDna().archetype,
+              turningPointTick: snap.tick,
+              stateHash: snap.state_hash,
+            });
             this.showCallout(`VICTORY! ${starBadge}`);
             this.renderCampaignTree();
             this.openPostGameModal("VICTORY", `${this.activeMission.code} ${this.activeMission.title} · ${starBadge}`, snap);
@@ -6766,6 +6870,8 @@ class AltFTetraApp {
   }
 
   private updateBossStrip(snap: RenderSnapshot): void {
+    frontierUi.updateLiveFrame(snap, Boolean(this.ruleset.mechanics?.info_warfare));
+    uiOverhaul.updateRulesetDiff(this.ruleset, this.activeTab === "play");
     const bossPanel = document.getElementById("boss-panel")!;
     if (snap.sentinel) {
       bossPanel.style.display = "flex";
@@ -6786,4 +6892,151 @@ const multiplayer = new MultiplayerController(app);
 app.onJoinQuickplayLive = () => multiplayer.joinQuickplayTower();
 app.onSendQuickplayChat = (text) => multiplayer.sendQuickplayChat(text);
 app.onGetLiveQuickplayPeers = () => multiplayer.getOnlineQuickplayPeerNames();
-app.start().then(() => multiplayer.init());
+app.start().then(() => {
+  multiplayer.init();
+
+  // Bind all 8 Pro Settings improvements directly to the live handling sliders
+  proSettings.bindUi((das, arr, sdf, dcd) => {
+    const setPair = (rangeId: string, numId: string, val: number) => {
+      const r = document.getElementById(rangeId) as HTMLInputElement | null;
+      const n = document.getElementById(numId) as HTMLInputElement | null;
+      if (r) {
+        r.value = String(val);
+        r.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      if (n) n.value = val.toFixed(1);
+    };
+    setPair("h-das", "h-das-num", das);
+    setPair("h-arr", "h-arr-num", arr);
+    setPair("h-sdf", "h-sdf-num", sdf);
+    setPair("h-dcd", "h-dcd-num", dcd);
+  });
+
+  // Populate Campaign Galactic Status Banner (Invasions + Constellation Resonance + Chronicle)
+  const refreshGalacticBanners = () => {
+    const prog = loadCampaignProgress();
+    const conqueredIds = Object.keys(prog).filter((k) => prog[k]?.cleared);
+    const constellation = computeConstellationBonuses(conqueredIds.length);
+    const invasions = computeInvasionWaves(conqueredIds);
+    const chronicle = loadGalacticChronicle();
+    const cEl = document.getElementById("camp-constellation-status");
+    const iEl = document.getElementById("camp-invasion-status");
+    const chEl = document.getElementById("camp-chronicle-status");
+    if (cEl) {
+      cEl.textContent = constellation.active
+        ? `Constellation: ${constellation.name} (+${constellation.attackBonusPct}% ATK)`
+        : `Constellation: ${constellation.name} (${conqueredIds.length}/3 worlds)`;
+    }
+    if (iEl) {
+      iEl.textContent =
+        invasions.length > 0
+          ? `Invasion Alert: ${invasions[0].mutatorLabel} (+${invasions[0].bonusShards} Shards)`
+          : "Invasions: Sector Quiet";
+    }
+    if (chEl) chEl.textContent = `Chronicle: ${chronicle.length} verified conquests`;
+
+    const beaconsEl = document.getElementById("qp-beacons-list");
+    if (beaconsEl) {
+      beaconsEl.innerHTML = TOWER_GHOST_BEACONS.map(
+        (b) => `<span class="fh-pill">${b.callsign} · ${b.altitude}m (F${b.floor}) #${b.verifiedHash.slice(0, 6)}</span>`
+      ).join("");
+    }
+  };
+  refreshGalacticBanners();
+  uiOverhaul.init((modeId) => void app.launchSoloMode(modeId));
+
+  const launchMode = async (modeId: Parameters<typeof buildSoloModeConfig>[0]) => {
+    const cfg = await buildSoloModeConfig(modeId);
+    const cal = estimateClearRatePct(cfg.ruleset);
+    uiToast.show(`Launching ${cfg.label} (${cal.tier} · ~${cal.clearRatePct}% clear rate)`, "info");
+    await app.launchSoloMode(modeId);
+  };
+  frontierUi.mount(
+    [
+      { id: "play-singularity", label: "Play: Event Horizon Cascade", category: "SOLO", keywords: "cascade cantilever singularity", run: () => void launchMode("singularity-cascade") },
+      { id: "play-mobius", label: "Play: Möbius Railgun", category: "SOLO", keywords: "mobius circuit railgun wrap", run: () => void launchMode("mobius-circuit") },
+      { id: "play-chrono", label: "Play: Chrono-Paradox Survival", category: "SOLO", keywords: "chrono fork time travel vm", run: () => void launchMode("chrono-gauntlet") },
+      { id: "play-market", label: "Play: Hyper-Liquidity Blitz", category: "SOLO", keywords: "economy market blitz short sell", run: () => void launchMode("market-blitz") },
+      { id: "play-nexus", label: "Play: Fractal Architect", category: "SOLO", keywords: "nexus well blueprint micro", run: () => void launchMode("nexus-architect") },
+      { id: "play-krieg", label: "Play: Phantom Kriegsspiel", category: "SOLO", keywords: "kriegsspiel ew invisible ghost", run: () => void launchMode("kriegsspiel-ghost") },
+      { id: "play-darwin", label: "Play: Darwinian Mutation Endless", category: "SOLO", keywords: "darwin cross well evolve endless", run: () => void launchMode("darwin-endless") },
+      {
+        id: "vm-compiler",
+        label: "Open Mechanics VM Visual Node Compiler",
+        category: "ENGINE",
+        keywords: "vm node graph script compiler",
+        run: () => frontierUi.openVmNodeCompiler(() => uiToast.show("VM Program JSON copied to clipboard!", "ok")),
+      },
+      {
+        id: "dag-scrubber",
+        label: "Open Multiverse Timeline DAG Scrubber",
+        category: "ENGINE",
+        keywords: "dag timeline rollback chrono branch",
+        run: () => {
+          const g = (app as unknown as { game?: WasmGame }).game;
+          if (g) frontierUi.openDagScrubber(g.dag_meta_json());
+        },
+      },
+      {
+        id: "orbital-drawer",
+        label: "Toggle Orbital Live Theme & Board Drawer (Ctrl+,)",
+        category: "UI",
+        keywords: "theme archetype material sdf drawer autotile",
+        run: () => uiOverhaul.toggleOrbitalDrawer(),
+      },
+      {
+        id: "toggle-psycho",
+        label: "Toggle Psychoacoustic Procedural DSP Audio",
+        category: "AUDIO",
+        keywords: "audio dsp synth psychoacoustic",
+        run: () => uiToast.show(`Psychoacoustic DSP: ${psychoAudio.toggle() ? "ON" : "OFF"}`, "info"),
+      },
+      {
+        id: "chronicle",
+        label: "Show Galactic Chronicle Summary",
+        category: "CAMPAIGN",
+        keywords: "chronicle history planets tower",
+        run: () => {
+          const entries = loadGalacticChronicle();
+          uiToast.show(`Galactic Chronicle: ${entries.length} verified conquests recorded`, "info");
+        },
+      },
+    ],
+    {
+      onNexusStamp: (mx, my) => {
+        const g = (app as unknown as { game?: WasmGame }).game;
+        if (!g) return;
+        const atk = g.nexus_stamp_cell(mx, my);
+        if (atk > 0) uiToast.show(`NEXUS DETONATION! +${atk} ATK`, "ok");
+      },
+      onDagCheckout: (tick) => {
+        const g = (app as unknown as { game?: WasmGame }).game;
+        if (!g) return;
+        const restored = Number(g.rollback_to_tick(BigInt(tick)));
+        if (restored >= 0) uiToast.show(`Timeline restored to tick ${restored}`, "info");
+      },
+      onTacticalAction: (action) => {
+        const g = (app as unknown as { game?: WasmGame }).game;
+        if (!g) return;
+        if (action === "chrono-fork") {
+          uiToast.show(g.chrono_fork() ? "CHRONO FORK ACTIVE" : "Need Chrono Charge", "info");
+        } else if (action === "chrono-collapse-fork") {
+          if (g.chrono_collapse(true)) uiToast.show("Collapsed into Forked Timeline!", "ok");
+        } else if (action === "chrono-collapse-main") {
+          if (g.chrono_collapse(false)) uiToast.show("Kept Main Timeline", "info");
+        } else if (action === "chrono-past-garb") {
+          const resim = Number(g.chrono_retroactive_garbage(BigInt(120), 2));
+          uiToast.show(`Past Ripple re-simulated ${resim} ticks!`, "warn");
+        } else if (action === "econ-buy-i") {
+          uiToast.show(g.economy_buy_piece(0) ? "Bought I-Piece!" : "Insufficient Credits", "ok");
+        } else if (action === "econ-buy-t") {
+          uiToast.show(g.economy_buy_piece(2) ? "Bought T-Piece!" : "Insufficient Credits", "ok");
+        } else if (action === "econ-short") {
+          if (g.economy_short_sell()) uiToast.show("Short-Sold! +120 CR · 3×T in 8 locks", "warn");
+        } else if (action === "ew-toggle") {
+          uiToast.show(`Electronic Warfare: ${g.toggle_ew_mode() ? "ON" : "OFF"}`, "info");
+        }
+      },
+    }
+  );
+});

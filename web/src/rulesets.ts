@@ -497,6 +497,127 @@ export async function buildSoloModeConfig(mode: SoloModeId): Promise<{
       };
       return { ruleset: rs, label: "Reverse Brain-Teaser" };
     }
+    case "chrono-fork": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Chrono-Fork Multiverse";
+      rs.win_condition = { type: "blitz_ticks", max_ticks: 7200 };
+      rs.mechanics = { chrono_fork_enabled: true, surge_b2b_bank: true };
+      return { ruleset: rs, label: "Chrono-Fork Multiverse" };
+    }
+    case "mobius-cross": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Möbius Cross-Well";
+      rs.win_condition = { type: "sprint_lines", target_lines: 40 };
+      rs.mechanics = { topology: "mobius", wrap_x: true };
+      return { ruleset: rs, label: "Möbius Cross-Well" };
+    }
+    case "circuit-railgun": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Circuit Stacker Railgun";
+      rs.win_condition = { type: "blitz_ticks", max_ticks: 7200 };
+      rs.mechanics = { circuit_stacker: true, cantilever_physics: true };
+      return { ruleset: rs, label: "Circuit Stacker Railgun" };
+    }
+    case "market-nexus": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Market-Maker & Nexus";
+      rs.win_condition = { type: "blitz_ticks", max_ticks: 7200 };
+      rs.mechanics = { piece_economy: true, nexus_well: true, info_warfare: true };
+      return { ruleset: rs, label: "Market-Maker & Nexus" };
+    }
+    case "singularity-cascade": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Event Horizon Cascade";
+      rs.win_condition = { type: "survival" };
+      rs.mechanics = {
+        cantilever_physics: true,
+        cascade_gravity: true,
+        singularity_start_ticks: 3600,
+        b2b_overcharge_bonus_at: 3,
+      };
+      return { ruleset: rs, label: "Event Horizon Cascade" };
+    }
+    case "mobius-circuit": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Möbius Railgun";
+      rs.win_condition = { type: "blitz_ticks", max_ticks: 7200 };
+      rs.mechanics = {
+        topology: "mobius",
+        wrap_x: true,
+        circuit_stacker: true,
+        hot_zone_interval_ticks: 300,
+      };
+      return { ruleset: rs, label: "Möbius Railgun" };
+    }
+    case "chrono-gauntlet": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Chrono-Paradox Survival";
+      rs.win_condition = { type: "survival" };
+      rs.mechanics = {
+        chrono_fork_enabled: true,
+        garbage_rises_per_n_ticks: 240,
+        vm_programs: [
+          {
+            name: "SpinChronoFreeze",
+            trigger: "on_full_spin",
+            max_fuel: 32,
+            ops: [
+              { op: "push_const", val: 1 },
+              { op: "emit_add_charge" },
+              { op: "push_const", val: 90 },
+              { op: "emit_freeze_gravity" },
+            ],
+          },
+        ],
+      };
+      return { ruleset: rs, label: "Chrono-Paradox Survival" };
+    }
+    case "market-blitz": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Hyper-Liquidity Blitz";
+      rs.win_condition = { type: "blitz_ticks", max_ticks: 7200 };
+      rs.mechanics = {
+        piece_economy: true,
+        surge_b2b_bank: true,
+        hot_zone_interval_ticks: 360,
+      };
+      return { ruleset: rs, label: "Hyper-Liquidity Blitz" };
+    }
+    case "nexus-architect": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Fractal Architect";
+      rs.win_condition = { type: "sprint_lines", target_lines: 40 };
+      rs.mechanics = {
+        nexus_well: true,
+        colored_setup_mode: true,
+        hold_slots: 2,
+      };
+      return { ruleset: rs, label: "Fractal Architect" };
+    }
+    case "kriegsspiel-ghost": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Phantom Kriegsspiel";
+      rs.win_condition = { type: "survival" };
+      rs.mechanics = {
+        info_warfare: true,
+        invisible_after_ticks: 120,
+        greed_meter_row: 12,
+        vampire_heal_on_clear: true,
+      };
+      return { ruleset: rs, label: "Phantom Kriegsspiel" };
+    }
+    case "darwin-endless": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Darwinian Mutation Endless";
+      rs.win_condition = { type: "survival" };
+      rs.mechanics = {
+        topology: "cross_well",
+        cascade_gravity: true,
+        surge_b2b_bank: true,
+        piece_economy: true,
+      };
+      return { ruleset: rs, label: "Darwinian Mutation Endless" };
+    }
     case "free-play":
     default: {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);

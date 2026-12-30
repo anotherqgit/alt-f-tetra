@@ -1,6 +1,8 @@
 use alt_f_tetra_core::{
-    ActivePiece, Cell, GameState, GameStats, HandlingConfig, InputFrame, InputTranslator,
-    MatchStatus, PlayerReplay, RawInputState, Replay, Ruleset, ScenarioConfig,
+    breed_rulesets, prove_replay, synthesize_puzzle, verify_receipt_integrity, ActivePiece,
+    BoardTopology, Cell, GameState, GameStats, HandlingConfig, InputFrame, InputTranslator,
+    MatchStatus, NexusWellState, PieceEconomyState, PlayerReplay, PuzzleSynthesisSpec,
+    RawInputState, Replay, Ruleset, ScenarioConfig, StateDag, ZkExecutionReceipt,
     REPLAY_SCHEMA_VERSION,
 };
 use serde::Serialize;
@@ -51,6 +53,17 @@ struct RenderSnapshot {
     solar_flare_ticks: u32,
     vanguard_shield_left: u32,
     celestial_ward_ready: bool,
+    chrono_charges: u32,
+    chrono_fork_active: bool,
+    topology: BoardTopology,
+    piece_economy: PieceEconomyState,
+    ew_mode_active: bool,
+    ew_spoof_ticks: u32,
+    ew_scramble_ticks: u32,
+    ew_trojan_active: bool,
+    nexus_well: NexusWellState,
+    last_railgun_path: Vec<(usize, usize)>,
+    last_vm_fuel: u32,
     stats: GameStats,
     sentinel: Option<SentinelSnapshot>,
     state_hash: String,
@@ -70,7 +83,11 @@ fn parse_seed(seed_hex: &str) -> Result<[u8; 32], JsValue> {
 #[wasm_bindgen]
 pub struct WasmGame {
     state: GameState,
+    dag: StateDag,
     cell_buf: Vec<u16>,
+    /// Binary flat-buffer render ABI: `[width, height, tick_lo, b2b, combo, pending_g, active_idx, active_x, active_y, active_rot, ghost_y, ...cells, ...neighbor_masks]`.
+    render_bin_buf: Vec<u16>,
+    pending_garb_since_commit: u32,
 }
 
 #[wasm_bindgen]
@@ -83,9 +100,13 @@ impl WasmGame {
         let state = GameState::new(ruleset, seed)
             .map_err(|e| JsValue::from_str(&format!("{e}")))?;
         let cap = state.board.width * state.board.height;
+        let dag = StateDag::new(state.clone(), 256);
         Ok(Self {
             state,
+            dag,
             cell_buf: vec![0u16; cap],
+            render_bin_buf: vec![0u16; 16 + cap * 2],
+            pending_garb_since_commit: 0,
         })
     }
 
@@ -108,22 +129,110 @@ impl WasmGame {
         let state = GameState::new_with_scenario(ruleset, seed, scenario)
             .map_err(|e| JsValue::from_str(&format!("{e}")))?;
         let cap = state.board.width * state.board.height;
+        let dag = StateDag::new(state.clone(), 256);
         Ok(Self {
             state,
+            dag,
             cell_buf: vec![0u16; cap],
+            render_bin_buf: vec![0u16; 16 + cap * 2],
+            pending_garb_since_commit: 0,
         })
     }
 
     pub fn step(&mut self, input_bits: u16) -> Result<String, JsValue> {
         let events = self.state.step(InputFrame::new(input_bits));
+        let g = self.pending_garb_since_commit;
+        self.pending_garb_since_commit = 0;
+        let parent = self.dag.active_head;
+        let new_id = self.dag.commit(parent, 0, input_bits, g, self.state.clone());
+        self.dag.active_head = new_id;
         serde_json::to_string(&events)
             .map_err(|e| JsValue::from_str(&format!("serialize events: {e}")))
     }
 
     pub fn queue_garbage(&mut self, lines: u32) -> Result<String, JsValue> {
+        self.pending_garb_since_commit = self.pending_garb_since_commit.saturating_add(lines);
         let ev = self.state.queue_garbage(lines);
         serde_json::to_string(&ev)
             .map_err(|e| JsValue::from_str(&format!("serialize event: {e}")))
+    }
+
+    /// 7σ Engine #2: O(1) rollback to any cached snapshot at or before `target_tick` in the DAG ring buffer.
+    /// Returns the restored tick, or -1 if no snapshot exists at/before `target_tick`.
+    pub fn rollback_to_tick(&mut self, target_tick: u64) -> i64 {
+        if let Some(node_id) = self.dag.find_ancestor_at_or_before(target_tick) {
+            if let Some(node) = self.dag.get(node_id) {
+                self.state = (*node.state).clone();
+                self.dag.active_head = node_id;
+                self.pending_garb_since_commit = 0;
+                return self.state.tick as i64;
+            }
+        }
+        -1
+    }
+
+    /// 7σ Gameplay #1: Starts a Chrono-Fork branch from the current state (costs 1 Chrono Charge).
+    pub fn chrono_fork(&mut self) -> bool {
+        if self.state.chrono_charges == 0 || self.dag.fork_head.is_some() {
+            return false;
+        }
+        self.state.chrono_charges -= 1;
+        self.dag.fork_from_active().is_some()
+    }
+
+    /// 7σ Gameplay #1: Collapses an active Chrono-Fork (`keep_fork == true` switches to forked branch).
+    pub fn chrono_collapse(&mut self, keep_fork: bool) -> bool {
+        if self.dag.fork_head.is_none() {
+            return false;
+        }
+        let head = self.dag.collapse_fork(keep_fork);
+        if let Some(node) = self.dag.get(head) {
+            self.state = (*node.state).clone();
+            return true;
+        }
+        false
+    }
+
+    /// 7σ Gameplay #1: Retroactively injects `lines` of garbage `ticks_ago` in the past and re-simulates forward!
+    pub fn chrono_retroactive_garbage(&mut self, ticks_ago: u64, lines: u32) -> u64 {
+        if let Some((new_head, resim_ticks)) = self.dag.retroactive_inject_garbage(ticks_ago, lines) {
+            if let Some(node) = self.dag.get(new_head) {
+                self.state = (*node.state).clone();
+                return resim_ticks;
+            }
+        }
+        0
+    }
+
+    /// 7σ Engine #2: Export DAG multiverse metadata as JSON.
+    pub fn dag_meta_json(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.dag.list_meta())
+            .map_err(|e| JsValue::from_str(&format!("serialize dag: {e}")))
+    }
+
+    /// 7σ Gameplay #5: Buy a priority piece using Piece Economy credits.
+    pub fn economy_buy_piece(&mut self, piece_idx: usize) -> bool {
+        self.state.economy_buy_piece(piece_idx)
+    }
+
+    /// 7σ Gameplay #5: Short-sell S/Z flood for +120 credits and 3× T-piece payout in 8 locks.
+    pub fn economy_short_sell(&mut self) -> bool {
+        self.state.economy_short_sell()
+    }
+
+    /// 7σ Gameplay #7: Toggle Electronic Warfare vs Kinetic attack spending.
+    pub fn toggle_ew_mode(&mut self) -> bool {
+        self.state.toggle_ew_mode()
+    }
+
+    /// 7σ Gameplay #7: Apply an incoming Electronic Warfare pulse (1=Spoof, 2=Scramble, 3=Trojan).
+    pub fn receive_ew_pulse(&mut self, mode: u8, duration_ticks: u32) {
+        self.state.receive_ew_pulse(mode, duration_ticks);
+    }
+
+    /// 7σ Gameplay #8: Stamp a cell into the 4×4 Nexus micro-well; returns bonus attack if cleared.
+    pub fn nexus_stamp_cell(&mut self, mx: usize, my: usize) -> u32 {
+        self.state.nexus_stamp_cell(mx, my)
     }
 
     pub fn queue_garbage_at(&mut self, lines: u32, hole_col: usize) -> Result<String, JsValue> {
@@ -241,6 +350,73 @@ impl WasmGame {
         self.cell_buf.as_ptr()
     }
 
+    /// Binary Flat-Buffer Render ABI (zero JSON per frame):
+    /// Header (16 u16s) + visible cells (`w * h`) + 4-bit connected-mino neighbor masks (`N=1, E=2, S=4, W=8`).
+    pub fn sync_render_bin(&mut self) -> usize {
+        let w = self.state.board.width;
+        let h = self.state.board.height;
+        let vis = w * h;
+        let needed = 16 + vis * 2;
+        if self.render_bin_buf.len() != needed {
+            self.render_bin_buf.resize(needed, 0);
+        }
+        self.render_bin_buf[0] = w as u16;
+        self.render_bin_buf[1] = h as u16;
+        self.render_bin_buf[2] = (self.state.tick & 0xFFFF) as u16;
+        self.render_bin_buf[3] = self.state.b2b_count.min(65535) as u16;
+        self.render_bin_buf[4] = self.state.combo.max(0).min(65535) as u16;
+        self.render_bin_buf[5] = self.state.total_pending_garbage().min(65535) as u16;
+        if let Some(ref a) = self.state.active {
+            self.render_bin_buf[6] = (a.piece_idx + 1) as u16;
+            self.render_bin_buf[7] = (a.x + 128).clamp(0, 65535) as u16;
+            self.render_bin_buf[8] = (a.y + 128).clamp(0, 65535) as u16;
+            self.render_bin_buf[9] = a.rotation as u16;
+            self.render_bin_buf[10] = a.lock_ticks.min(65535) as u16;
+        } else {
+            self.render_bin_buf[6] = 0;
+        }
+        self.render_bin_buf[11] = self.state.ghost_y().map(|gy| (gy + 128).clamp(0, 65535) as u16).unwrap_or(0);
+
+        let cells = self.state.board.cells();
+        for i in 0..vis {
+            let val = match cells.get(i).copied().unwrap_or(Cell::Empty) {
+                Cell::Empty => 0u16,
+                Cell::Piece(id) => id.saturating_add(1),
+                Cell::SpecialGarbage(k) => 65500u16.saturating_add(k as u16),
+                Cell::IceGarbage => 65527u16,
+                Cell::HeavyGarbage => 65528u16,
+                Cell::SparkGarbage => 65529u16,
+                Cell::StealthGarbage => 65530u16,
+                Cell::ShiftGarbage => 65531u16,
+                Cell::Divider => 65532u16,
+                Cell::Bomb => 65533u16,
+                Cell::ArmoredGarbage => 65534u16,
+                Cell::Garbage => u16::MAX,
+            };
+            self.render_bin_buf[16 + i] = val;
+        }
+        // Compute 4-neighbor connected-mino autotiling masks (N=1, E=2, S=4, W=8)
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                let v = self.render_bin_buf[16 + idx];
+                let mut mask = 0u16;
+                if v != 0 {
+                    if y + 1 < h && self.render_bin_buf[16 + (y + 1) * w + x] == v { mask |= 1; }
+                    if x + 1 < w && self.render_bin_buf[16 + y * w + (x + 1)] == v { mask |= 2; }
+                    if y > 0 && self.render_bin_buf[16 + (y - 1) * w + x] == v { mask |= 4; }
+                    if x > 0 && self.render_bin_buf[16 + y * w + (x - 1)] == v { mask |= 8; }
+                }
+                self.render_bin_buf[16 + vis + idx] = mask;
+            }
+        }
+        needed
+    }
+
+    pub fn render_bin_ptr(&self) -> *const u16 {
+        self.render_bin_buf.as_ptr()
+    }
+
     pub fn snapshot_json(&self) -> Result<String, JsValue> {
         let cells: Vec<u16> = self
             .state
@@ -322,6 +498,17 @@ impl WasmGame {
             solar_flare_ticks: self.state.solar_flare_ticks,
             vanguard_shield_left: self.state.vanguard_shield_left,
             celestial_ward_ready: self.state.has_cmod(146) && !self.state.celestial_ward_used,
+            chrono_charges: self.state.chrono_charges,
+            chrono_fork_active: self.dag.fork_head.is_some(),
+            topology: self.state.ruleset.mechanics.topology,
+            piece_economy: self.state.piece_economy.clone(),
+            ew_mode_active: self.state.ew_mode_active,
+            ew_spoof_ticks: self.state.ew_spoof_ticks,
+            ew_scramble_ticks: self.state.ew_scramble_ticks,
+            ew_trojan_active: self.state.ew_trojan_active,
+            nexus_well: self.state.nexus_well.clone(),
+            last_railgun_path: self.state.last_railgun_path.clone(),
+            last_vm_fuel: self.state.last_vm_fuel,
             stats: self.state.stats.clone(),
             sentinel,
             state_hash: self.state.state_hash_hex(),
@@ -433,4 +620,55 @@ pub fn encode_single_player_replay(
     };
     serde_json::to_string_pretty(&replay)
         .map_err(|e| JsValue::from_str(&format!("serialize replay: {e}")))
+}
+
+/// 7σ Engine #4: Inverse-Problem Constraint Puzzle Synthesizer in WASM.
+#[wasm_bindgen]
+pub fn synthesize_puzzle_json(ruleset_json: &str, spec_json: &str) -> Result<String, JsValue> {
+    let ruleset = Ruleset::from_json(ruleset_json)
+        .map_err(|e| JsValue::from_str(&format!("{e}")))?;
+    let spec: PuzzleSynthesisSpec = serde_json::from_str(spec_json)
+        .map_err(|e| JsValue::from_str(&format!("invalid synthesis spec: {e}")))?;
+    let puzzle = synthesize_puzzle(&ruleset, &spec)
+        .map_err(|e| JsValue::from_str(&e))?;
+    serde_json::to_string(&puzzle)
+        .map_err(|e| JsValue::from_str(&format!("serialize puzzle: {e}")))
+}
+
+/// 7σ Gameplay #6: Darwinian Memetic Ruleset Evolution (deterministic crossover + mutation).
+#[wasm_bindgen]
+pub fn breed_rulesets_json(
+    parent_a_json: &str,
+    parent_b_json: &str,
+    generation: u32,
+    mutation_seed: u64,
+    mutation_rate_pct: u8,
+) -> Result<String, JsValue> {
+    let pa = Ruleset::from_json(parent_a_json).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+    let pb = Ruleset::from_json(parent_b_json).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+    let evolved = breed_rulesets(&pa, &pb, generation, mutation_seed, mutation_rate_pct)
+        .map_err(|e| JsValue::from_str(&e))?;
+    serde_json::to_string(&evolved)
+        .map_err(|e| JsValue::from_str(&format!("serialize evolved ruleset: {e}")))
+}
+
+/// 7σ Engine #1: Generate a deterministic ZK-VM-ready Execution Receipt from a replay.
+#[wasm_bindgen]
+pub fn prove_replay_zk_json(replay_json: &str, checkpoint_interval: u64) -> Result<String, JsValue> {
+    let replay: Replay = serde_json::from_str(replay_json)
+        .map_err(|e| JsValue::from_str(&format!("invalid replay json: {e}")))?;
+    let receipt = prove_replay(&replay, checkpoint_interval)
+        .map_err(|e| JsValue::from_str(&e))?;
+    serde_json::to_string_pretty(&receipt)
+        .map_err(|e| JsValue::from_str(&format!("serialize zk receipt: {e}")))
+}
+
+/// 7σ Engine #1: Verify a ZK Execution Receipt in O(checkpoints) without raw inputs.
+#[wasm_bindgen]
+pub fn verify_zk_receipt_json(receipt_json: &str) -> Result<bool, JsValue> {
+    let receipt: ZkExecutionReceipt = serde_json::from_str(receipt_json)
+        .map_err(|e| JsValue::from_str(&format!("invalid receipt json: {e}")))?;
+    verify_receipt_integrity(&receipt)
+        .map(|_| true)
+        .map_err(|e| JsValue::from_str(&e))
 }

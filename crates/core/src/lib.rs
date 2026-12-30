@@ -6,28 +6,44 @@ extern crate alloc;
 pub mod board;
 pub mod engine;
 pub mod fixed;
+pub mod genome;
 pub mod input;
 pub mod kicks;
+pub mod mechanics_vm;
 pub mod randomizer;
 pub mod replay;
 pub mod rng;
 pub mod ruleset;
 pub mod scenario;
+pub mod solver;
+pub mod state_dag;
+pub mod zk_receipt;
 
 pub use board::{Board, Cell};
-pub use engine::{ActivePiece, GameState, GameStats, MatchStatus, PendingGarbage, SimEvent, SpinKind};
+pub use engine::{
+    ActivePiece, GameState, GameStats, MatchStatus, NexusWellState, PendingGarbage,
+    PieceEconomyState, SimEvent, SpinKind,
+};
 pub use fixed::Fixed16;
+pub use genome::{breed_rulesets, EvolvedRuleset, GenomeLineage};
 pub use input::{HandlingConfig, InputFrame, InputTranslator, RawInputState};
 pub use kicks::RotationDir;
+pub use mechanics_vm::{execute_program, MechanicsProgram, VmEffects, VmOp, VmRegisters, VmTrigger};
 pub use replay::{
     combine_state_hashes, DeltaInput, PlayerReplay, PlayerVerificationStats, Replay,
     ReplaySignature, VerificationResult, REPLAY_SCHEMA_VERSION,
 };
 pub use rng::DeterministicRng;
 pub use ruleset::{
-    AttackTable, BoardConfig, CombatConfig, Coord, GravityConfig, GravityPoint,
-    GravityProgressionMode, HoldConfig, KickTableConfig, LockConfig, LockResetMode,
-    MechanicsConfig, PassthroughMode, PieceDef, RandomizerConfig, RotationConfig, Ruleset,
-    RulesetError, SpinDetectionMode, WinCondition,
+    AttackTable, BoardConfig, BoardTopology, CombatConfig, Coord, FrontierTuningConfig,
+    GravityConfig, GravityPoint, GravityProgressionMode, HoldConfig, KickTableConfig, LockConfig,
+    LockResetMode, MechanicsConfig, PassthroughMode, PieceDef, RandomizerConfig, RotationConfig,
+    Ruleset, RulesetError, ScoreTable, SpinDetectionMode, WinCondition,
 };
 pub use scenario::{ScenarioConfig, SentinelConfig, SentinelPhase, SentinelState};
+pub use solver::{synthesize_puzzle, PuzzleSynthesisSpec, SynthesizedPlacement, SynthesizedPuzzle};
+pub use state_dag::{StateDag, StateNode, StateNodeId, StateNodeMeta};
+pub use zk_receipt::{
+    prove_player_execution, prove_replay, verify_receipt_integrity, ZkCheckpoint,
+    ZkExecutionReceipt, ZkPublicClaims, ZK_RECEIPT_VERSION,
+};

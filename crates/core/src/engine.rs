@@ -7,10 +7,11 @@ use crate::board::{Board, Cell};
 use crate::fixed::Fixed16;
 use crate::input::InputFrame;
 use crate::kicks::{kick_offsets, RotationDir};
+use crate::mechanics_vm::{execute_program, VmEffects, VmRegisters, VmTrigger};
 use crate::randomizer::PieceRandomizer;
 use crate::rng::{DeterministicRng, DOMAIN_GARBAGE_STREAM, DOMAIN_PIECE_STREAM};
 use crate::ruleset::{
-    Coord, KickTableConfig, LockResetMode, PassthroughMode, Ruleset, RulesetError,
+    BoardTopology, Coord, KickTableConfig, LockResetMode, PassthroughMode, Ruleset, RulesetError,
     SpinDetectionMode, WinCondition,
 };
 use crate::scenario::{ScenarioConfig, SentinelState};
@@ -133,6 +134,52 @@ pub enum SimEvent {
         target_y: i32,
         target_rot: u8,
     },
+    CircuitRailgun {
+        path_len: usize,
+        attack_sent: u32,
+    },
+    CantileverToppled {
+        islands: u32,
+    },
+    CrossColumnCleared {
+        cols: Vec<usize>,
+        attack_sent: u32,
+    },
+    NexusDetonated {
+        bonus_attack: u32,
+    },
+    EwPulse {
+        mode: u8,
+        strength: u32,
+    },
+    VmTriggered {
+        fuel_used: u32,
+        bonus_attack: u32,
+    },
+}
+
+/// 7σ Gameplay #5: Real-Time Piece Economy & Short-Selling market state.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PieceEconomyState {
+    /// Deterministic integer market price per piece_idx (default 100, range 40..=300).
+    pub prices: Vec<u32>,
+    /// Credits earned from line clears & short-selling.
+    pub credits: u32,
+    /// Pending short-sell contracts: `(locks_remaining, payout_piece_idx, payout_count)`.
+    pub short_contracts: Vec<(u32, usize, u32)>,
+}
+
+/// 7σ Gameplay #8: Fractal Nexus Well (playable 4×4 deterministic micro-well inside your board).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct NexusWellState {
+    /// 4×4 flat micro-grid (16 cells, 0 = empty, 1 = filled).
+    pub micro_cells: [u8; 16],
+    /// Charge points accumulated from solid 3×3 macro clusters (unlocks dive at >= 1).
+    pub charge: u32,
+    /// True while player is currently zoomed into the micro-well.
+    pub active_dive: bool,
+    /// Total micro-well Perfect Clears detonated.
+    pub detonations: u32,
 }
 
 /// Cumulative match statistics tracked deterministically inside `GameState`.
@@ -217,6 +264,21 @@ pub struct GameState {
     pub fast_locks_streak: u32,
     pub last_lock_tick: u64,
     pub locks_since_clear: u32,
+    /// 7σ Gameplay #1: Chrono-Fork charges earned on Spins/PCs.
+    pub chrono_charges: u32,
+    /// 7σ Gameplay #5: Dynamic Piece Economy market state.
+    pub piece_economy: PieceEconomyState,
+    /// 7σ Gameplay #7: Kriegsspiel Electronic Warfare mode & active debuff timers.
+    pub ew_mode_active: bool,
+    pub ew_spoof_ticks: u32,
+    pub ew_scramble_ticks: u32,
+    pub ew_trojan_active: bool,
+    /// 7σ Gameplay #8: Fractal 4×4 Nexus micro-well state.
+    pub nexus_well: NexusWellState,
+    /// 7σ Gameplay #3: Last energized Circuit Railgun path (for visual beam FX).
+    pub last_railgun_path: Vec<(usize, usize)>,
+    /// 7σ Engine #5: Fuel consumed by Mechanics VM on the most recent trigger.
+    pub last_vm_fuel: u32,
     pub stats: GameStats,
     pub sentinel: Option<SentinelState>,
     piece_rng: DeterministicRng,
@@ -302,6 +364,14 @@ impl GameState {
         } else {
             None
         };
+        let initial_chrono = if ruleset.mechanics.chrono_fork_enabled { 1 } else { 0 };
+        let initial_econ_credits = if ruleset.mechanics.piece_economy {
+            ruleset.mechanics.frontier_tuning.economy_start_credits
+        } else {
+            0
+        };
+        let initial_econ_price = ruleset.mechanics.frontier_tuning.economy_base_price;
+        let initial_pieces_len = ruleset.pieces.len();
 
         let mut state = Self {
             ruleset,
@@ -356,6 +426,19 @@ impl GameState {
             fast_locks_streak: 0,
             last_lock_tick: 0,
             locks_since_clear: 0,
+            chrono_charges: initial_chrono,
+            piece_economy: PieceEconomyState {
+                prices: alloc::vec![initial_econ_price; initial_pieces_len],
+                credits: initial_econ_credits,
+                short_contracts: Vec::new(),
+            },
+            ew_mode_active: false,
+            ew_spoof_ticks: 0,
+            ew_scramble_ticks: 0,
+            ew_trojan_active: false,
+            nexus_well: NexusWellState::default(),
+            last_railgun_path: Vec::new(),
+            last_vm_fuel: 0,
             stats: GameStats::default(),
             sentinel,
             piece_rng,
@@ -554,7 +637,7 @@ impl GameState {
     pub fn ghost_y(&self) -> Option<i32> {
         let active = self.active.as_ref()?;
         let offsets = &self.ruleset.pieces[active.piece_idx].orientations[active.rotation as usize];
-        let wrap = self.ruleset.mechanics.wrap_x;
+        let wrap = self.effective_wrap_x();
         let ceil = self.effective_ceiling;
         let mut y = active.y;
         while self.board.can_place_ex(offsets, active.x, y - 1, wrap, ceil) {
@@ -713,7 +796,7 @@ impl GameState {
             }
             // On wrap_x boards (e.g. ORBITA-I), an unobstructed row wraps back to start_x;
             // step smoothly by 1 cell instead of looping infinitely or teleporting.
-            if self.ruleset.mechanics.wrap_x && moved.abs() >= max_steps {
+            if self.effective_wrap_x() && moved.abs() >= max_steps {
                 if let (Some(sx), Some(active)) = (start_x, self.active.as_mut()) {
                     active.x = sx;
                 }
@@ -733,7 +816,7 @@ impl GameState {
             while moved < max_steps && self.try_move(1, 0) {
                 moved += 1;
             }
-            if self.ruleset.mechanics.wrap_x && moved >= max_steps {
+            if self.effective_wrap_x() && moved >= max_steps {
                 if let (Some(sx), Some(active)) = (start_x, self.active.as_mut()) {
                     active.x = sx;
                 }
@@ -1062,7 +1145,7 @@ impl GameState {
             0u8
         };
         let offsets = &piece.orientations[rot as usize];
-        let wrap = self.ruleset.mechanics.wrap_x;
+        let wrap = self.effective_wrap_x();
         let ceil = self.effective_ceiling;
 
         let mut candidate_xs: Vec<i32> = Vec::new();
@@ -1235,19 +1318,36 @@ impl GameState {
         }
     }
 
+    #[inline]
+    fn effective_wrap_x(&self) -> bool {
+        self.ruleset.mechanics.wrap_x
+            || matches!(
+                self.ruleset.mechanics.topology,
+                BoardTopology::Cylinder | BoardTopology::Mobius | BoardTopology::Torus
+            )
+    }
+
     fn try_move(&mut self, dx: i32, dy: i32) -> bool {
         let Some(active) = self.active.as_ref() else {
             return false;
         };
-        let offsets = &self.ruleset.pieces[active.piece_idx].orientations[active.rotation as usize];
-        let wrap = self.ruleset.mechanics.wrap_x;
+        let wrap = self.effective_wrap_x();
         let ceil = self.effective_ceiling;
+        let raw_nx = active.x + dx;
+        let wrapped_edge = wrap && (raw_nx < 0 || raw_nx >= self.board.width as i32);
         let nx = if wrap {
-            self.board.wrap_col(active.x + dx)
+            self.board.wrap_col(raw_nx)
         } else {
-            active.x + dx
+            raw_nx
         };
         let ny = active.y + dy;
+        // 7σ Gameplay #2 (Möbius Topology): Crossing horizontal seam flips piece 180°!
+        let next_rot = if wrapped_edge && self.ruleset.mechanics.topology == BoardTopology::Mobius {
+            (active.rotation + 2) % 4
+        } else {
+            active.rotation
+        };
+        let offsets = &self.ruleset.pieces[active.piece_idx].orientations[next_rot as usize];
         if !self.board.can_place_ex(offsets, nx, ny, wrap, ceil) {
             return false;
         }
@@ -1255,6 +1355,7 @@ impl GameState {
         let active = self.active.as_mut().unwrap();
         active.x = nx;
         active.y = ny;
+        active.rotation = next_rot;
         active.last_action_was_rotation = false;
         active.last_spin = SpinKind::None;
         self.piece_actions_count = self.piece_actions_count.saturating_add(1);
@@ -1273,7 +1374,7 @@ impl GameState {
             return false;
         };
         let offsets = &self.ruleset.pieces[active.piece_idx].orientations[active.rotation as usize];
-        let wrap = self.ruleset.mechanics.wrap_x;
+        let wrap = self.effective_wrap_x();
         let ceil = self.effective_ceiling;
         let nx = active.x;
         let ny = active.y - 1;
@@ -1305,7 +1406,7 @@ impl GameState {
         let was_grounded = self.is_active_grounded();
         let orig_x = active.x;
         let orig_y = active.y;
-        let wrap = self.ruleset.mechanics.wrap_x;
+        let wrap = self.effective_wrap_x();
         let ceil = self.effective_ceiling;
 
         // ALTRS / O-Spin Morphing: rotating an O-piece when grounded or adjacent to a wall/block
@@ -1430,7 +1531,7 @@ impl GameState {
         kick_index: u8,
     ) -> SpinKind {
         let piece = &self.ruleset.pieces[piece_idx];
-        let wrap = self.ruleset.mechanics.wrap_x;
+        let wrap = self.effective_wrap_x();
         let ceil = self.effective_ceiling;
         match self.ruleset.rotation.spin_detection {
             SpinDetectionMode::None => SpinKind::None,
@@ -1561,7 +1662,7 @@ impl GameState {
             offsets,
             active.x,
             active.y - 1,
-            self.ruleset.mechanics.wrap_x,
+            self.effective_wrap_x(),
             self.effective_ceiling,
         )
     }
@@ -1643,7 +1744,7 @@ impl GameState {
         let pre_lock_immobile = if self.ruleset.rotation.spin_detection
             == SpinDetectionMode::ImmobileAllPieces
         {
-            let wrap = self.ruleset.mechanics.wrap_x;
+            let wrap = self.effective_wrap_x();
             let ceil = self.effective_ceiling;
             let can_up = self.board.can_place_ex(offsets, active.x, active.y + 1, wrap, ceil);
             let can_down = self.board.can_place_ex(offsets, active.x, active.y - 1, wrap, ceil);
@@ -1659,7 +1760,7 @@ impl GameState {
             active.x,
             active.y,
             active.piece_idx as u16,
-            self.ruleset.mechanics.wrap_x,
+            self.effective_wrap_x(),
             self.tick,
             self.stats.pieces_locked,
         );
@@ -1747,6 +1848,55 @@ impl GameState {
             y: active.y,
             rotation: active.rotation,
         });
+
+        // 7σ Post-Lock Mechanics: Circuit Railgun, CrossWell Columns, Cantilever Fracture,
+        // Nexus 3×3 Cluster Charge, Piece Economy Market Tick, & Mechanics VM OnPieceLock!
+        if self.ew_spoof_ticks > 0 {
+            self.ew_spoof_ticks = self.ew_spoof_ticks.saturating_sub(1);
+        }
+        if self.ew_scramble_ticks > 0 {
+            self.ew_scramble_ticks = self.ew_scramble_ticks.saturating_sub(1);
+        }
+        self.ew_trojan_active = false;
+
+        if self.ruleset.mechanics.circuit_stacker {
+            let path = self.board.run_circuit_railgun();
+            if !path.is_empty() {
+                let rail_atk = 3u32;
+                self.stats.attack_sent = self.stats.attack_sent.saturating_add(rail_atk as u64);
+                self.stats.score = self.stats.score.saturating_add((path.len() as u64) * 150);
+                self.last_railgun_path = path.clone();
+                events.push(SimEvent::CircuitRailgun {
+                    path_len: path.len(),
+                    attack_sent: rail_atk,
+                });
+            }
+        }
+
+        if self.ruleset.mechanics.topology == BoardTopology::CrossWell {
+            let cols = self.board.clear_full_columns();
+            if !cols.is_empty() {
+                let col_atk = (cols.len() as u32) * 3;
+                self.stats.attack_sent = self.stats.attack_sent.saturating_add(col_atk as u64);
+                self.stats.lines_cleared = self.stats.lines_cleared.saturating_add(cols.len() as u64);
+                events.push(SimEvent::CrossColumnCleared {
+                    cols,
+                    attack_sent: col_atk,
+                });
+            }
+        }
+
+        if self.ruleset.mechanics.nexus_well && self.board.has_solid_3x3_cluster().is_some() {
+            self.nexus_well.charge = self.nexus_well.charge.saturating_add(1).min(5);
+        }
+
+        if self.ruleset.mechanics.piece_economy {
+            self.tick_piece_economy_on_lock(active.piece_idx);
+        }
+
+        if !self.ruleset.mechanics.vm_programs.is_empty() {
+            self.run_mechanics_vm(VmTrigger::OnPieceLock, 0, active.piece_idx, events);
+        }
 
         let mut spin = if active.last_action_was_rotation {
             active.last_spin
@@ -2073,6 +2223,49 @@ impl GameState {
             if hit_hot_zone {
                 raw_attack = raw_attack.saturating_mul(2);
             }
+
+            // 7σ Gameplay #1: Earn Chrono-Fork charge on Full Spin or Perfect Clear
+            if self.ruleset.mechanics.chrono_fork_enabled
+                && (matches!(spin, SpinKind::Full) || perfect_clear)
+            {
+                self.chrono_charges = self.chrono_charges.saturating_add(1).min(3);
+            }
+
+            // 7σ Gameplay #4: Cantilever Physics — unsupported overhang islands topple 90° after clears!
+            if self.ruleset.mechanics.cantilever_physics {
+                let toppled = self.board.apply_cantilever_fracture();
+                if toppled > 0 {
+                    raw_attack = raw_attack.saturating_add(toppled);
+                    events.push(SimEvent::CantileverToppled { islands: toppled });
+                }
+            }
+
+            // 7σ Gameplay #5: Piece Economy credits on clear
+            if self.ruleset.mechanics.piece_economy {
+                let earned = count * 25 + if matches!(spin, SpinKind::Full) { 40 } else { 0 };
+                self.piece_economy.credits = self.piece_economy.credits.saturating_add(earned);
+            }
+
+            // 7σ Gameplay #7: Kriegsspiel Electronic Warfare — convert outgoing attack into EW Pulse
+            if self.ruleset.mechanics.info_warfare && self.ew_mode_active && raw_attack > 0 {
+                let ew_strength = raw_attack;
+                let ew_mode = ((self.tick % 3) + 1) as u8; // 1=Spoof, 2=Scramble, 3=Trojan
+                events.push(SimEvent::EwPulse {
+                    mode: ew_mode,
+                    strength: ew_strength,
+                });
+                raw_attack = raw_attack / 2; // Half kinetic, half EW payload
+            }
+
+            // 7σ Engine #5: Execute sandboxed Mechanics VM hooks (`OnLineClear` / `OnFullSpin`)
+            if !self.ruleset.mechanics.vm_programs.is_empty() {
+                let vm_atk = self.run_mechanics_vm(VmTrigger::OnLineClear, count, active.piece_idx, events);
+                raw_attack = raw_attack.saturating_add(vm_atk);
+                if matches!(spin, SpinKind::Full) {
+                    let spin_atk = self.run_mechanics_vm(VmTrigger::OnFullSpin, count, active.piece_idx, events);
+                    raw_attack = raw_attack.saturating_add(spin_atk);
+                }
+            }
             if !self.ruleset.mechanics.campaign_mods.is_empty() {
                 raw_attack = self.apply_campaign_mod_clear(
                     raw_attack,
@@ -2086,16 +2279,17 @@ impl GameState {
                 );
             }
 
-            // Score calculation (integer only)
+            // Data-driven score calculation (integer only)
+            let st = &self.ruleset.mechanics.score_table;
             let line_score = match count {
-                1 => 100u64,
-                2 => 300,
-                3 => 500,
-                4 => 800,
+                1 => st.line_clear_points[1],
+                2 => st.line_clear_points[2],
+                3 => st.line_clear_points[3],
+                4 => st.line_clear_points[4],
                 n => (n as u64) * 250,
             };
             let spin_mult = match spin {
-                SpinKind::Full => 2u64,
+                SpinKind::Full => st.full_spin_mult,
                 SpinKind::Mini | SpinKind::AllSpin | SpinKind::None => 1,
             };
             let hz_mult = if hit_hot_zone { 2u64 } else { 1u64 };
@@ -3542,6 +3736,176 @@ impl GameState {
             atk = atk.saturating_add(1);
         }
         atk
+    }
+
+    /// 7σ Engine #5: Runs all `MechanicsProgram`s registered for `trigger` under strict fuel caps.
+    fn run_mechanics_vm(
+        &mut self,
+        trigger: VmTrigger,
+        lines_cleared_now: u32,
+        piece_idx: usize,
+        events: &mut Vec<SimEvent>,
+    ) -> u32 {
+        let pending_g: u32 = self.pending_garbage.iter().map(|g| g.lines).sum();
+        let regs = VmRegisters {
+            tick: (self.tick.min(i32::MAX as u64)) as i32,
+            b2b: self.b2b_count as i32,
+            combo: self.combo,
+            lines_cleared_now: lines_cleared_now as i32,
+            stack_height: self.board.highest_occupied_row() as i32,
+            piece_idx: piece_idx as i32,
+            pending_garbage: pending_g as i32,
+            charge_meter: self.charge_meter as i32,
+        };
+        let mut effects = VmEffects::default();
+        for prog in &self.ruleset.mechanics.vm_programs {
+            if prog.trigger == trigger {
+                execute_program(prog, &regs, &mut effects);
+            }
+        }
+        self.last_vm_fuel = effects.fuel_used;
+        if effects.freeze_gravity_ticks > 0 {
+            self.gravity_freeze_ticks = self.gravity_freeze_ticks.max(effects.freeze_gravity_ticks);
+        }
+        if effects.self_garbage > 0 {
+            self.queue_garbage(effects.self_garbage);
+        }
+        if effects.bonus_score > 0 {
+            self.stats.score = self.stats.score.saturating_add(effects.bonus_score);
+        }
+        if effects.bonus_charge > 0 {
+            self.chrono_charges = self.chrono_charges.saturating_add(effects.bonus_charge).min(3);
+            self.charge_meter = self.charge_meter.saturating_add(effects.bonus_charge);
+        }
+        if effects.shift_hot_zone && self.board.height > 2 {
+            let next_y = ((self.tick as usize) % (self.board.height.min(12))).max(1);
+            self.hot_zone_y = Some(next_y);
+        }
+        for row in effects.railgun_rows {
+            let _ = self.board.clear_row_laser(row);
+        }
+        if effects.fuel_used > 0 {
+            events.push(SimEvent::VmTriggered {
+                fuel_used: effects.fuel_used,
+                bonus_attack: effects.bonus_attack,
+            });
+        }
+        effects.bonus_attack
+    }
+
+    /// 7σ Gameplay #5: Updates piece market prices & settles short-sell contracts on each lock.
+    fn tick_piece_economy_on_lock(&mut self, locked_piece_idx: usize) {
+        let decay = self.ruleset.mechanics.frontier_tuning.economy_lock_decay;
+        for (i, price) in self.piece_economy.prices.iter_mut().enumerate() {
+            if i == locked_piece_idx {
+                *price = (*price).saturating_add(12).min(260);
+            } else {
+                *price = (*price).saturating_sub(decay).max(40);
+            }
+        }
+        let mut matured: Vec<(usize, u32)> = Vec::new();
+        let mut remaining = Vec::new();
+        for (locks_left, p_idx, count) in self.piece_economy.short_contracts.drain(..) {
+            if locks_left <= 1 {
+                matured.push((p_idx, count));
+            } else {
+                remaining.push((locks_left - 1, p_idx, count));
+            }
+        }
+        self.piece_economy.short_contracts = remaining;
+        for (p_idx, count) in matured {
+            if p_idx < self.ruleset.pieces.len() {
+                for _ in 0..count {
+                    self.next_queue.push_front(p_idx);
+                }
+            }
+        }
+    }
+
+    /// 7σ Gameplay #5: Spend market credits to inject a priority piece at the front of `next_queue`.
+    pub fn economy_buy_piece(&mut self, piece_idx: usize) -> bool {
+        if !self.ruleset.mechanics.piece_economy || piece_idx >= self.piece_economy.prices.len() {
+            return false;
+        }
+        let cost = self.piece_economy.prices[piece_idx];
+        if self.piece_economy.credits < cost {
+            return false;
+        }
+        let inflate = self.ruleset.mechanics.frontier_tuning.economy_buy_inflation;
+        self.piece_economy.credits -= cost;
+        self.piece_economy.prices[piece_idx] = (cost + inflate).min(300);
+        self.next_queue.push_front(piece_idx);
+        true
+    }
+
+    /// 7σ Gameplay #5: Short-sell — immediately inject 2 awkward pieces (S/Z if present) to earn
+    /// configurable credits and lock in a guaranteed T-piece payout after N locks!
+    pub fn economy_short_sell(&mut self) -> bool {
+        if !self.ruleset.mechanics.piece_economy || self.ruleset.pieces.is_empty() {
+            return false;
+        }
+        let ft = &self.ruleset.mechanics.frontier_tuning;
+        let s_idx = self.ruleset.pieces.iter().position(|p| p.name == "S").unwrap_or(0);
+        let z_idx = self.ruleset.pieces.iter().position(|p| p.name == "Z").unwrap_or(s_idx);
+        let t_idx = self.ruleset.pieces.iter().position(|p| p.is_t_piece).unwrap_or(0);
+        self.next_queue.push_front(s_idx);
+        self.next_queue.push_front(z_idx);
+        self.piece_economy.credits = self.piece_economy.credits.saturating_add(ft.economy_short_credits);
+        self.piece_economy.short_contracts.push((
+            ft.economy_short_locks,
+            t_idx,
+            ft.economy_short_payout_count,
+        ));
+        true
+    }
+
+    /// 7σ Gameplay #7: Toggle Kinetic vs Electronic Warfare spending mode.
+    pub fn toggle_ew_mode(&mut self) -> bool {
+        if !self.ruleset.mechanics.info_warfare {
+            return false;
+        }
+        self.ew_mode_active = !self.ew_mode_active;
+        self.ew_mode_active
+    }
+
+    /// 7σ Gameplay #7: Receive an incoming Electronic Warfare pulse (1=Spoof, 2=Scramble, 3=Trojan).
+    pub fn receive_ew_pulse(&mut self, mode: u8, duration_ticks: u32) {
+        match mode {
+            1 => self.ew_spoof_ticks = self.ew_spoof_ticks.max(duration_ticks),
+            2 => self.ew_scramble_ticks = self.ew_scramble_ticks.max(duration_ticks),
+            3 => self.ew_trojan_active = true,
+            _ => {}
+        }
+    }
+
+    /// 7σ Gameplay #8: Place a cell in the 4×4 Nexus micro-well; completing a full 4-cell micro-row
+    /// clears it, and a full 4×4 micro-fill detonates bottom 2 macro rows + sends +6 attack!
+    pub fn nexus_stamp_cell(&mut self, mx: usize, my: usize) -> u32 {
+        if !self.ruleset.mechanics.nexus_well || mx >= 4 || my >= 4 || self.nexus_well.charge == 0 {
+            return 0;
+        }
+        self.nexus_well.micro_cells[my * 4 + mx] = 1;
+        // Check if any micro-row is full (4 cells)
+        let mut micro_cleared = 0u32;
+        for row in 0..4 {
+            if (0..4).all(|col| self.nexus_well.micro_cells[row * 4 + col] != 0) {
+                micro_cleared += 1;
+                for col in 0..4 {
+                    self.nexus_well.micro_cells[row * 4 + col] = 0;
+                }
+            }
+        }
+        if micro_cleared > 0 {
+            self.nexus_well.charge = self.nexus_well.charge.saturating_sub(1);
+            self.nexus_well.detonations = self.nexus_well.detonations.saturating_add(1);
+            for _ in 0..micro_cleared {
+                let _ = self.board.clear_row_laser(0);
+            }
+            let bonus_atk = micro_cleared * self.ruleset.mechanics.frontier_tuning.nexus_attack_per_row;
+            self.stats.attack_sent = self.stats.attack_sent.saturating_add(bonus_atk as u64);
+            return bonus_atk;
+        }
+        0
     }
 }
 

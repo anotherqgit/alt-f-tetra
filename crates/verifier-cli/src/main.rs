@@ -4,14 +4,17 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use alt_f_tetra_core::{
-    combine_state_hashes, GameState, InputFrame, PlayerReplay, Replay, Ruleset,
-    REPLAY_SCHEMA_VERSION,
+    breed_rulesets, combine_state_hashes, prove_replay, verify_receipt_integrity, GameState,
+    InputFrame, PlayerReplay, Replay, Ruleset, ZkExecutionReceipt, REPLAY_SCHEMA_VERSION,
 };
 
 fn usage() {
     eprintln!("Usage:");
     eprintln!("  alt-f-tetra-verifier <replay.json> [--json]");
     eprintln!("  alt-f-tetra-verifier --generate-sample <ruleset.json> <out.replay.json> [ticks]");
+    eprintln!("  alt-f-tetra-verifier --prove-zk <replay.json> <out.receipt.json> [checkpoint_interval]");
+    eprintln!("  alt-f-tetra-verifier --verify-zk <receipt.json>");
+    eprintln!("  alt-f-tetra-verifier --evolve <parent_a.json> <parent_b.json> <out.ruleset.json> [seed]");
 }
 
 fn generate_sample(ruleset_path: &str, out_path: &str, ticks: usize) -> Result<(), String> {
@@ -89,6 +92,114 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+
+    if args[0] == "--prove-zk" {
+        if args.len() < 3 {
+            usage();
+            return ExitCode::from(2);
+        }
+        let interval = args.get(3).and_then(|s| s.parse::<u64>().ok()).unwrap_or(120);
+        let raw = match fs::read_to_string(&args[1]) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("ERROR: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let replay: Replay = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("ERROR: invalid replay JSON: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        match prove_replay(&replay, interval) {
+            Ok(receipt) => {
+                let json = serde_json::to_string_pretty(&receipt).unwrap();
+                if let Err(e) = fs::write(&args[2], json) {
+                    eprintln!("ERROR: failed to write receipt: {e}");
+                    return ExitCode::FAILURE;
+                }
+                println!("ZK Execution Receipt written to {}", args[2]);
+                println!("  transcript_commitment: {}", receipt.transcript_commitment);
+                println!("  input_merkle_root    : {}", receipt.private_input_merkle_root);
+                println!("  checkpoints          : {}", receipt.checkpoints.len());
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("ERROR: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    if args[0] == "--verify-zk" {
+        if args.len() < 2 {
+            usage();
+            return ExitCode::from(2);
+        }
+        let raw = match fs::read_to_string(&args[1]) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("ERROR: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let receipt: ZkExecutionReceipt = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("ERROR: invalid receipt JSON: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        return match verify_receipt_integrity(&receipt) {
+            Ok(()) => {
+                println!(
+                    "ZK RECEIPT VALID | score={} lines={} ticks={} commitment={}...",
+                    receipt.claims.score,
+                    receipt.claims.lines_cleared,
+                    receipt.claims.total_ticks,
+                    &receipt.transcript_commitment[..16]
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("ZK RECEIPT INVALID: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if args[0] == "--evolve" {
+        if args.len() < 4 {
+            usage();
+            return ExitCode::from(2);
+        }
+        let seed = args.get(4).and_then(|s| s.parse::<u64>().ok()).unwrap_or(42);
+        let ra = Ruleset::from_json(&fs::read_to_string(&args[1]).unwrap_or_default());
+        let rb = Ruleset::from_json(&fs::read_to_string(&args[2]).unwrap_or_default());
+        match (ra, rb) {
+            (Ok(a), Ok(b)) => match breed_rulesets(&a, &b, 1, seed, 50) {
+                Ok(evolved) => {
+                    let json = serde_json::to_string_pretty(&evolved.ruleset).unwrap();
+                    let _ = fs::write(&args[3], json);
+                    println!(
+                        "Evolved '{}' -> {} (mutations: {:?})",
+                        evolved.ruleset.name, args[3], evolved.lineage.mutations_applied
+                    );
+                    return ExitCode::SUCCESS;
+                }
+                Err(e) => {
+                    eprintln!("ERROR: {e}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            _ => {
+                eprintln!("ERROR: failed to parse parent rulesets");
+                return ExitCode::FAILURE;
+            }
+        }
     }
 
     let replay_path = &args[0];
