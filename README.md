@@ -3,10 +3,10 @@
 block stacker game/client
 
 ## Gameplay Features
-- **Solo Modes** (Sprint, Blitz, Cheese, Master 20G, Pentominoes, Non-Euclidean Topologies & Frontier Modes)
-- **Galactic Conquest Campaign (18+1 Canonical Worlds & ∞ Uncharted Expanse)** — 6 Star Clusters × 3 living worlds with bespoke board geometries, Threat I–IV retroactive mastery, Reactive Shield-Break Sentinels, Reactor-budgeted VM Chip decks, Piece-Bag Forge, 3-Act Roguelike Cluster Expeditions (Ascension 1–20), 306 Terraformed Dual-Biome Hybrids, 180-Puzzle Constraint Vault, and the infinite quality-gated **Uncharted Expanse** (open anytime)
-- **Quickplay (ALT-TOWER)** — Endless altitude climb with 50-mod tech tree & async ghost beacons
-- **Multiplayer & AI Bots** (default server is free hosting, plus `/api/frontier` Fallen Commander Bounties)
+- **Solo Modes**
+- **Galactic Conquest Campaign** 
+- **Quickplay (ALT-TOWER)**
+- **Multiplayer & AI Bots**
 - **Training, Openers & Puzzles**
 - **Ruleset Studio & Customization**
 - **Touch Controls & Settings**
