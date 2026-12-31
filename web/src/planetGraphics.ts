@@ -123,6 +123,14 @@ export function renderPlanetSvg(
         <polygon points="32,20 43,40 21,40" fill="none" stroke="#38bdf8" stroke-width="1.4" opacity="0.85"/>
       `;
       break;
+    case "mercator":
+      details = `
+        <rect x="20" y="20" width="24" height="24" rx="3" fill="none" stroke="#fbbf24" stroke-width="1.8"/>
+        <line x1="20" y1="32" x2="44" y2="32" stroke="#fde047" stroke-width="1.4" opacity="0.85"/>
+        <line x1="32" y1="20" x2="32" y2="44" stroke="#fde047" stroke-width="1.4" opacity="0.85"/>
+        <circle cx="32" cy="32" r="24" fill="none" stroke="#f59e0b" stroke-width="1.3" stroke-dasharray="6 3" opacity="0.85"/>
+      `;
+      break;
     case "solaris":
       details = `
         <g stroke="#fde047" stroke-width="2.2" stroke-linecap="round" opacity="0.95">

@@ -10,6 +10,9 @@ import initWasm, {
 import { SoundEngine } from "./audio";
 import {
   CAMPAIGN_PACKS,
+  CAMPAIGN_THREATS,
+  THREAT_META,
+  TOTAL_CANONICAL_WORLDS,
   buildMissionRuleset,
   buildMissionScenarioWithConquest,
   checkCriteria,
@@ -18,13 +21,16 @@ import {
   evaluateMissionStars,
   isCampaignUnlockAll,
   isMissionUnlocked,
-  isPlanetConquered,
+  isPlanetConqueredOnThreat,
   loadCampaignProgress,
+  recordMissionClearRetroactive,
   saveCampaignProgress,
   setCampaignUnlockAll,
-  totalConqueredPlanetsInPack,
+  threatToPack,
+  totalConqueredCanonicalWorlds,
+  totalConqueredWorldsOnThreat,
   totalEarnedStars,
-  totalStarsInPack,
+  totalStarsInThreat,
   type CampaignProgressMap,
 } from "./campaignData";
 import { renderPlanetSvg } from "./planetGraphics";
@@ -82,12 +88,29 @@ import {
   copilotController,
 } from "./botCoachUltra";
 import {
+  CLUSTER_NAMES,
+  PIECE_INFUSIONS,
+  applyPieceInfusion,
+  buildClusterExpeditionAct,
+  buildConstraintVaultPuzzle,
+  buildDnaPersonalContract,
+  buildDysonRingFromSeed,
+  buildFactionSiegeDefense,
+  buildTerraformedHybrid,
+  encodeDysonSeed,
+  loadCampaignEndgameState,
+  saveCampaignEndgameState,
+  startClusterExpedition,
+} from "./campaignEndgame";
+import {
   applyMegaCampaignModifiers,
   buildDysonSphereRing,
   buildEchoNemesisEncounter,
   buildExpeditionActConfig,
   buildSignalDecryptionMission,
   CAMPAIGN_RELICS,
+  canEquipRelic,
+  computeReactorUsage,
   computeRivalFactions,
   decodeSupplyDropCode,
   encodeSupplyDropCode,
@@ -191,6 +214,7 @@ import {
 import type {
   CampaignMission,
   CampaignPackId,
+  ThreatTier,
   HandlingConfig,
   KeyAction,
   Keybinds,
@@ -385,6 +409,7 @@ class AltFTetraApp {
   private activePuzzle: PuzzleDef | null = null;
   private activeTraining: TrainingPreset | null = null;
   private selectedPack: CampaignPackId = "easy";
+  private selectedThreat: ThreatTier = 1;
   private selectedSectorIdx = 0;
   private selectedMissionId = "A-1-1";
   private galaxy3d: Galaxy3DView | null = null;
@@ -1658,12 +1683,27 @@ class AltFTetraApp {
   private expeditionAct: 0 | 1 | 2 | 3 = 0;
   private activeDysonRing = 0;
   private activeDecryptLore: string | null = null;
+  private activeClusterExpedition = false;
+  private activeSiegeFaction: string | null = null;
+  private activeHybridKey: string | null = null;
+  private activeVaultKey: string | null = null;
+  private activeDnaContract = false;
 
   public startCustomCampaignScenario(
     ruleset: Ruleset,
     scenario: ScenarioConfig | null,
     label: string,
-    opts?: { expeditionPlanet?: string; expeditionAct?: 1 | 2 | 3; dysonRing?: number; decryptLore?: string }
+    opts?: {
+      expeditionPlanet?: string;
+      expeditionAct?: 1 | 2 | 3;
+      dysonRing?: number;
+      decryptLore?: string;
+      clusterExpedition?: boolean;
+      siegeFaction?: string;
+      hybridKey?: string;
+      vaultKey?: string;
+      dnaContract?: boolean;
+    }
   ): void {
     this.clearAllModeFlags();
     this.returnTab = "campaign";
@@ -1671,6 +1711,11 @@ class AltFTetraApp {
     this.expeditionAct = opts?.expeditionAct ?? 0;
     this.activeDysonRing = opts?.dysonRing ?? 0;
     this.activeDecryptLore = opts?.decryptLore ?? null;
+    this.activeClusterExpedition = Boolean(opts?.clusterExpedition);
+    this.activeSiegeFaction = opts?.siegeFaction ?? null;
+    this.activeHybridKey = opts?.hybridKey ?? null;
+    this.activeVaultKey = opts?.vaultKey ?? null;
+    this.activeDnaContract = Boolean(opts?.dnaContract);
     this.setChessTurnState(0, true);
     this.resetMatch(randomSeedHex(), JSON.stringify(ruleset, null, 2), scenario, null, null, null);
     this.switchTab("play");
@@ -3062,39 +3107,32 @@ class AltFTetraApp {
     });
   }
 
-  /** Renders Interactive 3D Galaxy Space Map + Focused Planet Regions Panel */
+  /** Renders Interactive 3D 19-Body Orrery + Focused Planet Regions Panel */
   private renderCampaignTree(): void {
-    const sectors = CAMPAIGN_PACKS[this.selectedPack];
-    const packStars = totalStarsInPack(this.selectedPack, this.campaignProgress);
-    const packPlanets = totalConqueredPlanetsInPack(this.selectedPack, this.campaignProgress);
-    const allPlanets =
-      totalConqueredPlanetsInPack("easy", this.campaignProgress) +
-      totalConqueredPlanetsInPack("normal", this.campaignProgress) +
-      totalConqueredPlanetsInPack("expert", this.campaignProgress);
+    const sectors = CAMPAIGN_THREATS[this.selectedThreat];
+    const threatStars = totalStarsInThreat(this.selectedThreat, this.campaignProgress);
+    const threatWorlds = totalConqueredWorldsOnThreat(this.selectedThreat, this.campaignProgress);
+    const allCanonicalWorlds = totalConqueredCanonicalWorlds(this.campaignProgress);
     const allStars = totalEarnedStars(this.campaignProgress);
 
-    const packLabelMap: Record<CampaignPackId, string> = {
-      easy: "A",
-      normal: "SS",
-      expert: "X",
-    };
+    const tMeta = THREAT_META[this.selectedThreat];
     const headerTitle = document.getElementById("campaign-header-title");
     if (headerTitle) {
-      headerTitle.textContent = `Galactic Conquest · ${packLabelMap[this.selectedPack]}`;
+      headerTitle.textContent = `Galactic Conquest · ${tMeta.name}`;
     }
     document.getElementById("campaign-total-stars")!.textContent =
-      `${packPlanets} / 101 Worlds · ★ ${packStars}`;
+      `${threatWorlds} / ${TOTAL_CANONICAL_WORLDS} Worlds · ★ ${threatStars}`;
     const menuPill = document.getElementById("menu-stars-pill");
-    if (menuPill) menuPill.textContent = `${allPlanets} / 303 Worlds · ★ ${allStars}`;
+    if (menuPill) menuPill.textContent = `${allCanonicalWorlds} / ${TOTAL_CANONICAL_WORLDS} Worlds · ★ ${allStars}`;
 
-    // Initialize 3D Galaxy Space renderer once
+    // Initialize 3D Galaxy Orrery renderer once
     if (!this.galaxy3d) {
       const cv = document.getElementById("galaxy-3d-canvas") as HTMLCanvasElement | null;
       if (cv) {
         this.galaxy3d = new Galaxy3DView(cv);
         this.galaxy3d.onSelectPlanet = (planetIdx) => {
           this.selectedSectorIdx = planetIdx;
-          const p = CAMPAIGN_PACKS[this.selectedPack][planetIdx];
+          const p = CAMPAIGN_THREATS[this.selectedThreat][planetIdx];
           if (p) this.selectedMissionId = p.missions[0].id;
           this.renderCampaignTree();
         };
@@ -3104,22 +3142,26 @@ class AltFTetraApp {
     const btnEasy = document.getElementById("btn-pack-easy")!;
     const btnNormal = document.getElementById("btn-pack-normal")!;
     const btnExpert = document.getElementById("btn-pack-expert")!;
-    btnEasy.classList.toggle("primary", this.selectedPack === "easy");
-    btnNormal.classList.toggle("primary", this.selectedPack === "normal");
-    btnExpert.classList.toggle("primary", this.selectedPack === "expert");
+    const btnZenith = document.getElementById("btn-pack-zenith");
+    btnEasy.classList.toggle("primary", this.selectedThreat === 1);
+    btnNormal.classList.toggle("primary", this.selectedThreat === 2);
+    btnExpert.classList.toggle("primary", this.selectedThreat === 3);
+    btnZenith?.classList.toggle("primary", this.selectedThreat === 4);
 
     if (!btnEasy.dataset.wired) {
       btnEasy.dataset.wired = "1";
-      const switchPack = (pack: CampaignPackId) => {
-        if (this.selectedPack === pack) return;
-        this.selectedPack = pack;
-        this.selectedSectorIdx = 0;
-        this.selectedMissionId = CAMPAIGN_PACKS[pack][0].missions[0].id;
+      const switchThreat = (threat: ThreatTier) => {
+        if (this.selectedThreat === threat) return;
+        this.selectedThreat = threat;
+        this.selectedPack = threatToPack(threat);
+        this.selectedSectorIdx = Math.min(this.selectedSectorIdx, CAMPAIGN_THREATS[threat].length - 1);
+        this.selectedMissionId = CAMPAIGN_THREATS[threat][this.selectedSectorIdx].missions[0].id;
         this.renderCampaignTree();
       };
-      btnEasy.addEventListener("click", () => switchPack("easy"));
-      btnNormal.addEventListener("click", () => switchPack("normal"));
-      btnExpert.addEventListener("click", () => switchPack("expert"));
+      btnEasy.addEventListener("click", () => switchThreat(1));
+      btnNormal.addEventListener("click", () => switchThreat(2));
+      btnExpert.addEventListener("click", () => switchThreat(3));
+      btnZenith?.addEventListener("click", () => switchThreat(4));
     }
 
     // Clean navigation bar (no cluttered P1-10..P91-100 buttons!): Prev/Next + Planet # jump + ★ Hyperion Star
@@ -3164,7 +3206,7 @@ class AltFTetraApp {
     jumpWrap.style.alignItems = "center";
     jumpWrap.style.gap = "6px";
     jumpWrap.style.marginLeft = "auto";
-    jumpWrap.innerHTML = `<span class="mono-sm">World (1–101):</span><input type="number" id="campaign-sector-jump" min="1" max="101" value="${this.selectedSectorIdx + 1}" style="width:62px;padding:3px 6px" />`;
+    jumpWrap.innerHTML = `<span class="mono-sm">World (1–${TOTAL_CANONICAL_WORLDS}):</span><input type="number" id="campaign-sector-jump" min="1" max="${TOTAL_CANONICAL_WORLDS}" value="${this.selectedSectorIdx + 1}" style="width:54px;padding:3px 6px" />`;
     tabsEl.appendChild(jumpWrap);
     const jumpInput = jumpWrap.querySelector<HTMLInputElement>("#campaign-sector-jump")!;
     jumpInput.addEventListener("change", () => {
@@ -3185,9 +3227,10 @@ class AltFTetraApp {
       selectedPlanet.missions[0];
     this.selectedMissionId = selectedMission.id;
 
-    // Render Focused Planet Header + 10 Invasion Region Nodes
-    const planetConquered = isPlanetConquered(this.selectedPack, selectedPlanet.number, this.campaignProgress);
-    const regionsCleared = countConqueredRegionsOnPlanet(this.selectedPack, selectedPlanet.number, this.campaignProgress);
+    // Render Focused Planet Header + Bespoke Surface Nodes
+    const planetConquered = isPlanetConqueredOnThreat(this.selectedThreat, selectedPlanet.number, this.campaignProgress);
+    const regionsCleared = countConqueredRegionsOnPlanet(this.selectedPack, selectedPlanet.number, this.campaignProgress, this.selectedThreat);
+    const totalRegions = Math.max(1, selectedPlanet.missions.length - 1);
     const globeEl = document.getElementById("cd-planet-graphic");
     if (globeEl) {
       globeEl.innerHTML = renderPlanetSvg(selectedPlanet.biome, selectedPlanet.accentColor, planetConquered, 56);
@@ -3196,12 +3239,12 @@ class AltFTetraApp {
     if (pNameEl) {
       pNameEl.textContent = selectedPlanet.isStar
         ? `★ ${selectedPlanet.planetName}${planetConquered ? " (CONQUERED)" : ""}`
-        : `Planet ${selectedPlanet.number}: ${selectedPlanet.planetName}${planetConquered ? " ★" : ""}`;
+        : `World ${selectedPlanet.number}: ${selectedPlanet.planetName}${planetConquered ? " ★" : ""}`;
     }
     const pSubEl = document.getElementById("cd-planet-sub");
     if (pSubEl) {
       const clusterTag = selectedPlanet.clusterName ? `${selectedPlanet.clusterName} · ` : "";
-      pSubEl.textContent = `${clusterTag}${selectedPlanet.subtitle} · ${regionsCleared}/9 Regions`;
+      pSubEl.textContent = `${clusterTag}${selectedPlanet.subtitle} · ${regionsCleared}/${totalRegions} Nodes`;
     }
 
     const regionsList = document.getElementById("planet-regions-list")!;
@@ -3332,7 +3375,11 @@ class AltFTetraApp {
   }
 
   private launchCampaignMission(mission: CampaignMission): void {
-    const rs = applyMegaCampaignModifiers(buildMissionRuleset(mission), loadCampaignMegaState());
+    const endSt = loadCampaignEndgameState();
+    const rs = applyPieceInfusion(
+      applyMegaCampaignModifiers(buildMissionRuleset(mission), loadCampaignMegaState()),
+      endSt.activeInfusionId
+    );
     const sc = buildMissionScenarioWithConquest(mission, this.campaignProgress);
     this.clearAllModeFlags();
     this.returnTab = "campaign";
@@ -7239,6 +7286,26 @@ class AltFTetraApp {
                 `Reached ${this.towerAltitude.toFixed(1)}m · Floor ${f.floor} (${f.name})`,
                 snap
               );
+            } else if (this.activeClusterExpedition) {
+              const est = loadCampaignEndgameState();
+              this.activeClusterExpedition = false;
+              if (est.expedition && est.expedition.active) {
+                est.expedition.hull = Math.max(0, est.expedition.hull - 1);
+                if (est.expedition.hull <= 0) {
+                  est.expedition = null;
+                  saveCampaignEndgameState(est);
+                  this.showCallout("HULL BREACHED · EXPEDITION LOST");
+                  this.openPostGameModal("EXPEDITION LOST", "Hull reached 0 — start a fresh Cluster run from Galactic Command.", snap);
+                } else {
+                  saveCampaignEndgameState(est);
+                  this.showCallout(`HULL DAMAGED (${est.expedition.hull}/${est.expedition.maxHull})`);
+                  this.openPostGameModal(
+                    "HULL DAMAGED",
+                    `Hull Integrity: ${est.expedition.hull}/${est.expedition.maxHull} remaining. Return to Galactic Command to retry Act ${est.expedition.act}.`,
+                    snap
+                  );
+                }
+              }
             } else if (!this.inMultiplayerMatch) {
               this.openPostGameModal("GAME OVER", this.ruleset.name, snap);
             }
@@ -7252,15 +7319,17 @@ class AltFTetraApp {
 
           if (this.activeMission) {
             const stars = evaluateMissionStars(this.activeMission, snap);
-            const prev = this.campaignProgress[this.activeMission.id];
-            this.campaignProgress[this.activeMission.id] = {
-              cleared: true,
-              stars: Math.max(prev?.stars ?? 0, stars),
-              bestTicks: prev ? Math.min(prev.bestTicks, snap.tick) : snap.tick,
-              bestScore: Math.max(prev?.bestScore ?? 0, snap.stats.score),
-            };
+            const isPure = loadCampaignMegaState().equippedRelics.length === 0;
+            recordMissionClearRetroactive(
+              this.campaignProgress,
+              this.activeMission,
+              stars,
+              snap.tick,
+              snap.stats.score,
+              isPure
+            );
             saveCampaignProgress(this.campaignProgress);
-            const starBadge = `${"★".repeat(stars)}${"☆".repeat(3 - stars)}`;
+            const starBadge = `${"★".repeat(stars)}${"☆".repeat(3 - stars)}${isPure ? " · PURE" : ""}`;
             recordChronicleEntry({
               timestamp: Date.now(),
               title: this.activeMission.title,
@@ -7314,6 +7383,69 @@ class AltFTetraApp {
             } else {
               this.openPostGameModal("TRY AGAIN", res.note, snap);
             }
+          } else if (this.activeClusterExpedition) {
+            const est = loadCampaignEndgameState();
+            this.activeClusterExpedition = false;
+            if (est.expedition && est.expedition.active) {
+              est.expedition.credits += 50;
+              if (est.expedition.act < 3) {
+                est.expedition.act = (est.expedition.act + 1) as 2 | 3;
+                saveCampaignEndgameState(est);
+                this.showCallout(`ACT CLEARED! +50cr · BLACK MARKET OPEN`);
+                this.openPostGameModal(
+                  `EXPEDITION ACT CLEARED`,
+                  `Earned +50 Credits (${est.expedition.credits}cr). Return to Campaign Command to spend Credits & deploy Act ${est.expedition.act}!`,
+                  snap
+                );
+              } else {
+                const cIdx = est.expedition.clusterIdx;
+                const asc = est.expedition.ascension;
+                est.clusterAscension[cIdx] = Math.max(est.clusterAscension[cIdx] ?? 0, asc);
+                est.expedition = null;
+                saveCampaignEndgameState(est);
+                this.showCallout(`CLUSTER EXPEDITION ASC-${asc} CONQUERED!`);
+                this.openPostGameModal(
+                  `EXPEDITION CONQUERED`,
+                  `${CLUSTER_NAMES[cIdx]} Ascension ${asc} cleared!`,
+                  snap
+                );
+              }
+            }
+          } else if (this.activeSiegeFaction) {
+            const est = loadCampaignEndgameState();
+            est.siegesRepelled += 1;
+            est.repelledDayByFaction[this.activeSiegeFaction] = Math.floor(Date.now() / 86_400_000);
+            saveCampaignEndgameState(est);
+            const fac = this.activeSiegeFaction.toUpperCase();
+            this.activeSiegeFaction = null;
+            this.showCallout(`${fac} SIEGE REPELLED!`);
+            this.openPostGameModal("SIEGE REPELLED", `Total Faction Sieges Repelled: ${est.siegesRepelled}`, snap);
+          } else if (this.activeHybridKey) {
+            const est = loadCampaignEndgameState();
+            if (!est.conqueredHybrids.includes(this.activeHybridKey)) {
+              est.conqueredHybrids.push(this.activeHybridKey);
+              saveCampaignEndgameState(est);
+            }
+            this.activeHybridKey = null;
+            this.showCallout(`HYBRID WORLD CONQUERED (${est.conqueredHybrids.length}/306)`);
+            this.openPostGameModal("TERRAFORMED HYBRID CONQUERED", `Hybrid Mastery: ${est.conqueredHybrids.length} / 306`, snap);
+          } else if (this.activeVaultKey) {
+            const est = loadCampaignEndgameState();
+            if (!est.solvedVaultPuzzles.includes(this.activeVaultKey)) {
+              est.solvedVaultPuzzles.push(this.activeVaultKey);
+              saveCampaignEndgameState(est);
+            }
+            const vKey = this.activeVaultKey;
+            this.activeVaultKey = null;
+            this.showCallout(`VAULT SOLVED (${est.solvedVaultPuzzles.length}/180)`);
+            this.openPostGameModal("CONSTRAINT VAULT SOLVED", `Solved ${vKey} · Vault Mastery: ${est.solvedVaultPuzzles.length} / 180`, snap);
+          } else if (this.activeDnaContract) {
+            const est = loadCampaignEndgameState();
+            est.dnaContractsCompleted += 1;
+            saveCampaignEndgameState(est);
+            this.activeDnaContract = false;
+            this.showCallout(`DNA CONTRACT COMPLETE (#${est.dnaContractsCompleted})`);
+            this.openPostGameModal("DNA CONTRACT COMPLETE", `Completed ${est.dnaContractsCompleted} Playstyle DNA Contracts!`, snap);
           } else if (this.expeditionPlanet && this.expeditionAct > 0 && this.expeditionAct < 3) {
             const nextAct = (this.expeditionAct + 1) as 2 | 3;
             const cfg = buildExpeditionActConfig(this.expeditionPlanet, nextAct, loadCampaignMegaState());
@@ -7361,11 +7493,20 @@ class AltFTetraApp {
     if (snap.sentinel) {
       bossPanel.style.display = "flex";
       const pct = Math.max(0, Math.min(100, (snap.sentinel.hp / Math.max(1, snap.sentinel.max_hp)) * 100));
-      document.getElementById("boss-name")!.textContent = snap.sentinel.name;
+      const stagger = snap.sentinel.stagger_ticks ?? 0;
+      const shMax = snap.sentinel.shield_max ?? 0;
+      const shHp = snap.sentinel.shield_hp ?? 0;
+      const shieldTag =
+        stagger > 0
+          ? ` ⚡ STAGGERED 2× (${(stagger / Math.max(1, this.ruleset.tick_rate_hz)).toFixed(1)}s)`
+          : shMax > 0
+            ? ` · 🛡 ${shHp}/${shMax}`
+            : "";
+      document.getElementById("boss-name")!.textContent = `${snap.sentinel.name}${shieldTag}`;
       (document.getElementById("boss-hp-fill") as HTMLElement).style.width = `${pct}%`;
       document.getElementById("boss-hp-text")!.textContent = `${snap.sentinel.hp}/${snap.sentinel.max_hp}`;
       const waveSec = (snap.sentinel.wave_timer / Math.max(1, this.ruleset.tick_rate_hz)).toFixed(1);
-      document.getElementById("boss-wave-text")!.textContent = `Wave ${waveSec}s`;
+      document.getElementById("boss-wave-text")!.textContent = stagger > 0 ? "STAGGERED" : `Wave ${waveSec}s`;
     } else {
       bossPanel.style.display = "none";
     }
@@ -7446,34 +7587,87 @@ app.start().then(() => {
     if (hStat) hStat.textContent = `${st.harvestedWorlds.length} harvested`;
 
     const facEl = document.getElementById("mega-factions-list");
+    const estNow = loadCampaignEndgameState();
+    const siegeCountEl = document.getElementById("endgame-siege-count");
+    if (siegeCountEl) siegeCountEl.textContent = `(${estNow.siegesRepelled} repelled)`;
     if (facEl) {
       const factions = computeRivalFactions(conqueredCount);
-      facEl.innerHTML = factions
-        .map((f) => `<div><strong>${f.name}</strong> (${f.controlledNodes} worlds) · Siege: ${f.siegeTarget}</div>`)
-        .join("");
+      const today = Math.floor(Date.now() / 86_400_000);
+      facEl.innerHTML = "";
+      for (const f of factions) {
+        const repelledToday = estNow.repelledDayByFaction[f.id] === today;
+        const row = document.createElement("div");
+        row.style.display = "flex";
+        row.style.justifyContent = "space-between";
+        row.style.alignItems = "center";
+        row.style.gap = "6px";
+        row.innerHTML = `<span><strong>${f.name}</strong> · Siege: ${f.siegeTarget}${repelledToday ? " ✓" : ""}</span>`;
+        const repelBtn = document.createElement("button");
+        repelBtn.type = "button";
+        repelBtn.className = `btn btn-sm ${repelledToday ? "" : "primary"}`;
+        repelBtn.textContent = repelledToday ? "Skirmish" : "Repel Siege";
+        repelBtn.addEventListener("click", () => {
+          const curEnd = loadCampaignEndgameState();
+          const enc = buildFactionSiegeDefense(
+            f.id as "lattice" | "chrono" | "cantilever",
+            f.siegeTarget,
+            loadCampaignMegaState(),
+            curEnd.activeInfusionId
+          );
+          app.startCustomCampaignScenario(enc.ruleset, enc.scenario, enc.label, { siegeFaction: f.id });
+        });
+        row.appendChild(repelBtn);
+        facEl.appendChild(row);
+      }
     }
 
     const relEl = document.getElementById("mega-relics-list");
+    const reactorBadge = document.getElementById("mega-reactor-badge");
+    const usage = computeReactorUsage(st.equippedRelics);
+    if (reactorBadge) {
+      const pureTag = st.equippedRelics.length === 0 ? " · PURE CONQUEST" : ` · ${st.equippedRelics.length}/4 CHIPS`;
+      reactorBadge.textContent = `(${usage.used}/${usage.capacity}P${pureTag})`;
+    }
     if (relEl) {
       relEl.innerHTML = "";
       for (const r of CAMPAIGN_RELICS) {
         const active = st.equippedRelics.includes(r.id);
+        const canEquip = canEquipRelic(st.equippedRelics, r.id);
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = `btn btn-sm ${active ? "primary" : ""}`;
-        btn.title = r.desc;
-        btn.textContent = `${active ? "✓ " : ""}${r.name}`;
+        if (r.corrupted) btn.style.borderColor = "#f43f5e";
+        btn.disabled = !active && !canEquip;
+        btn.title = `[${r.tag}] ${r.desc}`;
+        const pLabel = r.powerCost < 0 ? `+${Math.abs(r.powerCost)}P` : `${r.powerCost}P`;
+        btn.textContent = `${active ? "✓ " : ""}${r.name} (${pLabel})`;
         btn.addEventListener("click", () => {
           const cur = loadCampaignMegaState();
           if (cur.equippedRelics.includes(r.id)) {
             cur.equippedRelics = cur.equippedRelics.filter((id) => id !== r.id);
-          } else {
-            if (cur.equippedRelics.length >= 3) cur.equippedRelics.shift();
+            while (computeReactorUsage(cur.equippedRelics).used > computeReactorUsage(cur.equippedRelics).capacity) {
+              const idx = cur.equippedRelics.findIndex((id) => {
+                const def = CAMPAIGN_RELICS.find((c) => c.id === id);
+                return def && def.powerCost > 0;
+              });
+              if (idx < 0) break;
+              cur.equippedRelics.splice(idx, 1);
+            }
+          } else if (canEquipRelic(cur.equippedRelics, r.id)) {
             cur.equippedRelics.push(r.id);
+          } else {
+            uiToast.show("Reactor Power limit reached! Unequip a chip or slot a +2P Corrupted chip.", "warn");
+            return;
           }
           saveCampaignMegaState(cur);
           refreshMegaHub();
-          uiToast.show(`Relic Deck: ${cur.equippedRelics.length}/3 equipped`, "info");
+          const nextU = computeReactorUsage(cur.equippedRelics);
+          uiToast.show(
+            cur.equippedRelics.length === 0
+              ? "Pure Conquest Mode active (0 Chips)"
+              : `Reactor: ${nextU.used}/${nextU.capacity}P (${cur.equippedRelics.length}/4 Chips)`,
+            "info"
+          );
         });
         relEl.appendChild(btn);
       }
@@ -7483,13 +7677,208 @@ app.start().then(() => {
     if (ringEl) ringEl.textContent = String(st.dysonRing);
     const loreEl = document.getElementById("mega-lore-status");
     if (loreEl) {
+      const endSt = loadCampaignEndgameState();
       loreEl.textContent =
         st.decryptedLoreCount > 0
-          ? `Lore Decrypted: ${st.decryptedLoreCount}/${LORE_FRAGMENTS.length} · Latest: ${LORE_FRAGMENTS[(st.decryptedLoreCount - 1) % LORE_FRAGMENTS.length]}`
-          : `Lore Decrypted: 0 / ${LORE_FRAGMENTS.length}`;
+          ? `Lore: ${st.decryptedLoreCount}/${LORE_FRAGMENTS.length} · DNA Contracts: ${endSt.dnaContractsCompleted} · Latest: ${LORE_FRAGMENTS[(st.decryptedLoreCount - 1) % LORE_FRAGMENTS.length]}`
+          : `Lore: 0/${LORE_FRAGMENTS.length} · DNA Contracts: ${endSt.dnaContractsCompleted}`;
+    }
+
+    // Refresh Phase 3 & 4 UI Badges & Dropdowns
+    const endSt = loadCampaignEndgameState();
+    const tfBadge = document.getElementById("tf-mastery-badge");
+    if (tfBadge) tfBadge.textContent = `(${endSt.conqueredHybrids.length} / 306 Hybrids)`;
+    const vaultBadge = document.getElementById("vault-count-badge");
+    if (vaultBadge) vaultBadge.textContent = `${endSt.solvedVaultPuzzles.length}/180`;
+    const infDesc = document.getElementById("endgame-infusion-desc");
+    const infDef = PIECE_INFUSIONS.find((i) => i.id === endSt.activeInfusionId) ?? PIECE_INFUSIONS[0];
+    if (infDesc) infDesc.textContent = `${infDef.planetOrigin}: ${infDef.desc}`;
+
+    const expStatus = document.getElementById("exp-run-status");
+    const expMarket = document.getElementById("exp-market-bar");
+    if (expStatus && expMarket) {
+      if (endSt.expedition && endSt.expedition.active) {
+        const r = endSt.expedition;
+        expStatus.textContent = `ACTIVE: ${CLUSTER_NAMES[r.clusterIdx]} · Asc ${r.ascension} · Act ${r.act}/3 · Hull ${r.hull}/${r.maxHull} · ${r.credits}cr`;
+        expMarket.style.display = "flex";
+      } else {
+        const maxSum = endSt.clusterAscension.reduce((a, b) => a + b, 0);
+        expStatus.textContent = `No active run · Total Cluster Ascensions Cleared: ${maxSum}/120`;
+        expMarket.style.display = "none";
+      }
     }
   };
   refreshMegaHub();
+
+  // Populate Phase 3 & 4 Select Dropdowns once
+  const infSel = document.getElementById("endgame-infusion-select") as HTMLSelectElement | null;
+  if (infSel && infSel.options.length === 0) {
+    const curEnd = loadCampaignEndgameState();
+    for (const inf of PIECE_INFUSIONS) {
+      const opt = document.createElement("option");
+      opt.value = inf.id;
+      opt.textContent = `${inf.name} (${inf.planetOrigin})`;
+      if (inf.id === curEnd.activeInfusionId) opt.selected = true;
+      infSel.appendChild(opt);
+    }
+    infSel.addEventListener("change", () => {
+      const st = loadCampaignEndgameState();
+      st.activeInfusionId = infSel.value;
+      saveCampaignEndgameState(st);
+      refreshMegaHub();
+      uiToast.show(`Piece-Bag Infusion: ${infSel.options[infSel.selectedIndex]?.textContent ?? infSel.value}`, "info");
+    });
+  }
+
+  const expClusterSel = document.getElementById("exp-cluster-select") as HTMLSelectElement | null;
+  if (expClusterSel && expClusterSel.options.length === 0) {
+    const curEnd = loadCampaignEndgameState();
+    CLUSTER_NAMES.forEach((cn, i) => {
+      const opt = document.createElement("option");
+      opt.value = String(i);
+      opt.textContent = `C${i + 1}: ${cn} (Asc ${curEnd.clusterAscension[i] ?? 0}/20)`;
+      expClusterSel.appendChild(opt);
+    });
+  }
+
+  const tfHostSel = document.getElementById("tf-host-select") as HTMLSelectElement | null;
+  const tfGraftSel = document.getElementById("tf-graft-select") as HTMLSelectElement | null;
+  const vaultPlanetSel = document.getElementById("vault-planet-select") as HTMLSelectElement | null;
+  const worlds18 = CAMPAIGN_THREATS[1].slice(0, 18);
+  const curEndInit = loadCampaignEndgameState();
+  for (const [sel, defNum] of [
+    [tfHostSel, curEndInit.terraformHostNum],
+    [tfGraftSel, curEndInit.terraformGraftNum],
+    [vaultPlanetSel, curEndInit.vaultPlanetNum],
+  ] as const) {
+    if (sel && sel.options.length === 0) {
+      for (const w of worlds18) {
+        const opt = document.createElement("option");
+        opt.value = String(w.number);
+        opt.textContent = `${w.number}. ${w.planetName}`;
+        if (w.number === defNum) opt.selected = true;
+        sel.appendChild(opt);
+      }
+    }
+  }
+
+  // Phase 3A: Roguelike 3-Act Cluster Expeditions + Black Market
+  document.getElementById("btn-exp-start")?.addEventListener("click", () => {
+    const cIdx = Number((document.getElementById("exp-cluster-select") as HTMLSelectElement | null)?.value ?? 0);
+    const asc = Number((document.getElementById("exp-asc-input") as HTMLInputElement | null)?.value ?? 1);
+    const run = startClusterExpedition(cIdx, asc);
+    refreshMegaHub();
+    const curEnd = loadCampaignEndgameState();
+    const cfg = buildClusterExpeditionAct(run, loadCampaignMegaState(), curEnd.activeInfusionId);
+    app.startCustomCampaignScenario(cfg.ruleset, cfg.scenario, cfg.label, { clusterExpedition: true });
+  });
+
+  document.getElementById("btn-exp-continue")?.addEventListener("click", () => {
+    const curEnd = loadCampaignEndgameState();
+    if (!curEnd.expedition || !curEnd.expedition.active) return;
+    const cfg = buildClusterExpeditionAct(curEnd.expedition, loadCampaignMegaState(), curEnd.activeInfusionId);
+    app.startCustomCampaignScenario(cfg.ruleset, cfg.scenario, cfg.label, { clusterExpedition: true });
+  });
+
+  document.getElementById("btn-exp-trim-z")?.addEventListener("click", () => {
+    const st = loadCampaignEndgameState();
+    if (!st.expedition || st.expedition.bagTrimmedZ || st.expedition.credits < 40) {
+      uiToast.show("Need 40cr (or Z already trimmed).", "warn");
+      return;
+    }
+    st.expedition.credits -= 40;
+    st.expedition.bagTrimmedZ = true;
+    saveCampaignEndgameState(st);
+    refreshMegaHub();
+    uiToast.show("Black Market: Z-piece trimmed from your Expedition bag!", "ok");
+  });
+
+  document.getElementById("btn-exp-spin")?.addEventListener("click", () => {
+    const st = loadCampaignEndgameState();
+    if (!st.expedition || st.expedition.extraSpinMult || st.expedition.credits < 50) {
+      uiToast.show("Need 50cr (or already purchased).", "warn");
+      return;
+    }
+    st.expedition.credits -= 50;
+    st.expedition.extraSpinMult = true;
+    saveCampaignEndgameState(st);
+    refreshMegaHub();
+    uiToast.show("Black Market: +1 Spin Bonus Attack active for Expedition!", "ok");
+  });
+
+  document.getElementById("btn-exp-chrono")?.addEventListener("click", () => {
+    const st = loadCampaignEndgameState();
+    if (!st.expedition || st.expedition.bonusChrono || st.expedition.credits < 50) {
+      uiToast.show("Need 50cr (or already purchased).", "warn");
+      return;
+    }
+    st.expedition.credits -= 50;
+    st.expedition.bonusChrono = true;
+    saveCampaignEndgameState(st);
+    refreshMegaHub();
+    uiToast.show("Black Market: Chrono-Fork enabled for Expedition!", "ok");
+  });
+
+  // Phase 4A: Planetary Terraforming Lab (306 Dual-Biome Hybrids + PvP Export)
+  document.getElementById("btn-tf-deploy")?.addEventListener("click", () => {
+    const hostNum = Number(tfHostSel?.value ?? 2);
+    const graftNum = Number(tfGraftSel?.value ?? 4);
+    const st = loadCampaignEndgameState();
+    st.terraformHostNum = hostNum;
+    st.terraformGraftNum = graftNum;
+    saveCampaignEndgameState(st);
+    const hyb = buildTerraformedHybrid(hostNum, graftNum, loadCampaignMegaState(), st.activeInfusionId);
+    app.startCustomCampaignScenario(hyb.ruleset, hyb.scenario, hyb.label, { hybridKey: hyb.hybridKey });
+  });
+
+  document.getElementById("btn-tf-export-pvp")?.addEventListener("click", () => {
+    const hostNum = Number(tfHostSel?.value ?? 2);
+    const graftNum = Number(tfGraftSel?.value ?? 4);
+    const st = loadCampaignEndgameState();
+    const hyb = buildTerraformedHybrid(hostNum, graftNum, loadCampaignMegaState(), st.activeInfusionId);
+    void navigator.clipboard?.writeText(JSON.stringify(hyb.ruleset, null, 2)).catch(() => {});
+    uiToast.show(`Copied ${hyb.ruleset.name} JSON for Multiplayer / Ruleset Studio!`, "ok");
+  });
+
+  // Phase 4B: 180-Puzzle Constraint Vault & Phase 4D: DNA Personal Contract
+  document.getElementById("btn-vault-launch")?.addEventListener("click", () => {
+    const pNum = Number(vaultPlanetSel?.value ?? 1);
+    const tier = Number((document.getElementById("vault-tier-input") as HTMLInputElement | null)?.value ?? 1);
+    const st = loadCampaignEndgameState();
+    st.vaultPlanetNum = pNum;
+    st.vaultTierIdx = tier;
+    saveCampaignEndgameState(st);
+    const puz = buildConstraintVaultPuzzle(pNum, tier);
+    app.startCustomCampaignScenario(puz.ruleset, puz.scenario, puz.label, { vaultKey: puz.puzzleKey });
+  });
+
+  document.getElementById("btn-dna-contract")?.addEventListener("click", () => {
+    const st = loadCampaignEndgameState();
+    const c = buildDnaPersonalContract(loadCampaignMegaState(), st.activeInfusionId);
+    uiToast.show(`DNA Contract: ${c.focusDesc}`, "info");
+    app.startCustomCampaignScenario(c.ruleset, c.scenario, c.label, { dnaContract: true });
+  });
+
+  // Phase 4C: Seed-Shareable Axis-Capped Dyson Sphere
+  document.getElementById("btn-dyson-copy-seed")?.addEventListener("click", () => {
+    const st = loadCampaignMegaState();
+    const code = encodeDysonSeed(st.dysonRing, 9001 + st.dysonRing * 7919);
+    void navigator.clipboard?.writeText(code).catch(() => {});
+    const inp = document.getElementById("dyson-seed-input") as HTMLInputElement | null;
+    if (inp) inp.value = code;
+    uiToast.show(`Copied Dyson Seed ${code}!`, "ok");
+  });
+
+  document.getElementById("btn-dyson-load-seed")?.addEventListener("click", () => {
+    const inp = document.getElementById("dyson-seed-input") as HTMLInputElement | null;
+    const built = buildDysonRingFromSeed(inp?.value ?? "", loadCampaignMegaState());
+    if (!built) {
+      uiToast.show("Invalid Dyson seed (expected DYSON-R1-...).", "warn");
+      return;
+    }
+    uiToast.show(`Loaded ${built.seedCode} · ${built.tierInfo.tier} (~${built.tierInfo.clearRatePct}% clear)`, "ok");
+    app.startCustomCampaignScenario(built.ruleset, null, built.label, { dysonRing: built.ring });
+  });
 
   document.querySelectorAll<HTMLButtonElement>("[data-mega-reality]").forEach((btn) => {
     btn.addEventListener("click", () => {

@@ -93,13 +93,14 @@ export class Galaxy3DView {
     this.clusterHubs = [];
     if (this.sectors.length === 0) return;
 
+    // 19-Body 3D Orbital Orrery: 6 Star Cluster Rings (3 Worlds each) + Hyperion Zenith Star
     const clusterDefs: { name: string; angle: number; radius: number; y: number; color: string }[] = [
-      { name: "Inner Core Systems", angle: 0, radius: 640, y: -40, color: "#60a5fa" },
-      { name: "Thermal & Seismic Belt", angle: Math.PI / 3, radius: 740, y: 120, color: "#f97316" },
-      { name: "Cryo & Bio Rim", angle: (2 * Math.PI) / 3, radius: 760, y: -110, color: "#4ade80" },
-      { name: "Shadow & Chrono Rift", angle: Math.PI, radius: 780, y: 140, color: "#a855f7" },
-      { name: "Geometric Foundry", angle: (4 * Math.PI) / 3, radius: 740, y: -90, color: "#38bdf8" },
-      { name: "Hyper-Spin Frontier", angle: (5 * Math.PI) / 3, radius: 760, y: 100, color: "#f472b6" },
+      { name: "Inner Core Systems", angle: 0, radius: 360, y: -35, color: "#60a5fa" },
+      { name: "Thermal & Seismic Belt", angle: Math.PI / 3, radius: 420, y: 70, color: "#f97316" },
+      { name: "Cryo & Bio Rim", angle: (2 * Math.PI) / 3, radius: 440, y: -65, color: "#4ade80" },
+      { name: "Shadow & Chrono Rift", angle: Math.PI, radius: 460, y: 80, color: "#a855f7" },
+      { name: "Geometric Foundry", angle: (4 * Math.PI) / 3, radius: 430, y: -55, color: "#38bdf8" },
+      { name: "Hyper-Spin Frontier", angle: (5 * Math.PI) / 3, radius: 460, y: 65, color: "#f472b6" },
     ];
 
     const hubMap = new Map<string, Vec3>();
@@ -117,8 +118,8 @@ export class Galaxy3DView {
     for (let i = 0; i < this.sectors.length; i++) {
       const sec = this.sectors[i];
       if (sec.isStar || sec.biome === "solaris") {
-        // Ultimate Star blazes at the Galactic Zenith!
-        this.positions.push({ x: 0, y: 340, z: 0 });
+        // Hyperion Apex Star blazes at the Galactic Zenith!
+        this.positions.push({ x: 0, y: 240, z: 0 });
         continue;
       }
       const cname = sec.clusterName ?? "Inner Core Systems";
@@ -126,14 +127,14 @@ export class Galaxy3DView {
       const localIdx = clusterCounts.get(cname) ?? 0;
       clusterCounts.set(cname, localIdx + 1);
 
-      // Well-spaced golden-angle 3D orbital shell around each star cluster hub
-      const golden = localIdx * 2.3999632297;
-      const shellR = 135 + Math.sqrt(localIdx) * 68;
-      const elev = Math.sin(localIdx * 1.15) * 115;
+      // Clean 3-body triangular orbital ring around each cluster hub
+      const orbitAngle = (localIdx * (Math.PI * 2)) / 3 + 0.35;
+      const orbitR = 115;
+      const elev = (localIdx - 1) * 48;
       this.positions.push({
-        x: hub.x + Math.cos(golden) * shellR,
+        x: hub.x + Math.cos(orbitAngle) * orbitR,
         y: hub.y + elev,
-        z: hub.z + Math.sin(golden) * shellR,
+        z: hub.z + Math.sin(orbitAngle) * orbitR,
       });
     }
   }

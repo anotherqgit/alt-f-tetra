@@ -16,6 +16,9 @@ struct SentinelSnapshot {
     phase_idx: usize,
     wave_timer: u32,
     wave_interval: u32,
+    shield_hp: u32,
+    shield_max: u32,
+    stagger_ticks: u32,
 }
 
 #[derive(Serialize)]
@@ -476,6 +479,9 @@ impl WasmGame {
             phase_idx: b.phase_idx,
             wave_timer: b.wave_timer,
             wave_interval: b.wave_interval,
+            shield_hp: b.shield_hp,
+            shield_max: b.config.shield_max,
+            stagger_ticks: b.stagger_ticks,
         });
 
         let snap = RenderSnapshot {

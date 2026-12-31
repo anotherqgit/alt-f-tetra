@@ -132,6 +132,8 @@ pub fn breed_rulesets(
         }
     }
 
+    enforce_orthogonal_axis_caps(&mut child);
+
     child.name = format!("Darwinian Gen-{generation} #{:04x}", (mutation_seed & 0xFFFF) as u16);
     child.validate().map_err(|e| format!("{e}"))?;
 
@@ -145,4 +147,89 @@ pub fn breed_rulesets(
             mutations_applied: mutations,
         },
     })
+}
+
+/// Enforces orthogonal mutator axis caps so Darwinian evolution never creates unreadable visual soup:
+/// - Geometry axis (max 1): non-standard topology vs split_column
+/// - Physics axis (max 1): cantilever_physics vs cascade_gravity vs slippery_floor
+/// - Visibility axis (max 1): invisible_after_ticks vs info_warfare vs flip_board_every_n_pieces
+/// - Economy/Combat axis (max 2): circuit_stacker, piece_economy, chrono_fork_enabled, nexus_well
+/// - Global cap: at most 3 active major mutators total.
+pub fn enforce_orthogonal_axis_caps(rs: &mut Ruleset) {
+    let m = &mut rs.mechanics;
+
+    // 1. Geometry (max 1)
+    if m.topology != BoardTopology::Standard {
+        m.split_column = None;
+        m.wrap_x = matches!(
+            m.topology,
+            BoardTopology::Cylinder | BoardTopology::Mobius | BoardTopology::Torus
+        );
+    }
+
+    // 2. Physics (max 1)
+    if m.cantilever_physics {
+        m.cascade_gravity = false;
+        m.slippery_floor = false;
+    } else if m.cascade_gravity {
+        m.slippery_floor = false;
+    }
+
+    // 3. Visibility / Cognitive (max 1)
+    if m.invisible_after_ticks > 0 {
+        m.info_warfare = false;
+        m.flip_board_every_n_pieces = 0;
+    } else if m.info_warfare {
+        m.flip_board_every_n_pieces = 0;
+    }
+
+    // 4. Economy / Combat (max 2)
+    let mut econ_active = 0u8;
+    for flag in [
+        &mut m.circuit_stacker,
+        &mut m.chrono_fork_enabled,
+        &mut m.piece_economy,
+        &mut m.nexus_well,
+    ] {
+        if *flag {
+            econ_active += 1;
+            if econ_active > 2 {
+                *flag = false;
+            }
+        }
+    }
+
+    // 5. Global complexity budget (max 3 active major mutators total)
+    let mut budget = 3u8;
+    if m.topology != BoardTopology::Standard {
+        budget = budget.saturating_sub(1);
+    }
+    if m.cantilever_physics {
+        if budget > 0 {
+            budget -= 1;
+        } else {
+            m.cantilever_physics = false;
+        }
+    }
+    if m.info_warfare {
+        if budget > 0 {
+            budget -= 1;
+        } else {
+            m.info_warfare = false;
+        }
+    }
+    for flag in [
+        &mut m.circuit_stacker,
+        &mut m.chrono_fork_enabled,
+        &mut m.piece_economy,
+        &mut m.nexus_well,
+    ] {
+        if *flag {
+            if budget > 0 {
+                budget -= 1;
+            } else {
+                *flag = false;
+            }
+        }
+    }
 }

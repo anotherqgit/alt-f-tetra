@@ -168,3 +168,106 @@ fn bot_bfs_full_physics_pathfinder_finds_exact_placements() {
     assert!(placements.len() >= 10);
     assert!(placements.iter().all(|p| !p.input_path.is_empty()));
 }
+
+#[test]
+fn phase2_vm_opcodes_reactive_boss_shield_and_genome_axis_caps() {
+    use alt_f_tetra_core::{
+        enforce_orthogonal_axis_caps, execute_program, BoardTopology, MechanicsProgram,
+        ScenarioConfig, SentinelConfig, SentinelPhase, ShieldBreakRule, VmEffects, VmOp,
+        VmRegisters, VmTrigger,
+    };
+
+    // 1. New VM opcodes execute deterministically
+    let prog = MechanicsProgram {
+        name: "Phase2Opcodes".into(),
+        trigger: VmTrigger::OnLineClear,
+        max_fuel: 32,
+        ops: vec![
+            VmOp::PushConst { val: 2 },
+            VmOp::EmitClearBottomRow,
+            VmOp::PushConst { val: 3 },
+            VmOp::EmitHealGarbage,
+            VmOp::PushConst { val: 4 },
+            VmOp::EmitShieldPending,
+            VmOp::PushConst { val: 7 },
+            VmOp::EmitBossDamage,
+        ],
+    };
+    let mut eff = VmEffects::default();
+    execute_program(&prog, &VmRegisters::default(), &mut eff);
+    assert_eq!(eff.clear_bottom_rows, 2);
+    assert_eq!(eff.heal_garbage, 3);
+    assert_eq!(eff.shield_pending, 4);
+    assert_eq!(eff.bonus_boss_damage, 7);
+
+    // 2. Genome orthogonal axis caps prevent visual soup (<= 3 major mutators)
+    let mut rs = standard_ruleset();
+    rs.mechanics.topology = BoardTopology::Mobius;
+    rs.mechanics.split_column = Some(5);
+    rs.mechanics.cantilever_physics = true;
+    rs.mechanics.cascade_gravity = true;
+    rs.mechanics.slippery_floor = true;
+    rs.mechanics.invisible_after_ticks = 90;
+    rs.mechanics.info_warfare = true;
+    rs.mechanics.circuit_stacker = true;
+    rs.mechanics.chrono_fork_enabled = true;
+    rs.mechanics.piece_economy = true;
+    rs.mechanics.nexus_well = true;
+    enforce_orthogonal_axis_caps(&mut rs);
+    assert!(rs.mechanics.split_column.is_none());
+    assert!(rs.mechanics.wrap_x);
+    assert!(!rs.mechanics.cascade_gravity);
+    assert!(!rs.mechanics.slippery_floor);
+    assert!(!rs.mechanics.info_warfare);
+    let econ_count = [
+        rs.mechanics.circuit_stacker,
+        rs.mechanics.chrono_fork_enabled,
+        rs.mechanics.piece_economy,
+        rs.mechanics.nexus_well,
+    ]
+    .into_iter()
+    .filter(|&b| b)
+    .count();
+    assert!(econ_count <= 1); // Topology (1) + Cantilever (1) + at most 1 Econ = 3 max!
+
+    // 3. Sentinel Shield-Break -> Stagger + Phase Topology Shift
+    let scenario = ScenarioConfig {
+        initial_board: vec![],
+        fixed_queue: vec![],
+        boss: Some(SentinelConfig {
+            name: "Orbital Shield Test".into(),
+            max_hp: 20,
+            spin_damage_mult: 2,
+            only_difficult_damages: false,
+            on_b2b_break_lines: 0,
+            shield_max: 4,
+            shield_break_rule: ShieldBreakRule::AnyDifficult,
+            stagger_duration_ticks: 120,
+            margin_ticks: 600,
+            boss_vm_programs: vec![],
+            phases: vec![
+                SentinelPhase {
+                    hp_threshold: 20,
+                    interval_ticks: 60,
+                    attack_lines: 2,
+                    messiness: None,
+                    phase_topology: None,
+                },
+                SentinelPhase {
+                    hp_threshold: 10,
+                    interval_ticks: 45,
+                    attack_lines: 3,
+                    messiness: None,
+                    phase_topology: Some(BoardTopology::Mobius),
+                },
+            ],
+        }),
+        tetrio_rngex_seed: None,
+    };
+    let mut gs = GameState::new_with_scenario(standard_ruleset(), [17u8; 32], Some(scenario)).unwrap();
+    let boss = gs.sentinel.as_mut().unwrap();
+    assert_eq!(boss.shield_hp, 4);
+    boss.hp = 9;
+    let next_topo = boss.update_phase();
+    assert_eq!(next_topo, Some(BoardTopology::Mobius));
+}

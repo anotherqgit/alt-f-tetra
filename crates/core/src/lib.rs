@@ -29,7 +29,7 @@ pub use engine::{
     PieceEconomyState, SimEvent, SpinKind,
 };
 pub use fixed::Fixed16;
-pub use genome::{breed_rulesets, EvolvedRuleset, GenomeLineage};
+pub use genome::{breed_rulesets, enforce_orthogonal_axis_caps, EvolvedRuleset, GenomeLineage};
 pub use input::{HandlingConfig, InputFrame, InputTranslator, RawInputState};
 pub use kicks::RotationDir;
 pub use mechanics_vm::{execute_program, MechanicsProgram, VmEffects, VmOp, VmRegisters, VmTrigger};
@@ -44,7 +44,7 @@ pub use ruleset::{
     LockResetMode, MechanicsConfig, PassthroughMode, PieceDef, RandomizerConfig, RotationConfig,
     Ruleset, RulesetError, ScoreTable, SpinDetectionMode, WinCondition,
 };
-pub use scenario::{ScenarioConfig, SentinelConfig, SentinelPhase, SentinelState};
+pub use scenario::{ScenarioConfig, SentinelConfig, SentinelPhase, SentinelState, ShieldBreakRule};
 pub use solver::{synthesize_puzzle, PuzzleSynthesisSpec, SynthesizedPlacement, SynthesizedPuzzle};
 pub use state_dag::{StateDag, StateNode, StateNodeId, StateNodeMeta};
 pub use zk_receipt::{

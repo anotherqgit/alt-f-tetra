@@ -982,26 +982,23 @@
         <div class="screen-shell">
           <header class="screen-header">
             <button class="btn btn-sm" data-goto="menu">← Menu</button>
-            <h2 id="campaign-header-title">Galactic Conquest · A</h2>
+            <h2 id="campaign-header-title">Galactic Conquest · Orbit I</h2>
             <div class="btn-row" style="margin:0;align-items:center;flex-wrap:wrap">
-              <button class="btn btn-sm primary" id="btn-pack-easy" title="A: Casual to Intermediate (~0.8–1.3 PPS)">A</button>
-              <button class="btn btn-sm" id="btn-pack-normal" title="SS: Strong Competitive (~1.6–2.6 PPS)">SS</button>
-              <button class="btn btn-sm" id="btn-pack-expert" title="X: Grandmaster (~3.0–4.5+ PPS)">X</button>
-              <button class="btn btn-sm" id="btn-camp-unlock-all" title="Unlock all campaign worlds & regions">Unlock All</button>
+              <button class="btn btn-sm primary" id="btn-pack-easy" title="Orbit I: A-Rank (~0.8–1.4 PPS)">Orbit I</button>
+              <button class="btn btn-sm" id="btn-pack-normal" title="Siege II: SS-Rank (~1.6–2.6 PPS)">Siege II</button>
+              <button class="btn btn-sm" id="btn-pack-expert" title="Singularity III: X-Rank (~2.8–4.0 PPS)">Singularity III</button>
+              <button class="btn btn-sm" id="btn-pack-zenith" title="Zenith IV: X+ Beyond Hardest (Retroactively clears I–III!)">Zenith IV</button>
+              <button class="btn btn-sm" id="btn-camp-unlock-all" title="Unlock all 19 canonical worlds & regions">Unlock All</button>
               <button class="btn btn-sm primary" id="btn-camp-next-unconquered" title="Jump directly to the next unconquered region">Next Unconquered →</button>
-              <span class="pill" id="campaign-total-stars">0 / 300 Worlds · ★ 0</span>
+              <span class="pill" id="campaign-total-stars">0 / 19 Worlds · ★ 0</span>
             </div>
           </header>
 
           <div class="rank-legend-bar" id="campaign-rank-legend">
-            <span><strong>Rank Guide:</strong></span>
-            <span><code>A</code> = Casual/Intermediate (~0.8–1.3 PPS)</span>
+            <span><strong>Unified 18+1 Galaxy:</strong></span>
+            <span><code>Orbit I</code> → <code>Zenith IV</code> (Higher Threat clears retroactively award lower-tier ★!)</span>
             <span>·</span>
-            <span><code>SS</code> = Strong Competitive (~1.6–2.6 PPS)</span>
-            <span>·</span>
-            <span><code>X</code> = Grandmaster (~3.0–4.5+ PPS)</span>
-            <span>·</span>
-            <span style="color:#fde047"><code>★ Hyperion Star</code> = Beyond Hardest</span>
+            <span style="color:#fde047"><code>★ Hyperion Star</code> = 4-Phase Multi-Topology Zenith</span>
             <span style="margin-left:auto;display:inline-flex;gap:4px" id="camp-filter-bar">
               <button class="btn btn-sm primary" data-camp-filter="all">All</button>
               <button class="btn btn-sm" data-camp-filter="unconquered">Unconquered</button>
@@ -1049,49 +1046,93 @@
             </div>
           </div>
 
-          <!-- Campaign Mega-Update Hub: Fractured Realities, Rival Factions, VM Relics, Echo Nemesis, Supply Drops, Signal Decryption & Dyson Sphere -->
+          <!-- Unified Galactic Command Hub (Phases 1–4): Piece Forge, Faction Sieges, Reactor VM Chips, Cluster Expeditions, Terraforming & 180-Puzzle Vault -->
           <details class="card campaign-mega-hub" id="campaign-mega-hub" open>
             <summary style="cursor:pointer;font-weight:700;display:flex;justify-content:space-between;align-items:center">
-              <span>Galactic Command · Realities, Factions, VM Relics &amp; Hyperion Dyson Sphere</span>
+              <span>Galactic Command · Forge, Factions, Reactor Chips, Expeditions, Terraforming &amp; Dyson Endgame</span>
               <span class="mono-sm" id="mega-reality-badge">REALITY: NEWTONIAN</span>
             </summary>
             <div class="mega-hub-grid">
               <div class="mega-box">
-                <h4>1. Fractured Timeline Realities</h4>
+                <h4>1. Piece-Bag Forge &amp; Realities</h4>
+                <div class="btn-row" style="margin:4px 0;flex-wrap:wrap;align-items:center">
+                  <label class="mono-sm" for="endgame-infusion-select">Infusion:</label>
+                  <select id="endgame-infusion-select" style="flex:1;min-width:140px;padding:3px 6px;font-size:11px"></select>
+                </div>
+                <div class="mono-sm" id="endgame-infusion-desc" style="opacity:0.85;margin-bottom:6px">Unmodified 7-bag (Pure).</div>
                 <div class="btn-row" style="margin:4px 0;flex-wrap:wrap">
-                  <button type="button" class="btn btn-sm primary" data-mega-reality="newtonian">Newtonian Sector</button>
-                  <button type="button" class="btn btn-sm" data-mega-reality="rift">Non-Euclidean Rift</button>
-                  <button type="button" class="btn btn-sm" data-mega-reality="singularity">Entropy Singularity</button>
-                </div>
-                <div class="btn-row" style="margin:6px 0 0 0;flex-wrap:wrap">
-                  <button type="button" class="btn btn-sm" id="btn-mega-harvest">Harvest Selected World (+Relic Power)</button>
-                  <span class="mono-sm" id="mega-harvest-status">0 harvested</span>
+                  <button type="button" class="btn btn-sm primary" data-mega-reality="newtonian">Newtonian</button>
+                  <button type="button" class="btn btn-sm" data-mega-reality="rift">Möbius Rift</button>
+                  <button type="button" class="btn btn-sm" data-mega-reality="singularity">Singularity</button>
+                  <button type="button" class="btn btn-sm" id="btn-mega-harvest" title="Overclock selected world">Overclock</button>
+                  <span class="mono-sm" id="mega-harvest-status">0 overclocked</span>
                 </div>
               </div>
 
               <div class="mega-box">
-                <h4>2. Living Rival AI Factions</h4>
-                <div id="mega-factions-list" class="mono-sm" style="display:flex;flex-direction:column;gap:4px"></div>
+                <h4>2. Living Rival AI Factions <span class="mono-sm" id="endgame-siege-count">(0 repelled)</span></h4>
+                <div id="mega-factions-list" class="mono-sm" style="display:flex;flex-direction:column;gap:5px"></div>
               </div>
 
               <div class="mega-box">
-                <h4>3. Campaign VM Relic Deck (Max 3)</h4>
+                <h4>3. Reactor VM Chip Deck <span class="mono-sm" id="mega-reactor-badge">(0/6P · PURE)</span></h4>
                 <div id="mega-relics-list" style="display:flex;flex-wrap:wrap;gap:5px"></div>
               </div>
 
               <div class="mega-box">
-                <h4>4. Special Operations &amp; Endgame</h4>
-                <div class="btn-row" style="margin:4px 0;flex-wrap:wrap">
-                  <button type="button" class="btn btn-sm primary" id="btn-mega-nemesis">Echo Nemesis Boss</button>
-                  <button type="button" class="btn btn-sm" id="btn-mega-decrypt">Decrypt Signal Puzzle</button>
-                  <button type="button" class="btn btn-sm primary" id="btn-mega-dyson">Dyson Sphere Ring #<span id="mega-dyson-ring">1</span></button>
+                <h4>4. 3-Act Roguelike Expeditions (Asc 1–20)</h4>
+                <div class="btn-row" style="margin:4px 0;flex-wrap:wrap;align-items:center">
+                  <select id="exp-cluster-select" style="flex:1;min-width:130px;padding:3px 6px;font-size:11px"></select>
+                  <input type="number" id="exp-asc-input" min="1" max="20" value="1" style="width:52px;padding:3px 6px;font-size:11px" title="Ascension Level (1–20)" />
+                  <button type="button" class="btn btn-sm primary" id="btn-exp-start">Launch Run</button>
                 </div>
-                <div class="btn-row" style="margin:6px 0 0 0;flex-wrap:wrap">
-                  <button type="button" class="btn btn-sm" id="btn-mega-send-drop">Send Supply Drop</button>
-                  <input id="mega-drop-input" placeholder="Paste DROP-... code" style="flex:1;min-width:120px;padding:3px 6px;font-size:11px" />
+                <div class="mono-sm" id="exp-run-status" style="margin:4px 0">No active run · Select Cluster &amp; Ascension</div>
+                <div class="btn-row" id="exp-market-bar" style="margin:4px 0;flex-wrap:wrap;display:none">
+                  <button type="button" class="btn btn-sm primary" id="btn-exp-continue">Deploy Next Act →</button>
+                  <button type="button" class="btn btn-sm" id="btn-exp-trim-z" title="Remove Z-piece for this run">Trim Z (40cr)</button>
+                  <button type="button" class="btn btn-sm" id="btn-exp-spin" title="+1 Spin Bonus Attack for this run">+Spin (50cr)</button>
+                  <button type="button" class="btn btn-sm" id="btn-exp-chrono" title="Enable Chrono-Fork for this run">Chrono (50cr)</button>
+                </div>
+              </div>
+
+              <div class="mega-box">
+                <h4>5. Planetary Terraforming Lab <span class="mono-sm" id="tf-mastery-badge">(0 / 306 Hybrids)</span></h4>
+                <div class="btn-row" style="margin:4px 0;flex-wrap:wrap;align-items:center">
+                  <select id="tf-host-select" style="flex:1;min-width:100px;padding:3px 5px;font-size:11px" title="Host World (Board & Core Law)"></select>
+                  <span class="mono-sm">×</span>
+                  <select id="tf-graft-select" style="flex:1;min-width:100px;padding:3px 5px;font-size:11px" title="Graft World (Secondary Law)"></select>
+                </div>
+                <div class="btn-row" style="margin:4px 0;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm primary" id="btn-tf-deploy">Deploy Hybrid</button>
+                  <button type="button" class="btn btn-sm" id="btn-tf-export-pvp" title="Copy Terraformed Hybrid Ruleset JSON for Multiplayer / Ruleset Studio">Copy PvP Ruleset JSON</button>
+                </div>
+              </div>
+
+              <div class="mega-box">
+                <h4>6. 180-Puzzle Vault, DNA &amp; Dyson Sphere</h4>
+                <div class="btn-row" style="margin:4px 0;flex-wrap:wrap;align-items:center">
+                  <select id="vault-planet-select" style="flex:1;min-width:100px;padding:3px 5px;font-size:11px"></select>
+                  <input type="number" id="vault-tier-input" min="1" max="10" value="1" style="width:48px;padding:3px 5px;font-size:11px" title="Vault Puzzle # (1–10)" />
+                  <button type="button" class="btn btn-sm primary" id="btn-vault-launch">Vault Puzzle</button>
+                  <span class="mono-sm" id="vault-count-badge">0/180</span>
+                </div>
+                <div class="btn-row" style="margin:4px 0;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm" id="btn-dna-contract">DNA Contract</button>
+                  <button type="button" class="btn btn-sm" id="btn-mega-nemesis">Echo Nemesis</button>
+                  <button type="button" class="btn btn-sm" id="btn-mega-decrypt">Lore Signal</button>
+                  <button type="button" class="btn btn-sm primary" id="btn-mega-dyson">Dyson #<span id="mega-dyson-ring">1</span></button>
+                </div>
+                <div class="btn-row" style="margin:4px 0;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm" id="btn-dyson-copy-seed">Copy Dyson Seed</button>
+                  <input id="dyson-seed-input" placeholder="DYSON-R1-..." style="flex:1;min-width:100px;padding:3px 6px;font-size:11px" />
+                  <button type="button" class="btn btn-sm" id="btn-dyson-load-seed">Load</button>
+                </div>
+                <div class="btn-row" style="margin:4px 0;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm" id="btn-mega-send-drop">Supply Drop</button>
+                  <input id="mega-drop-input" placeholder="Paste DROP-... code" style="flex:1;min-width:100px;padding:3px 6px;font-size:11px" />
                   <button type="button" class="btn btn-sm" id="btn-mega-claim-drop">Claim</button>
                 </div>
-                <p class="status-msg mono-sm" id="mega-lore-status" style="margin:6px 0 0 0">Lore Decrypted: 0 / 5</p>
+                <p class="status-msg mono-sm" id="mega-lore-status" style="margin:4px 0 0 0">Lore: 0/6 · DNA Contracts: 0</p>
               </div>
             </div>
           </details>

@@ -69,11 +69,22 @@ export interface Ruleset {
   mechanics?: Record<string, unknown>;
 }
 
+export type ShieldBreakRule =
+  | "any_difficult"
+  | "spins_only"
+  | "quads_only"
+  | "bombs_or_cascade"
+  | "hot_zone"
+  | "circuit_or_blueprint"
+  | "cross_well_or_nexus"
+  | "seam_or_b2b";
+
 export interface SentinelPhase {
   hp_threshold: number;
   interval_ticks: number;
   attack_lines: number;
   messiness?: number;
+  phase_topology?: "standard" | "cylinder" | "mobius" | "cross_well" | "torus";
 }
 
 export interface SentinelConfig {
@@ -82,6 +93,11 @@ export interface SentinelConfig {
   spin_damage_mult?: number;
   only_difficult_damages?: boolean;
   on_b2b_break_lines?: number;
+  shield_max?: number;
+  shield_break_rule?: ShieldBreakRule;
+  stagger_duration_ticks?: number;
+  margin_ticks?: number;
+  boss_vm_programs?: Record<string, unknown>[];
   phases: SentinelPhase[];
 }
 
@@ -99,6 +115,9 @@ export interface SentinelSnapshot {
   phase_idx: number;
   wave_timer: number;
   wave_interval: number;
+  shield_hp?: number;
+  shield_max?: number;
+  stagger_ticks?: number;
 }
 
 export interface ActivePiece {
@@ -324,6 +343,12 @@ export interface FailureMode {
 
 export type CampaignPackId = "easy" | "normal" | "expert";
 
+export type ThreatTier = 1 | 2 | 3 | 4;
+
+export type RivalFactionId = "lattice" | "chrono" | "cantilever";
+
+export type CampaignNodeKind = "landing" | "tactical" | "monolith" | "duel" | "boss";
+
 export type PlanetBiomeId =
   | "terra"
   | "orbita"
@@ -342,17 +367,22 @@ export type PlanetBiomeId =
   | "obsidian"
   | "aether"
   | "prism"
+  | "mercator"
   | "solaris";
 
 export interface CampaignMission {
   id: string;
   pack: CampaignPackId;
-  index: number; // 1..1000
-  sectorNum: number; // 1..100 (Planet #)
+  threatTier?: ThreatTier;
+  index: number;
+  sectorNum: number; // 1..19 (1..18 Canonical Worlds + 19 Hyperion Star)
   planetName: string;
   biome: PlanetBiomeId;
   trackId: string;
   regionName: string;
+  nodeKind?: CampaignNodeKind;
+  sabotageDesc?: string;
+  duelBotFaction?: RivalFactionId;
   code: string;
   title: string;
   briefing: string;
@@ -372,10 +402,17 @@ export interface CampaignMission {
 export interface CampaignSector {
   id: string;
   pack: CampaignPackId;
-  number: number; // 1..101 (1..100 Planets + 101 Ultimate Star)
+  threatTier?: ThreatTier;
+  number: number; // 1..19 (1..18 Planets + 19 Hyperion Star)
   planetName: string;
   biome: PlanetBiomeId;
   clusterName?: string;
+  faction?: RivalFactionId;
+  boardSizeLabel?: string;
+  signatureLaw?: string;
+  relicChipId?: string;
+  infusionLabel?: string;
+  terraformGraftLabel?: string;
   isStar?: boolean;
   accentColor: string;
   transmission: string;

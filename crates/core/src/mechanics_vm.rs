@@ -50,6 +50,14 @@ pub enum VmOp {
     EmitShiftHotZone,
     /// Triggers a horizontal Railgun laser clear on the row popped from stack.
     EmitRailgunRow,
+    /// Clears up to `count` (1..=4) bottom rows cleanly.
+    EmitClearBottomRow,
+    /// Heals (removes) up to `lines` (1..=8) bottom garbage rows.
+    EmitHealGarbage,
+    /// Cancels up to `lines` (1..=8) pending incoming garbage lines.
+    EmitShieldPending,
+    /// Deals direct bonus damage (1..=32) to an active Sentinel boss.
+    EmitBossDamage,
 }
 
 /// A sandboxed, content-hashed mechanics plugin program embedded in a `Ruleset`.
@@ -90,6 +98,10 @@ pub struct VmEffects {
     pub bonus_charge: u32,
     pub shift_hot_zone: bool,
     pub railgun_rows: Vec<usize>,
+    pub clear_bottom_rows: u32,
+    pub heal_garbage: u32,
+    pub shield_pending: u32,
+    pub bonus_boss_damage: u32,
     pub fuel_used: u32,
 }
 
@@ -210,6 +222,22 @@ pub fn execute_program(prog: &MechanicsProgram, regs: &VmRegisters, out: &mut Vm
                 if row >= 0 && (row as usize) < 40 {
                     out.railgun_rows.push(row as usize);
                 }
+            }
+            VmOp::EmitClearBottomRow => {
+                let v = pop(&mut stack, &mut sp).clamp(0, 4) as u32;
+                out.clear_bottom_rows = out.clear_bottom_rows.saturating_add(v).min(4);
+            }
+            VmOp::EmitHealGarbage => {
+                let v = pop(&mut stack, &mut sp).clamp(0, 8) as u32;
+                out.heal_garbage = out.heal_garbage.saturating_add(v).min(8);
+            }
+            VmOp::EmitShieldPending => {
+                let v = pop(&mut stack, &mut sp).clamp(0, 8) as u32;
+                out.shield_pending = out.shield_pending.saturating_add(v).min(8);
+            }
+            VmOp::EmitBossDamage => {
+                let v = pop(&mut stack, &mut sp).clamp(0, 32) as u32;
+                out.bonus_boss_damage = out.bonus_boss_damage.saturating_add(v).min(32);
             }
         }
     }

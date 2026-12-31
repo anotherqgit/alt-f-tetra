@@ -5,23 +5,26 @@ import { BUILTIN_RULESETS } from "./rulesets";
 import type { Ruleset, ScenarioConfig, SentinelConfig } from "./types";
 
 /**
- * Campaign Expansion / Mega Update Systems:
- * 1. Multi-Galaxy "Fractured Timeline" Realities (Newtonian / Non-Euclidean Rift / Entropy Singularity) + Harvest vs Liberate
- * 2. Living Rival AI Factions (Lattice Collective, Chrono-Weavers, Void Cantilevers)
- * 3. Campaign Piece-Forge & VM Relic Loadout Deck (injects real MechanicsProgram VM hooks & buffs)
- * 4. Multi-Stage "Planetary Landing" 3-Act Expeditions
- * 5. Adaptive "Echo Nemesis" Boss Generator (from Playstyle DNA + Galactic Chronicle)
- * 6. Async Orbital Supply Drop Encoder/Decoder
- * 7. Signal Decryption Puzzles (Inverse Constraint Solver -> Lore & Anomaly Unlock)
- * 8. Endgame "Hyperion Dyson Sphere" (Procedural Darwinian Ring Progression)
+ * Unified Campaign Command Systems (Phase 1 & 2 Overhaul):
+ * - 19 Reactor-Budgeted VM Relic Chips (6P Base Reactor; Standard 1P–3P + Corrupted +2P Power Chips)
+ * - Uses real Rust MechanicsProgram opcodes including emit_clear_bottom_row, emit_heal_garbage,
+ *   emit_shield_pending, and emit_boss_damage
+ * - Pure Conquest Mode (0 Equipped Chips) vs. Tactical Deck Mode
+ * - Living Rival AI Factions, 3-Act Expeditions, Signal Decryption & Hyperion Dyson Sphere
  */
 
 export type RealityId = "newtonian" | "rift" | "singularity";
+
+export const REACTOR_BASE_POWER = 6;
 
 export interface CampaignRelicDef {
   id: string;
   name: string;
   tag: string;
+  planetOrigin: string;
+  /** Positive = consumes Reactor Power (1..3); Negative (e.g. -2) = Corrupted Chip that ADDS +2 Power with a curse. */
+  powerCost: number;
+  corrupted?: boolean;
   desc: string;
   apply: (rs: Ruleset) => void;
 }
@@ -45,19 +48,253 @@ export interface CampaignMegaState {
   activeSupplyBoost: boolean;
 }
 
-const MEGA_STATE_KEY = "alt_f_tetra_campaign_mega_v1";
+const MEGA_STATE_KEY = "alt_f_tetra_campaign_mega_v2";
+
+function pushVm(rs: Ruleset, prog: Record<string, unknown>): void {
+  const m = (rs.mechanics = { ...(rs.mechanics ?? {}) });
+  const vms = Array.isArray(m.vm_programs) ? [...m.vm_programs] : [];
+  vms.push(prog);
+  m.vm_programs = vms;
+}
 
 export const CAMPAIGN_RELICS: CampaignRelicDef[] = [
+  // Cluster 1: Inner Core
+  {
+    id: "vanguard-capacitor",
+    name: "Vanguard Capacitor",
+    tag: "1P · TERRA",
+    planetOrigin: "TERRA",
+    powerCost: 1,
+    desc: "On Clear at B2B ≥ 2: +1 Bonus Attack & +1 Pending Shield.",
+    apply(rs) {
+      pushVm(rs, {
+        name: "RelicVanguardCapacitor",
+        trigger: "on_line_clear",
+        max_fuel: 32,
+        ops: [
+          { op: "load_reg", reg: 1 },
+          { op: "push_const", val: 2 },
+          { op: "ge" },
+          { op: "require_true" },
+          { op: "push_const", val: 1 },
+          { op: "emit_add_attack" },
+          { op: "push_const", val: 1 },
+          { op: "emit_shield_pending" },
+        ],
+      });
+    },
+  },
+  {
+    id: "surge-release-valve",
+    name: "Surge Release Valve",
+    tag: "2P · ORBITA",
+    planetOrigin: "ORBITA",
+    powerCost: 2,
+    desc: "Enables B2B Surge Bank; Full Spin freezes gravity 45t & deals +2 Boss DMG.",
+    apply(rs) {
+      rs.mechanics = { ...(rs.mechanics ?? {}), surge_b2b_bank: true };
+      pushVm(rs, {
+        name: "RelicSurgeRelease",
+        trigger: "on_full_spin",
+        max_fuel: 32,
+        ops: [
+          { op: "push_const", val: 45 },
+          { op: "emit_freeze_gravity" },
+          { op: "push_const", val: 2 },
+          { op: "emit_boss_damage" },
+        ],
+      });
+    },
+  },
+  {
+    id: "icarus-thruster",
+    name: "Icarus Thruster",
+    tag: "+2P CORRUPTED · AETHERIA",
+    planetOrigin: "AETHERIA",
+    powerCost: -2,
+    corrupted: true,
+    desc: "+2 Reactor Power & Greed Meter high-stack burst. CURSE: No Soft Drop.",
+    apply(rs) {
+      rs.mechanics = {
+        ...(rs.mechanics ?? {}),
+        greed_meter_row: 10,
+        danger_zone_row: 10,
+        no_soft_drop: true,
+      };
+    },
+  },
+
+  // Cluster 2: Thermal & Seismic
+  {
+    id: "thermal-detonator",
+    name: "Thermal Detonator",
+    tag: "2P · PYROCLAST",
+    planetOrigin: "PYROCLAST",
+    powerCost: 2,
+    desc: "On Double+ Clear with Combo ≥ 2: clears bottom row cleanly via laser.",
+    apply(rs) {
+      pushVm(rs, {
+        name: "RelicThermalDetonator",
+        trigger: "on_line_clear",
+        max_fuel: 32,
+        ops: [
+          { op: "load_reg", reg: 3 },
+          { op: "push_const", val: 2 },
+          { op: "ge" },
+          { op: "load_reg", reg: 2 },
+          { op: "push_const", val: 2 },
+          { op: "ge" },
+          { op: "and" },
+          { op: "require_true" },
+          { op: "push_const", val: 1 },
+          { op: "emit_clear_bottom_row" },
+        ],
+      });
+    },
+  },
+  {
+    id: "seismic-stabilizer",
+    name: "Seismic Stabilizer",
+    tag: "2P · TECTON",
+    planetOrigin: "TECTON",
+    powerCost: 2,
+    desc: "Grants +2 Combo Shield & heals 1 bottom garbage row on Triple+ clear.",
+    apply(rs) {
+      rs.mechanics = { ...(rs.mechanics ?? {}), combo_shield_pieces: 2 };
+      pushVm(rs, {
+        name: "RelicSeismicStabilizer",
+        trigger: "on_line_clear",
+        max_fuel: 32,
+        ops: [
+          { op: "load_reg", reg: 3 },
+          { op: "push_const", val: 3 },
+          { op: "ge" },
+          { op: "require_true" },
+          { op: "push_const", val: 1 },
+          { op: "emit_heal_garbage" },
+        ],
+      });
+    },
+  },
+  {
+    id: "armor-piercing-core",
+    name: "Armor-Piercing Core",
+    tag: "2P · OBSIDIA",
+    planetOrigin: "OBSIDIA",
+    powerCost: 2,
+    desc: "Quads & Full Spins deal +3 direct Boss DMG & cleanse +1 pending garbage.",
+    apply(rs) {
+      rs.mechanics = { ...(rs.mechanics ?? {}), quad_cleanses_pending: true };
+      pushVm(rs, {
+        name: "RelicArmorPierce",
+        trigger: "on_line_clear",
+        max_fuel: 32,
+        ops: [
+          { op: "load_reg", reg: 3 },
+          { op: "push_const", val: 4 },
+          { op: "ge" },
+          { op: "require_true" },
+          { op: "push_const", val: 3 },
+          { op: "emit_boss_damage" },
+        ],
+      });
+    },
+  },
+
+  // Cluster 3: Cryo & Bio
+  {
+    id: "cryo-siphon",
+    name: "Cryo-Siphon",
+    tag: "1P · GLACIES",
+    planetOrigin: "GLACIES",
+    powerCost: 1,
+    desc: "Full Spin cancels +1 pending garbage & freezes gravity 60t.",
+    apply(rs) {
+      pushVm(rs, {
+        name: "RelicCryoSiphon",
+        trigger: "on_full_spin",
+        max_fuel: 32,
+        ops: [
+          { op: "push_const", val: 1 },
+          { op: "emit_shield_pending" },
+          { op: "push_const", val: 60 },
+          { op: "emit_freeze_gravity" },
+        ],
+      });
+    },
+  },
+  {
+    id: "symbiotic-tap",
+    name: "Symbiotic Tap",
+    tag: "2P · VERDANIA",
+    planetOrigin: "VERDANIA",
+    powerCost: 2,
+    desc: "Vampire Heal on Quad/Spin + heals 1 garbage row when clearing at stack ≥ 8.",
+    apply(rs) {
+      rs.mechanics = { ...(rs.mechanics ?? {}), vampire_heal_on_clear: true };
+      pushVm(rs, {
+        name: "RelicSymbioticTap",
+        trigger: "on_line_clear",
+        max_fuel: 32,
+        ops: [
+          { op: "load_reg", reg: 4 },
+          { op: "push_const", val: 8 },
+          { op: "ge" },
+          { op: "require_true" },
+          { op: "push_const", val: 1 },
+          { op: "emit_heal_garbage" },
+          { op: "push_const", val: 1 },
+          { op: "emit_add_attack" },
+        ],
+      });
+    },
+  },
+  {
+    id: "aurora-prism",
+    name: "Aurora Prism",
+    tag: "2P · NEBULAIS",
+    planetOrigin: "NEBULAIS",
+    powerCost: 2,
+    desc: "Enables Color-Match (+2 ATK) & awards +400 Score on every clear.",
+    apply(rs) {
+      rs.mechanics = { ...(rs.mechanics ?? {}), color_match_bonus: 2 };
+      pushVm(rs, {
+        name: "RelicAuroraPrism",
+        trigger: "on_line_clear",
+        max_fuel: 24,
+        ops: [
+          { op: "push_const", val: 400 },
+          { op: "emit_add_score" },
+        ],
+      });
+    },
+  },
+
+  // Cluster 4: Shadow & Chrono
+  {
+    id: "phantom-sight",
+    name: "Phantom Sight",
+    tag: "+2P CORRUPTED · UMBRA",
+    planetOrigin: "UMBRA",
+    powerCost: -2,
+    corrupted: true,
+    desc: "+2 Reactor Power, +2 B2B Bonus & +10 PC Bonus. CURSE: Phantom Invisible (90t).",
+    apply(rs) {
+      rs.combat.attack_table.b2b_bonus += 2;
+      rs.combat.attack_table.perfect_clear_bonus += 10;
+      rs.mechanics = { ...(rs.mechanics ?? {}), invisible_after_ticks: 90 };
+    },
+  },
   {
     id: "chrono-catalyst",
     name: "Chrono-Freeze Catalyst",
-    tag: "VM RELIC",
-    desc: "Full Spin at B2B >= 2 freezes gravity 90t & adds +1 Chrono Charge.",
+    tag: "3P · CHRONOS",
+    planetOrigin: "CHRONOS",
+    powerCost: 3,
+    desc: "Enables Chrono-Fork; Full Spin at B2B ≥ 2 freezes gravity 90t & +1 Chrono Charge.",
     apply(rs) {
-      const m = (rs.mechanics = { ...(rs.mechanics ?? {}) });
-      m.chrono_fork_enabled = true;
-      const vms = Array.isArray(m.vm_programs) ? [...m.vm_programs] : [];
-      vms.push({
+      rs.mechanics = { ...(rs.mechanics ?? {}), chrono_fork_enabled: true };
+      pushVm(rs, {
         name: "RelicChronoFreeze",
         trigger: "on_full_spin",
         max_fuel: 32,
@@ -72,36 +309,97 @@ export const CAMPAIGN_RELICS: CampaignRelicDef[] = [
           { op: "emit_add_charge" },
         ],
       });
-      m.vm_programs = vms;
+    },
+  },
+  {
+    id: "magnetic-overkill",
+    name: "Magnetic Overkill",
+    tag: "2P · MAGNETAR",
+    planetOrigin: "MAGNETAR",
+    powerCost: 2,
+    desc: "Enables 75% Overkill Splash & 50% Full-Spin Garbage Reflect.",
+    apply(rs) {
+      rs.mechanics = { ...(rs.mechanics ?? {}), overkill_carry_pct: 75, reflect_spin_pct: 50 };
+    },
+  },
+
+  // Cluster 5: Geometric Foundry
+  {
+    id: "twin-hold-vamp",
+    name: "Twin-Hold Stabilizer",
+    tag: "2P · BIFURCA",
+    planetOrigin: "BIFURCA",
+    powerCost: 2,
+    desc: "Grants 2 Hold slots & Hold-Attack Charge (+1 ATK every 4 Holds).",
+    apply(rs) {
+      rs.mechanics = {
+        ...(rs.mechanics ?? {}),
+        hold_slots: Math.max(2, Number(rs.mechanics?.hold_slots ?? 1)),
+        hold_charges_attack: true,
+      };
     },
   },
   {
     id: "railgun-capacitor",
     name: "Surge Railgun Capacitor",
-    tag: "CIRCUIT",
+    tag: "3P · ARCHITECTA",
+    planetOrigin: "ARCHITECTA",
+    powerCost: 3,
     desc: "Enables left-to-right Circuit Railgun clears (+3 ATK) on any planet.",
     apply(rs) {
       rs.mechanics = { ...(rs.mechanics ?? {}), circuit_stacker: true };
     },
   },
   {
-    id: "twin-hold-vamp",
-    name: "Twin-Hold Stabilizer",
-    tag: "DEFENSE",
-    desc: "Grants 2 Hold slots and Vampire Heal on Quad or Full Spin.",
+    id: "overcharge-prism",
+    name: "Overcharge Prism",
+    tag: "2P · PRISMA",
+    planetOrigin: "PRISMA",
+    powerCost: 2,
+    desc: "On Clear with Combo ≥ 2: +2 Bonus Attack, +500 Score & shifts Hot-Zone.",
+    apply(rs) {
+      pushVm(rs, {
+        name: "RelicOverchargePrism",
+        trigger: "on_line_clear",
+        max_fuel: 32,
+        ops: [
+          { op: "load_reg", reg: 2 },
+          { op: "push_const", val: 2 },
+          { op: "ge" },
+          { op: "require_true" },
+          { op: "push_const", val: 2 },
+          { op: "emit_add_attack" },
+          { op: "push_const", val: 500 },
+          { op: "emit_add_score" },
+          { op: "emit_shift_hot_zone" },
+        ],
+      });
+    },
+  },
+
+  // Cluster 6: Hyper-Spin Frontier
+  {
+    id: "paradox-gyro",
+    name: "Paradox Gyro",
+    tag: "3P · ALTRIA",
+    planetOrigin: "ALTRIA",
+    powerCost: 3,
+    desc: "Enables O-Spin Morph & +1 flat bonus attack on every Spin clear.",
     apply(rs) {
       rs.mechanics = {
         ...(rs.mechanics ?? {}),
-        hold_slots: Math.max(2, Number(rs.mechanics?.hold_slots ?? 1)),
-        vampire_heal_on_clear: true,
+        o_spin_morph: true,
+        extra_spin_bonus_attack: Number(rs.mechanics?.extra_spin_bonus_attack ?? 0) + 1,
       };
     },
   },
   {
     id: "liquidity-line",
     name: "Orbital Liquidity Line",
-    tag: "ECONOMY",
-    desc: "Activates Piece Economy trading with 160 starting credits.",
+    tag: "2P · MERCATOR",
+    planetOrigin: "MERCATOR",
+    powerCost: 2,
+    desc: "Activates Real-Time Piece Economy trading with 160 starting credits.",
     apply(rs) {
       rs.mechanics = {
         ...(rs.mechanics ?? {}),
@@ -123,46 +421,62 @@ export const CAMPAIGN_RELICS: CampaignRelicDef[] = [
   {
     id: "nexus-module",
     name: "Mobile Nexus Core",
-    tag: "FRACTAL",
-    desc: "Enables the 4×4 Nexus micro-well; solid 3×3 clusters charge detonations.",
+    tag: "3P · PENTA-PRIME",
+    planetOrigin: "PENTA-PRIME",
+    powerCost: 3,
+    desc: "Enables the 4×4 Fractal Nexus micro-well; 3×3 clusters charge detonations.",
     apply(rs) {
       rs.mechanics = { ...(rs.mechanics ?? {}), nexus_well: true };
     },
   },
+
+  // Zenith Apex
   {
-    id: "overcharge-prism",
-    name: "Overcharge Prism",
-    tag: "VM RELIC",
-    desc: "On Line Clear with Combo >= 2: +2 Bonus Attack & +500 Score.",
+    id: "hyperion-crown",
+    name: "Hyperion Crown",
+    tag: "+2P CORRUPTED · HYPERION",
+    planetOrigin: "HYPERION STAR",
+    powerCost: -2,
+    corrupted: true,
+    desc: "+2 Reactor Power, +2 B2B Bonus & 100% Overkill. CURSE: 60s Margin Escalation.",
     apply(rs) {
-      const m = (rs.mechanics = { ...(rs.mechanics ?? {}) });
-      const vms = Array.isArray(m.vm_programs) ? [...m.vm_programs] : [];
-      vms.push({
-        name: "RelicOverchargePrism",
-        trigger: "on_line_clear",
-        max_fuel: 32,
-        ops: [
-          { op: "load_reg", reg: 2 },
-          { op: "push_const", val: 2 },
-          { op: "ge" },
-          { op: "require_true" },
-          { op: "push_const", val: 2 },
-          { op: "emit_add_attack" },
-          { op: "push_const", val: 500 },
-          { op: "emit_add_score" },
-        ],
-      });
-      m.vm_programs = vms;
+      rs.combat.attack_table.b2b_bonus += 2;
+      rs.mechanics = {
+        ...(rs.mechanics ?? {}),
+        overkill_carry_pct: 100,
+        garbage_margin_ticks: 3600,
+      };
     },
   },
 ];
+
+export function computeReactorUsage(equippedIds: string[]): { used: number; capacity: number } {
+  let used = 0;
+  let bonusCap = 0;
+  for (const id of equippedIds) {
+    const r = CAMPAIGN_RELICS.find((c) => c.id === id);
+    if (!r) continue;
+    if (r.powerCost < 0) bonusCap += Math.abs(r.powerCost);
+    else used += r.powerCost;
+  }
+  return { used, capacity: REACTOR_BASE_POWER + bonusCap };
+}
+
+export function canEquipRelic(equippedIds: string[], id: string): boolean {
+  if (equippedIds.includes(id)) return true;
+  if (equippedIds.length >= 4) return false;
+  const next = [...equippedIds, id];
+  const { used, capacity } = computeReactorUsage(next);
+  return used <= capacity;
+}
 
 export const LORE_FRAGMENTS: string[] = [
   "SIGNAL-01: The Lattice Collective did not build the wells—they excavated them from an older 10-column crystal.",
   "SIGNAL-02: Every Möbius seam records the ghost inputs of prior expeditions that topped out in adjacent timelines.",
   "SIGNAL-03: The Chrono-Weavers forged the first Sentinel by feeding a Grandmaster's Playstyle DNA into a B2B Surge reactor.",
-  "SIGNAL-04: At Ring 12 of the Hyperion Dyson Sphere, gravity ceases to be scalar and folds into orthogonal cross-wells.",
-  "SIGNAL-05: Perfect Clears do not destroy blocks—they compress mass into Orbital Supply Drops across parallel sectors.",
+  "SIGNAL-04: On Mercator's Cross-Well, vertical columns and horizontal rows collapse into pure Piece Economy liquidity.",
+  "SIGNAL-05: At Ring 12 of the Hyperion Dyson Sphere, gravity ceases to be scalar and folds into orthogonal cross-wells.",
+  "SIGNAL-06: Perfect Clears do not destroy blocks—they compress mass into Orbital Supply Drops across parallel sectors.",
 ];
 
 export function loadCampaignMegaState(): CampaignMegaState {
@@ -172,7 +486,7 @@ export function loadCampaignMegaState(): CampaignMegaState {
       return {
         activeReality: "newtonian",
         harvestedWorlds: [],
-        equippedRelics: ["chrono-catalyst"],
+        equippedRelics: [],
         decryptedLoreCount: 0,
         dysonRing: 1,
         dysonBestHash: "",
@@ -186,7 +500,7 @@ export function loadCampaignMegaState(): CampaignMegaState {
   return {
     activeReality: "newtonian",
     harvestedWorlds: [],
-    equippedRelics: ["chrono-catalyst"],
+    equippedRelics: [], // Default to Pure Conquest (0 Relics); players opt into chips via Reactor Deck!
     decryptedLoreCount: 0,
     dysonRing: 1,
     dysonBestHash: "",
@@ -202,7 +516,7 @@ export function saveCampaignMegaState(st: CampaignMegaState): void {
   }
 }
 
-/** 1 & 3. Applies active Fractured Reality + Equipped VM Relics + Orbital Supply Boost to any Campaign Ruleset. */
+/** Applies active Fractured Reality + Equipped Reactor VM Chips + Orbital Supply Boost to any Campaign Ruleset. */
 export function applyMegaCampaignModifiers(rs: Ruleset, state: CampaignMegaState): Ruleset {
   const out = structuredClone(rs);
   out.mechanics = { ...(out.mechanics ?? {}) };
@@ -217,7 +531,7 @@ export function applyMegaCampaignModifiers(rs: Ruleset, state: CampaignMegaState
     out.mechanics.singularity_start_ticks = 4200;
   }
 
-  for (const relicId of state.equippedRelics.slice(0, 3)) {
+  for (const relicId of state.equippedRelics.slice(0, 4)) {
     const relic = CAMPAIGN_RELICS.find((r) => r.id === relicId);
     relic?.apply(out);
   }
@@ -229,38 +543,38 @@ export function applyMegaCampaignModifiers(rs: Ruleset, state: CampaignMegaState
   return out;
 }
 
-/** 2. Living Rival AI Factions (deterministic territory & siege computation). */
+/** Living Rival AI Factions across the 18 Canonical Worlds. */
 export function computeRivalFactions(conqueredCount: number, daySeed = Math.floor(Date.now() / 86_400_000)): RivalFactionStatus[] {
-  const targets = ["TERRA-I", "VULCAN-IV", "CRYO-IX", "HYPERION-CORE", "ORBITA-VII"];
+  const targets = ["TERRA", "ORBITA", "PYROCLAST", "GLACIES", "CHRONOS", "MERCATOR", "HYPERION STAR"];
   return [
     {
       id: "lattice",
       name: "The Lattice Collective",
-      doctrine: "Armored Siege & Clean 6-3 Barrage",
-      controlledNodes: Math.max(4, 34 - Math.floor(conqueredCount * 0.35)),
+      doctrine: "Armored Siege & Clean 6-3 Barrage (Clusters 1, 3, 5)",
+      controlledNodes: Math.max(1, 6 - Math.floor(conqueredCount * 0.35)),
       siegeTarget: targets[daySeed % targets.length],
       threatLevel: 2,
     },
     {
       id: "chrono",
       name: "Chrono-Weavers",
-      doctrine: "Timeline Ripple & B2B-Break Punish",
-      controlledNodes: Math.max(3, 33 - Math.floor(conqueredCount * 0.33)),
+      doctrine: "Timeline Ripple & B2B-Break Punish (Cluster 4)",
+      controlledNodes: Math.max(1, 6 - Math.floor(conqueredCount * 0.33)),
       siegeTarget: targets[(daySeed + 2) % targets.length],
       threatLevel: 3,
     },
     {
       id: "cantilever",
       name: "Void Cantilevers",
-      doctrine: "Cantilever Fracture & Cross-Well Storm",
-      controlledNodes: Math.max(3, 34 - Math.floor(conqueredCount * 0.32)),
+      doctrine: "Cantilever Fracture & Cross-Well Storm (Clusters 2, 6)",
+      controlledNodes: Math.max(1, 6 - Math.floor(conqueredCount * 0.32)),
       siegeTarget: targets[(daySeed + 4) % targets.length],
       threatLevel: 3,
     },
   ];
 }
 
-/** 4. Multi-Stage 3-Act Planetary Landing Expedition Builder. */
+/** Multi-Stage 3-Act Planetary Landing Expedition Builder. */
 export function buildExpeditionActConfig(
   planetName: string,
   act: 1 | 2 | 3,
@@ -276,12 +590,7 @@ export function buildExpeditionActConfig(
     return {
       ruleset: rs,
       scenario: {
-        initial_board: [
-          "####.#####",
-          "#######.##",
-          "##.#######",
-          "#####.####",
-        ],
+        initial_board: ["####.#####", "#######.##", "##.#######", "#####.####"],
       },
       label: `ACT I: ORBITAL DROP (${planetName})`,
     };
@@ -297,20 +606,23 @@ export function buildExpeditionActConfig(
       label: `ACT II: SURFACE SIEGE (${planetName})`,
     };
   }
-  // Act III: Core Sentinel
   rs.name = `${planetName} · Act III: Core Sentinel`;
   applyBossPhaseTopology(rs, 2);
-  rs.win_condition = { type: "defeat_boss" };
+  rs.win_condition = { type: "last_standing" };
   const dna = kinematicsTracker.computeDna();
   const baseBoss: SentinelConfig = {
     name: `${planetName} Core Sentinel`,
-    max_hp: 45,
+    max_hp: 55,
     spin_damage_mult: 2,
     on_b2b_break_lines: 2,
+    shield_max: 6,
+    shield_break_rule: "any_difficult",
+    stagger_duration_ticks: 600,
+    margin_ticks: 7200,
     phases: [
-      { hp_threshold: 45, interval_ticks: 280, attack_lines: 2, messiness: 25 },
-      { hp_threshold: 25, interval_ticks: 220, attack_lines: 3, messiness: 45 },
-      { hp_threshold: 10, interval_ticks: 170, attack_lines: 4, messiness: 65 },
+      { hp_threshold: 55, interval_ticks: 280, attack_lines: 2, messiness: 25 },
+      { hp_threshold: 30, interval_ticks: 220, attack_lines: 3, messiness: 45, phase_topology: "mobius" },
+      { hp_threshold: 14, interval_ticks: 170, attack_lines: 4, messiness: 65, phase_topology: "cross_well" },
     ],
   };
   return {
@@ -320,7 +632,7 @@ export function buildExpeditionActConfig(
   };
 }
 
-/** 5. Adaptive Echo Nemesis Boss (trained on your Playstyle DNA + Galactic Chronicle). */
+/** Adaptive Echo Nemesis Boss (trained on Playstyle DNA + Galactic Chronicle). */
 export function buildEchoNemesisEncounter(state: CampaignMegaState): {
   ruleset: Ruleset;
   scenario: ScenarioConfig;
@@ -331,18 +643,22 @@ export function buildEchoNemesisEncounter(state: CampaignMegaState): {
   const peakB2b = chronicle.reduce((mx, e) => Math.max(mx, e.peakB2b), 2);
   const rs = applyMegaCampaignModifiers(structuredClone(BUILTIN_RULESETS["standard-modern"]), state);
   rs.name = `Echo Nemesis [${dna.archetype}]`;
-  rs.win_condition = { type: "defeat_boss" };
+  rs.win_condition = { type: "last_standing" };
 
   const boss: SentinelConfig = adaptSentinelToDna(
     {
       name: `Echo of ${dna.archetype}`,
-      max_hp: 35 + Math.min(45, peakB2b * 4),
+      max_hp: 45 + Math.min(45, peakB2b * 4),
       spin_damage_mult: 2,
       on_b2b_break_lines: 3,
+      shield_max: 8,
+      shield_break_rule: "seam_or_b2b",
+      stagger_duration_ticks: 600,
+      margin_ticks: 7200,
       phases: [
-        { hp_threshold: 80, interval_ticks: 260, attack_lines: 2, messiness: 30 },
-        { hp_threshold: 40, interval_ticks: 200, attack_lines: 3, messiness: 50 },
-        { hp_threshold: 15, interval_ticks: 150, attack_lines: 5, messiness: 70 },
+        { hp_threshold: 90, interval_ticks: 250, attack_lines: 2, messiness: 30 },
+        { hp_threshold: 45, interval_ticks: 195, attack_lines: 3, messiness: 50, phase_topology: "mobius" },
+        { hp_threshold: 20, interval_ticks: 150, attack_lines: 5, messiness: 70, phase_topology: "torus" },
       ],
     },
     dna
@@ -354,7 +670,7 @@ export function buildEchoNemesisEncounter(state: CampaignMegaState): {
   };
 }
 
-/** 6. Async Orbital Supply Drop Encoder / Decoder. */
+/** Async Orbital Supply Drop Encoder / Decoder. */
 export function encodeSupplyDropCode(senderCallsign: string, b2bBonus = 1): string {
   const payload = { from: senderCallsign.slice(0, 16), b2b: b2bBonus, ts: Date.now() };
   return `DROP-${btoa(unescape(encodeURIComponent(JSON.stringify(payload))))}`;
@@ -372,7 +688,7 @@ export function decodeSupplyDropCode(code: string): { from: string; b2b: number 
   }
 }
 
-/** 7. Signal Decryption Puzzle (Inverse Constraint Solver -> unlocks Lore Fragment). */
+/** Signal Decryption Puzzle (Inverse Constraint Solver -> unlocks Lore Fragment). */
 export function buildSignalDecryptionMission(loreIndex: number): {
   ruleset: Ruleset;
   scenario: ScenarioConfig;
@@ -390,7 +706,7 @@ export function buildSignalDecryptionMission(loreIndex: number): {
   };
 }
 
-/** 8. Endgame Hyperion Dyson Sphere (Procedural Darwinian Ring). */
+/** Endgame Hyperion Dyson Sphere (Axis-Capped Procedural Darwinian Ring). */
 export function buildDysonSphereRing(ring: number, state: CampaignMegaState): {
   ruleset: Ruleset;
   label: string;
@@ -398,18 +714,22 @@ export function buildDysonSphereRing(ring: number, state: CampaignMegaState): {
   mutations: string[];
 } {
   const pa = structuredClone(BUILTIN_RULESETS["standard-modern"]);
-  const pb = structuredClone(BUILTIN_RULESETS["cascade-bombs"] ?? BUILTIN_RULESETS["standard-modern"]);
-  const evolved = evolveDarwinianRuleset(pa, pb, ring, 7777 + ring * 997, Math.min(90, 45 + ring * 5));
+  const pb = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+  pb.mechanics = {
+    ...(pb.mechanics ?? {}),
+    topology: ring % 3 === 0 ? "cross_well" : "mobius",
+    circuit_stacker: ring % 2 === 0,
+    cantilever_physics: ring % 4 === 0,
+    chrono_fork_enabled: true,
+    nexus_well: ring % 5 === 0,
+  };
+  const evolved = evolveDarwinianRuleset(pa, pb, ring, 9001 + ring * 7919, Math.min(85, 30 + ring * 4));
   const rs = applyMegaCampaignModifiers(evolved.ruleset, state);
   rs.name = `Hyperion Dyson Ring #${ring}`;
-  rs.win_condition = { type: "sprint_lines", target_lines: 25 + Math.min(35, ring * 3) };
-  rs.mechanics = {
-    ...(rs.mechanics ?? {}),
-    garbage_rises_per_n_ticks: Math.max(150, 380 - ring * 18),
-  };
+  rs.win_condition = { type: "sprint_lines", target_lines: 24 + Math.min(36, ring * 2) };
   return {
     ruleset: rs,
-    label: `DYSON SPHERE RING #${ring}`,
+    label: `HYPERION DYSON RING #${ring}`,
     tierInfo: estimateClearRatePct(rs),
     mutations: evolved.lineage.mutations_applied,
   };

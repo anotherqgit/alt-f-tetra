@@ -14,7 +14,7 @@ use crate::ruleset::{
     BoardTopology, Coord, KickTableConfig, LockResetMode, PassthroughMode, Ruleset, RulesetError,
     SpinDetectionMode, WinCondition,
 };
-use crate::scenario::{ScenarioConfig, SentinelState};
+use crate::scenario::{ScenarioConfig, SentinelState, ShieldBreakRule};
 
 /// Classification of a detected spin maneuver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -645,7 +645,7 @@ impl GameState {
             delay_ticks: delay,
             hole_col: None,
         });
-        if !self.ruleset.mechanics.vm_programs.is_empty() {
+        if self.has_any_vm_programs() {
             let mut vm_events = Vec::new();
             let piece_idx = self.active.as_ref().map(|a| a.piece_idx).unwrap_or(0);
             let vm_atk = self.run_mechanics_vm(
@@ -744,7 +744,7 @@ impl GameState {
             }
             input = InputFrame::new(swapped);
         }
-        if !self.ruleset.mechanics.vm_programs.is_empty() {
+        if self.has_any_vm_programs() {
             let piece_idx = self.active.as_ref().map(|a| a.piece_idx).unwrap_or(0);
             let vm_tick_atk = self.run_mechanics_vm(VmTrigger::OnTick, 0, piece_idx, &mut events);
             if vm_tick_atk > 0 {
@@ -786,35 +786,48 @@ impl GameState {
             }
         }
 
-        // Advance deterministic Sentinel boss wave timer
+        // Advance deterministic Sentinel boss wave timer (with Stagger & anti-stall Margin scaling)
         if let Some(boss) = self.sentinel.as_mut() {
             if boss.hp > 0 {
-                if boss.wave_timer > 0 {
-                    boss.wave_timer -= 1;
-                }
-                if boss.wave_timer == 0 {
-                    let phase_idx = boss.phase_idx;
-                    let (lines, interval, messiness_override) = boss
-                        .active_phase()
-                        .map(|p| (p.attack_lines, p.interval_ticks.max(1), p.messiness))
-                        .unwrap_or((0, 360, None));
-                    boss.wave_timer = interval;
-                    boss.wave_interval = interval;
-                    if let Some(m) = messiness_override {
-                        self.ruleset.combat.garbage_messiness = m.min(100);
+                if boss.stagger_ticks > 0 {
+                    boss.stagger_ticks -= 1;
+                    if boss.stagger_ticks == 0 && boss.config.shield_max > 0 {
+                        boss.shield_hp = boss.config.shield_max;
                     }
-                    if lines > 0 {
-                        let delay = self.ruleset.combat.garbage_delay_ticks;
-                        self.pending_garbage.push_back(PendingGarbage {
-                            lines,
-                            delay_ticks: delay,
-                            hole_col: None,
-                        });
-                        events.push(SimEvent::BossAttack { lines, phase_idx });
-                        events.push(SimEvent::GarbageQueued {
-                            lines,
-                            delay_ticks: delay,
-                        });
+                } else {
+                    if boss.wave_timer > 0 {
+                        boss.wave_timer -= 1;
+                    }
+                    if boss.wave_timer == 0 {
+                        let phase_idx = boss.phase_idx;
+                        let (mut lines, mut interval, messiness_override) = boss
+                            .active_phase()
+                            .map(|p| (p.attack_lines, p.interval_ticks.max(1), p.messiness))
+                            .unwrap_or((0, 360, None));
+                        // Anti-stall Margin escalation: +1 attack & faster cadence every 30s past margin_ticks
+                        if boss.config.margin_ticks > 0 && self.tick >= boss.config.margin_ticks {
+                            let over_steps = ((self.tick - boss.config.margin_ticks) / 1800) as u32 + 1;
+                            lines = lines.saturating_add(over_steps.min(6));
+                            interval = interval.saturating_sub(over_steps.saturating_mul(18)).max(75);
+                        }
+                        boss.wave_timer = interval;
+                        boss.wave_interval = interval;
+                        if let Some(m) = messiness_override {
+                            self.ruleset.combat.garbage_messiness = m.min(100);
+                        }
+                        if lines > 0 {
+                            let delay = self.ruleset.combat.garbage_delay_ticks;
+                            self.pending_garbage.push_back(PendingGarbage {
+                                lines,
+                                delay_ticks: delay,
+                                hole_col: None,
+                            });
+                            events.push(SimEvent::BossAttack { lines, phase_idx });
+                            events.push(SimEvent::GarbageQueued {
+                                lines,
+                                delay_ticks: delay,
+                            });
+                        }
                     }
                 }
             }
@@ -1384,7 +1397,7 @@ impl GameState {
             held_piece_idx: held_idx,
             spawned_piece_idx: to_spawn,
         });
-        if !self.ruleset.mechanics.vm_programs.is_empty() {
+        if self.has_any_vm_programs() {
             let vm_hold_atk = self.run_mechanics_vm(VmTrigger::OnHold, 0, held_idx, events);
             if vm_hold_atk > 0 {
                 let (canceled, remaining) = self.cancel_pending_garbage(vm_hold_atk);
@@ -1863,7 +1876,7 @@ impl GameState {
             self.tick_piece_economy_on_lock(active.piece_idx);
         }
 
-        if !self.ruleset.mechanics.vm_programs.is_empty() {
+        if self.has_any_vm_programs() {
             let vm_lock_atk = self.run_mechanics_vm(VmTrigger::OnPieceLock, 0, active.piece_idx, events);
             if vm_lock_atk > 0 {
                 let (canceled, remaining) = self.cancel_pending_garbage(vm_lock_atk);
@@ -2265,7 +2278,7 @@ impl GameState {
             }
 
             // 7σ Engine #5: Execute sandboxed Mechanics VM hooks (`OnLineClear` / `OnFullSpin`)
-            if !self.ruleset.mechanics.vm_programs.is_empty() {
+            if self.has_any_vm_programs() {
                 let vm_atk = self.run_mechanics_vm(VmTrigger::OnLineClear, count, active.piece_idx, events);
                 raw_attack = raw_attack.saturating_add(vm_atk);
                 if matches!(spin, SpinKind::Full) {
@@ -2381,9 +2394,36 @@ impl GameState {
             } else {
                 false
             };
+            let mut next_boss_topology: Option<BoardTopology> = None;
+            let cur_b2b = self.b2b_count;
+            let cur_hot_zone_hit = self.hot_zone_y.is_some() && count > 0;
             if let Some(boss) = self.sentinel.as_mut() {
                 if broke_b2b && boss.config.on_b2b_break_lines > 0 {
                     b2b_punish_lines = boss.config.on_b2b_break_lines;
+                }
+                // Biome Planetary Shield check & break -> Stagger (2x damage + paused waves)
+                if boss.shield_hp > 0 {
+                    let matches_rule = match boss.config.shield_break_rule {
+                        ShieldBreakRule::AnyDifficult => is_difficult,
+                        ShieldBreakRule::SpinsOnly => spin != SpinKind::None,
+                        ShieldBreakRule::QuadsOnly => count >= 4,
+                        ShieldBreakRule::BombsOrCascade => count >= 3 || is_difficult,
+                        ShieldBreakRule::HotZone => cur_hot_zone_hit || is_difficult,
+                        ShieldBreakRule::CircuitOrBlueprint => is_difficult || count >= 3,
+                        ShieldBreakRule::CrossWellOrNexus => count >= 2 || is_difficult,
+                        ShieldBreakRule::SeamOrB2b => cur_b2b >= 2 || is_difficult,
+                    };
+                    if matches_rule {
+                        let shield_dmg = count.max(1);
+                        boss.shield_hp = boss.shield_hp.saturating_sub(shield_dmg);
+                        if boss.shield_hp == 0 {
+                            boss.stagger_ticks = if boss.config.stagger_duration_ticks > 0 {
+                                boss.config.stagger_duration_ticks
+                            } else {
+                                600
+                            };
+                        }
+                    }
                 }
                 let eligible = (!boss.config.only_difficult_damages || is_difficult)
                     && (!cmod_41 || cmod_105 || count >= 2 || spin != SpinKind::None);
@@ -2406,7 +2446,13 @@ impl GameState {
                     if cmod_145 {
                         mult = mult.saturating_mul(2);
                     }
+                    if boss.stagger_ticks > 0 {
+                        mult = mult.saturating_mul(2);
+                    }
                     let mut dmg = base_dmg.saturating_mul(mult);
+                    if boss.shield_hp > 0 {
+                        dmg = (dmg / 2).max(1);
+                    }
                     if cmod_99 {
                         dmg = (dmg * 5) / 4;
                     }
@@ -2418,7 +2464,7 @@ impl GameState {
                     }
                     if dmg > 0 && boss.hp > 0 {
                         boss.hp = boss.hp.saturating_sub(dmg);
-                        boss.update_phase();
+                        next_boss_topology = boss.update_phase();
                         events.push(SimEvent::BossDamaged {
                             damage: dmg,
                             remaining_hp: boss.hp,
@@ -2427,6 +2473,15 @@ impl GameState {
                             boss_defeated = true;
                         }
                     }
+                }
+            }
+            if let Some(topo) = next_boss_topology {
+                self.ruleset.mechanics.topology = topo;
+                if matches!(
+                    topo,
+                    BoardTopology::Cylinder | BoardTopology::Mobius | BoardTopology::Torus
+                ) {
+                    self.ruleset.mechanics.wrap_x = true;
                 }
             }
             if boss_reflect_lines > 0 {
@@ -3728,6 +3783,17 @@ impl GameState {
         atk
     }
 
+    /// Returns true if either player ruleset VM programs or an active non-staggered boss has VM programs.
+    #[inline]
+    fn has_any_vm_programs(&self) -> bool {
+        if !self.ruleset.mechanics.vm_programs.is_empty() {
+            return true;
+        }
+        self.sentinel
+            .as_ref()
+            .map_or(false, |b| b.hp > 0 && b.stagger_ticks == 0 && !b.config.boss_vm_programs.is_empty())
+    }
+
     /// 7σ Engine #5: Runs all `MechanicsProgram`s registered for `trigger` under strict fuel caps.
     fn run_mechanics_vm(
         &mut self,
@@ -3753,6 +3819,16 @@ impl GameState {
                 execute_program(prog, &regs, &mut effects);
             }
         }
+        // Execute active Sentinel boss reactive VM programs (paused while Staggered!)
+        if let Some(boss) = &self.sentinel {
+            if boss.hp > 0 && boss.stagger_ticks == 0 {
+                for prog in &boss.config.boss_vm_programs {
+                    if prog.trigger == trigger {
+                        execute_program(prog, &regs, &mut effects);
+                    }
+                }
+            }
+        }
         self.last_vm_fuel = effects.fuel_used;
         if effects.freeze_gravity_ticks > 0 {
             self.gravity_freeze_ticks = self.gravity_freeze_ticks.max(effects.freeze_gravity_ticks);
@@ -3774,6 +3850,40 @@ impl GameState {
         }
         for row in effects.railgun_rows {
             let _ = self.board.clear_row_laser(row);
+        }
+        for _ in 0..effects.clear_bottom_rows {
+            let _ = self.board.clear_row_laser(0);
+        }
+        for _ in 0..effects.heal_garbage {
+            self.board.heal_bottom_garbage_row();
+        }
+        if effects.shield_pending > 0 {
+            let _ = self.cancel_pending_garbage(effects.shield_pending);
+        }
+        if effects.bonus_boss_damage > 0 {
+            if let Some(boss) = self.sentinel.as_mut() {
+                if boss.hp > 0 {
+                    let dmg = effects.bonus_boss_damage;
+                    boss.hp = boss.hp.saturating_sub(dmg);
+                    let next_topo = boss.update_phase();
+                    events.push(SimEvent::BossDamaged {
+                        damage: dmg,
+                        remaining_hp: boss.hp,
+                    });
+                    if boss.hp == 0 {
+                        self.status = MatchStatus::Won;
+                    }
+                    if let Some(topo) = next_topo {
+                        self.ruleset.mechanics.topology = topo;
+                        if matches!(
+                            topo,
+                            BoardTopology::Cylinder | BoardTopology::Mobius | BoardTopology::Torus
+                        ) {
+                            self.ruleset.mechanics.wrap_x = true;
+                        }
+                    }
+                }
+            }
         }
         if effects.fuel_used > 0 {
             events.push(SimEvent::VmTriggered {
