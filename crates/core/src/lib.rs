@@ -8,6 +8,7 @@ pub mod bot_bfs;
 mod combat;
 pub mod engine;
 pub mod fixed;
+pub mod frontier_gen;
 pub mod genome;
 pub mod input;
 pub mod kicks;
@@ -29,6 +30,10 @@ pub use engine::{
     PieceEconomyState, SimEvent, SpinKind,
 };
 pub use fixed::Fixed16;
+pub use frontier_gen::{
+    generate_frontier_world, FrontierQualityReport, GeneratedFrontierWorld, PlayerDnaBias,
+    SynthesizedLaw, WorldFingerprint,
+};
 pub use genome::{breed_rulesets, enforce_orthogonal_axis_caps, EvolvedRuleset, GenomeLineage};
 pub use input::{HandlingConfig, InputFrame, InputTranslator, RawInputState};
 pub use kicks::RotationDir;

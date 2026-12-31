@@ -261,10 +261,28 @@ export function setCampaignUnlockAll(val: boolean): void {
   localStorage.setItem("alt-f-tetra.campaign.unlockAll", val ? "1" : "0");
 }
 
+export function isHyperionUnlocked(map: CampaignProgressMap): boolean {
+  if (isCampaignUnlockAll()) return true;
+  // Require ALL 18 Canonical Worlds conquered (on any Threat Tier) to unlock Hyperion Star!
+  for (let p = 1; p <= 18; p++) {
+    if (!isPlanetConqueredAnyThreat(p, map)) return false;
+  }
+  return true;
+}
+
+export function isUnchartedExpanseUnlocked(map: CampaignProgressMap): boolean {
+  if (isCampaignUnlockAll()) return true;
+  return isPlanetConqueredAnyThreat(19, map);
+}
+
 export function isMissionUnlocked(mission: CampaignMission, map: CampaignProgressMap): boolean {
   if (isCampaignUnlockAll()) return true;
+  // World 19 (Hyperion Star) requires ALL 18 Canonical Worlds conquered first!
+  if (mission.sectorNum === 19 && !isHyperionUnlocked(map)) {
+    return false;
+  }
   if (mission.requires.length === 0) return true;
-  // Also allow unlocking if cleared on ANY higher threat tier!
+  // Allow unlocking if cleared on ANY Threat Tier!
   return mission.requires.some((reqId) => {
     if (map[reqId]?.cleared) return true;
     const suffix = reqId.replace(/^T\d+-/, "");
@@ -1120,9 +1138,15 @@ function buildThreatGalaxy(threat: ThreatTier): CampaignSector[] {
     const progressRatio = spec.isStar ? 1.15 : idx / 17;
     const missions: CampaignMission[] = [];
 
-    // Open Non-Linear Star-Map: Cluster 1 (Worlds 1-3) unlocked immediately; Hyperion unlocked anytime for bold challengers!
+    // Open Non-Linear Star-Map: Cluster 1 (Worlds 1-3) unlocked immediately;
+    // Hyperion Star (World 19) is strictly gated until ALL 18 Canonical Worlds are conquered!
     const hubReqs: string[] = [];
-    if (!spec.isStar && spec.planetNum >= 4) {
+    if (spec.isStar) {
+      for (let p = 1; p <= 18; p++) {
+        const prevSpec = CANONICAL_PLANETS[p - 1];
+        hubReqs.push(`${prefix}P${p}-${prevSpec.nodes.length}`);
+      }
+    } else if (spec.planetNum >= 4) {
       const prevClusterStart = Math.max(1, spec.planetNum - 3);
       for (let p = prevClusterStart; p < spec.planetNum; p++) {
         const prevSpec = CANONICAL_PLANETS[p - 1];

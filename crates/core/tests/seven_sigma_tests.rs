@@ -271,3 +271,28 @@ fn phase2_vm_opcodes_reactive_boss_shield_and_genome_axis_caps() {
     let next_topo = boss.update_phase();
     assert_eq!(next_topo, Some(BoardTopology::Mobius));
 }
+
+#[test]
+fn uncharted_expanse_frontier_generator_is_deterministic_and_quality_gated() {
+    use alt_f_tetra_core::{generate_frontier_world, PlayerDnaBias};
+
+    let base = standard_ruleset();
+    let bias = PlayerDnaBias {
+        spin_ratio_pct: 45,
+        combo_focus_pct: 20,
+        avg_stack_height: 6,
+        speed_pps_tenths: 22,
+    };
+    let w1 = generate_frontier_world(&base, [42u8; 32], 3, &bias, &[]).unwrap();
+    let w1_dup = generate_frontier_world(&base, [42u8; 32], 3, &bias, &[]).unwrap();
+    assert_eq!(w1.seed_code, w1_dup.seed_code);
+    assert_eq!(w1.world_name, w1_dup.world_name);
+    assert_eq!(w1.synthesized_law.summary, w1_dup.synthesized_law.summary);
+    assert!(w1.quality.bot_survived_pieces >= 12);
+    assert!(w1.scenario.boss.is_some());
+
+    // Passing w1's fingerprint forces novelty distance on next sector
+    let w2 = generate_frontier_world(&base, [43u8; 32], 3, &bias, &[w1.fingerprint.clone()]).unwrap();
+    assert_ne!(w1.seed_code, w2.seed_code);
+    assert!(w2.quality.novelty_distance >= 1);
+}

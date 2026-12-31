@@ -130,11 +130,43 @@ impl Room {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct FrontierBountyRecord {
+    seed_code: String,
+    world_name: String,
+    discoverer: String,
+    epoch: u32,
+    law_summary: String,
+    attempts: u32,
+    clears: u32,
+    upvotes: u32,
+    best_ticks: u64,
+    zk_receipt_hash: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct PublishFrontierReq {
+    seed_code: String,
+    world_name: String,
+    discoverer: String,
+    epoch: u32,
+    law_summary: String,
+    cleared: bool,
+    ticks: u64,
+    zk_receipt_hash: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct UpvoteFrontierReq {
+    seed_code: String,
+}
+
 struct AppState {
     server_id: String,
     rooms: RwLock<HashMap<String, Room>>,
     federated_rooms: RwLock<HashMap<String, Vec<RoomSummary>>>,
     matchmaking_queue: RwLock<VecDeque<MatchmakingTicket>>,
+    frontier_bounties: RwLock<HashMap<String, FrontierBountyRecord>>,
     peer_urls: Vec<String>,
     active_ws: AtomicU64,
     relayed_frames: AtomicU64,
@@ -148,6 +180,7 @@ impl AppState {
             rooms: RwLock::new(HashMap::new()),
             federated_rooms: RwLock::new(HashMap::new()),
             matchmaking_queue: RwLock::new(VecDeque::new()),
+            frontier_bounties: RwLock::new(HashMap::new()),
             peer_urls,
             active_ws: AtomicU64::new(0),
             relayed_frames: AtomicU64::new(0),
@@ -181,6 +214,8 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/metrics", get(metrics_handler))
         .route("/rooms/public", get(federation_rooms_handler))
         .route("/federation/rooms", get(federation_rooms_handler))
+        .route("/api/frontier", get(list_frontier_bounties_handler).post(publish_frontier_bounty_handler))
+        .route("/api/frontier/upvote", axum::routing::post(upvote_frontier_bounty_handler))
         .route("/ws", get(ws_handler))
         .layer(cors)
         .with_state(state)
@@ -188,12 +223,71 @@ fn build_router(state: Arc<AppState>) -> Router {
 
 async fn health_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let local_rooms = state.rooms.read().await.len();
+    let bounties = state.frontier_bounties.read().await.len();
     Json(serde_json::json!({
         "status": "ok",
         "server_id": state.server_id,
         "local_rooms": local_rooms,
+        "frontier_bounties": bounties,
         "peer_servers": state.peer_urls.len(),
     }))
+}
+
+fn memetic_rank_score(r: &FrontierBountyRecord) -> i64 {
+    let clear_pct = if r.attempts > 0 { (r.clears * 100) / r.attempts } else { 50 };
+    let sweet_spot_bonus = if (15..=60).contains(&clear_pct) { 10 } else { 2 };
+    (r.upvotes as i64) * 3 + sweet_spot_bonus + (r.attempts.min(20) as i64)
+}
+
+async fn list_frontier_bounties_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let mut list: Vec<FrontierBountyRecord> = state.frontier_bounties.read().await.values().cloned().collect();
+    list.sort_by(|a, b| memetic_rank_score(b).cmp(&memetic_rank_score(a)));
+    list.truncate(40);
+    Json(list)
+}
+
+async fn publish_frontier_bounty_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PublishFrontierReq>,
+) -> impl IntoResponse {
+    let key = req.seed_code.trim().to_uppercase();
+    if key.is_empty() || key.len() > 48 {
+        return Json(serde_json::json!({ "ok": false, "error": "invalid seed_code" }));
+    }
+    let mut guard = state.frontier_bounties.write().await;
+    let entry = guard.entry(key.clone()).or_insert_with(|| FrontierBountyRecord {
+        seed_code: key.clone(),
+        world_name: req.world_name.chars().take(32).collect(),
+        discoverer: req.discoverer.chars().take(24).collect(),
+        epoch: req.epoch.clamp(1, 999),
+        law_summary: req.law_summary.chars().take(160).collect(),
+        attempts: 0,
+        clears: 0,
+        upvotes: 0,
+        best_ticks: 0,
+        zk_receipt_hash: req.zk_receipt_hash.chars().take(64).collect(),
+    });
+    entry.attempts = entry.attempts.saturating_add(1);
+    if req.cleared {
+        entry.clears = entry.clears.saturating_add(1);
+        if entry.best_ticks == 0 || (req.ticks > 0 && req.ticks < entry.best_ticks) {
+            entry.best_ticks = req.ticks;
+        }
+    }
+    Json(serde_json::json!({ "ok": true, "bounty": entry.clone() }))
+}
+
+async fn upvote_frontier_bounty_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UpvoteFrontierReq>,
+) -> impl IntoResponse {
+    let key = req.seed_code.trim().to_uppercase();
+    let mut guard = state.frontier_bounties.write().await;
+    if let Some(entry) = guard.get_mut(&key) {
+        entry.upvotes = entry.upvotes.saturating_add(1);
+        return Json(serde_json::json!({ "ok": true, "upvotes": entry.upvotes }));
+    }
+    Json(serde_json::json!({ "ok": false, "error": "not found" }))
 }
 
 async fn federation_rooms_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {

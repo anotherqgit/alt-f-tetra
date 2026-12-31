@@ -20,6 +20,10 @@ export function prove_replay_zk_json(replay_json: string, checkpoint_interval: b
  * 7σ Engine #1: Verify a ZK Execution Receipt in O(checkpoints) without raw inputs.
  */
 export function verify_zk_receipt_json(receipt_json: string): boolean;
+/**
+ * Uncharted Expanse: Synthesizes a quality-gated, auto-calibrated infinite Frontier World.
+ */
+export function generate_frontier_world_json(base_ruleset_json: string, seed_hex: string, epoch: number, dna_bias_json: string, recent_fingerprints_json: string): string;
 export class WasmGame {
   free(): void;
   state_hash(): string;
@@ -116,6 +120,7 @@ export interface InitOutput {
   readonly __wbg_wasminputtranslator_free: (a: number, b: number) => void;
   readonly breed_rulesets_json: (a: number, b: number, c: number, d: number, e: number, f: bigint, g: number) => [number, number, number, number];
   readonly encode_single_player_replay: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
+  readonly generate_frontier_world_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
   readonly hash_ruleset: (a: number, b: number) => [number, number, number, number];
   readonly prove_replay_zk_json: (a: number, b: number, c: bigint) => [number, number, number, number];
   readonly synthesize_puzzle_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];

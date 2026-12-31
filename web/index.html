@@ -59,11 +59,10 @@
               <p>Instant 0G board painter, Top All-Spins/DS scanner, and AI Director.</p>
             </button>
 
-            <button class="menu-card indev-card" data-goto="campaign">
-              <span class="indev-tape" aria-hidden="true">UNSTABLE</span>
-              <span class="menu-tag">3 GALAXIES · 300 WORLDS</span>
+            <button class="menu-card" data-goto="campaign">
+              <span class="menu-tag">18+1 WORLDS · ∞ EXPANSE</span>
               <h2>CAMPAIGN</h2>
-              <p>Conquer planets across A, SS, and X galaxies.</p>
+              <p>Conquer 18+1 living worlds, craft VM Chip decks, and unlock the ∞ Uncharted Expanse.</p>
             </button>
 
             <button class="menu-card indev-card" data-goto="quickplay">
@@ -984,11 +983,13 @@
             <button class="btn btn-sm" data-goto="menu">← Menu</button>
             <h2 id="campaign-header-title">Galactic Conquest · Orbit I</h2>
             <div class="btn-row" style="margin:0;align-items:center;flex-wrap:wrap">
+              <button class="btn btn-sm primary" id="btn-camp-view-orrery" title="18+1 Canonical Worlds 3D Orrery">19-World Orrery</button>
+              <button class="btn btn-sm" id="btn-camp-view-expanse" title="Infinite procedural frontier — unlocks after defeating Hyperion Star">∞ Uncharted Expanse</button>
               <button class="btn btn-sm primary" id="btn-pack-easy" title="Orbit I: A-Rank (~0.8–1.4 PPS)">Orbit I</button>
               <button class="btn btn-sm" id="btn-pack-normal" title="Siege II: SS-Rank (~1.6–2.6 PPS)">Siege II</button>
               <button class="btn btn-sm" id="btn-pack-expert" title="Singularity III: X-Rank (~2.8–4.0 PPS)">Singularity III</button>
               <button class="btn btn-sm" id="btn-pack-zenith" title="Zenith IV: X+ Beyond Hardest (Retroactively clears I–III!)">Zenith IV</button>
-              <button class="btn btn-sm" id="btn-camp-unlock-all" title="Unlock all 19 canonical worlds & regions">Unlock All</button>
+              <button class="btn btn-sm" id="btn-camp-unlock-all" title="Unlock all 19 canonical worlds & Uncharted Expanse">Unlock All</button>
               <button class="btn btn-sm primary" id="btn-camp-next-unconquered" title="Jump directly to the next unconquered region">Next Unconquered →</button>
               <span class="pill" id="campaign-total-stars">0 / 19 Worlds · ★ 0</span>
             </div>
@@ -996,9 +997,9 @@
 
           <div class="rank-legend-bar" id="campaign-rank-legend">
             <span><strong>Unified 18+1 Galaxy:</strong></span>
-            <span><code>Orbit I</code> → <code>Zenith IV</code> (Higher Threat clears retroactively award lower-tier ★!)</span>
+            <span><code>Orbit I</code> → <code>Zenith IV</code> (Higher Threat clears retroactively award lower-tier ★)</span>
             <span>·</span>
-            <span style="color:#fde047"><code>★ Hyperion Star</code> = 4-Phase Multi-Topology Zenith</span>
+            <span>Conquer all 18 Worlds to unlock <strong>Hyperion Star</strong> → Defeat Hyperion to unlock <strong>∞ Uncharted Expanse</strong></span>
             <span style="margin-left:auto;display:inline-flex;gap:4px" id="camp-filter-bar">
               <button class="btn btn-sm primary" data-camp-filter="all">All</button>
               <button class="btn btn-sm" data-camp-filter="unconquered">Unconquered</button>
@@ -1014,7 +1015,7 @@
             <span id="camp-chronicle-status">Chronicle: 0 verified conquests</span>
           </div>
 
-          <div class="galaxy-layout">
+          <div class="galaxy-layout" id="campaign-orrery-layout">
             <div class="galaxy-3d-wrap card" id="galaxy-3d-wrap">
               <canvas id="galaxy-3d-canvas"></canvas>
               <div class="galaxy-3d-hint">Drag to orbit 3D space · Scroll to zoom · Click any planet</div>
@@ -1024,11 +1025,45 @@
               <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
                 <div id="cd-planet-graphic" class="planet-preview-box"></div>
                 <div>
-                  <strong id="cd-planet-name" style="font-family:var(--font-display);font-size:15px">TERRA-I</strong>
+                  <strong id="cd-planet-name" style="font-family:var(--font-display);font-size:15px">TERRA</strong>
                   <div class="status-msg" id="cd-planet-sub" style="margin:2px 0 0 0"></div>
                 </div>
               </div>
               <div id="planet-regions-list" class="region-grid"></div>
+            </div>
+          </div>
+
+          <!-- ∞ UNCHARTED EXPANSE (Infinite Hex-Orrery Frontier, unlocked after defeating Hyperion Star) -->
+          <div class="galaxy-layout" id="campaign-expanse-layout" style="display:none">
+            <div class="galaxy-3d-wrap card" id="expanse-hex-wrap">
+              <canvas id="expanse-hex-canvas"></canvas>
+              <div class="galaxy-3d-hint">Drag to pan Hex Star-Chart · Scroll to zoom · Click any hex to Scout or Deploy</div>
+            </div>
+
+            <div class="planet-regions-panel card" id="expanse-inspector-panel">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px">
+                <strong id="expanse-hex-title" style="font-family:var(--font-display);font-size:15px">∞ UNCHARTED EXPANSE</strong>
+                <span class="pill" id="expanse-hud-pill">◆ 100 Shards · Hull 3/3 · 0 Triads</span>
+              </div>
+              <div class="status-msg mono-sm" id="expanse-hex-law" style="margin:0 0 6px 0">Select an adjacent hex to Scout or Deploy.</div>
+              <div class="mono-sm" id="expanse-hex-meta" style="margin-bottom:8px;opacity:0.85"></div>
+              <div class="btn-row" style="margin:0 0 8px 0;flex-wrap:wrap">
+                <button type="button" class="btn btn-sm" id="btn-expanse-scout">Scout Sector (25 Shards)</button>
+                <button type="button" class="btn btn-sm primary" id="btn-expanse-deploy">Deploy Frontier</button>
+                <button type="button" class="btn btn-sm" id="btn-expanse-extract" style="display:none">Extract VM Law Chip</button>
+                <button type="button" class="btn btn-sm" id="btn-expanse-fuse">Fuse 2 Chips → Master</button>
+              </div>
+              <div style="margin-top:4px">
+                <div class="mono-sm" style="font-weight:700;margin-bottom:4px">Extracted Procedural VM Chips (<span id="expanse-chip-count">0/24</span> · Equip up to 2):</div>
+                <div id="expanse-chips-list" style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px"></div>
+              </div>
+              <div style="border-top:1px solid rgba(255,255,255,0.1);padding-top:6px">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+                  <span class="mono-sm" style="font-weight:700">Fallen Commander Bounties (Relay)</span>
+                  <button type="button" class="btn btn-sm" id="btn-expanse-refresh-bounties">Refresh</button>
+                </div>
+                <div id="expanse-bounties-list" class="mono-sm" style="display:flex;flex-direction:column;gap:4px;max-height:110px;overflow:auto"></div>
+              </div>
             </div>
           </div>
 

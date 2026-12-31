@@ -1,9 +1,10 @@
 use alt_f_tetra_core::{
-    bfs_reachable_placements, breed_rulesets, prove_replay, synthesize_puzzle,
-    verify_receipt_integrity, ActivePiece, BoardTopology, Cell, GameState, GameStats,
-    HandlingConfig, InputFrame, InputTranslator, MatchStatus, NexusWellState, PieceEconomyState,
-    PlayerReplay, PuzzleSynthesisSpec, RawInputState, Replay, Ruleset, ScenarioConfig, StateDag,
-    ZkExecutionReceipt, REPLAY_SCHEMA_VERSION,
+    bfs_reachable_placements, breed_rulesets, generate_frontier_world, prove_replay,
+    synthesize_puzzle, verify_receipt_integrity, ActivePiece, BoardTopology, Cell, GameState,
+    GameStats, HandlingConfig, InputFrame, InputTranslator, MatchStatus, NexusWellState,
+    PieceEconomyState, PlayerDnaBias, PlayerReplay, PuzzleSynthesisSpec, RawInputState, Replay,
+    Ruleset, ScenarioConfig, StateDag, WorldFingerprint, ZkExecutionReceipt,
+    REPLAY_SCHEMA_VERSION,
 };
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -688,4 +689,33 @@ pub fn verify_zk_receipt_json(receipt_json: &str) -> Result<bool, JsValue> {
     verify_receipt_integrity(&receipt)
         .map(|_| true)
         .map_err(|e| JsValue::from_str(&e))
+}
+
+/// Uncharted Expanse: Synthesizes a quality-gated, auto-calibrated infinite Frontier World.
+#[wasm_bindgen]
+pub fn generate_frontier_world_json(
+    base_ruleset_json: &str,
+    seed_hex: &str,
+    epoch: u32,
+    dna_bias_json: &str,
+    recent_fingerprints_json: &str,
+) -> Result<String, JsValue> {
+    let base = Ruleset::from_json(base_ruleset_json)
+        .map_err(|e| JsValue::from_str(&format!("{e}")))?;
+    let mut seed = [0u8; 32];
+    if let Ok(decoded) = hex::decode(seed_hex.trim()) {
+        let len = decoded.len().min(32);
+        seed[..len].copy_from_slice(&decoded[..len]);
+    } else {
+        for (i, b) in seed_hex.as_bytes().iter().take(32).enumerate() {
+            seed[i] = *b;
+        }
+    }
+    let bias: PlayerDnaBias = serde_json::from_str(dna_bias_json).unwrap_or_default();
+    let recent: Vec<WorldFingerprint> =
+        serde_json::from_str(recent_fingerprints_json).unwrap_or_default();
+    let world = generate_frontier_world(&base, seed, epoch, &bias, &recent)
+        .map_err(|e| JsValue::from_str(&e))?;
+    serde_json::to_string(&world)
+        .map_err(|e| JsValue::from_str(&format!("serialize frontier world: {e}")))
 }

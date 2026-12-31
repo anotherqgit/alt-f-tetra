@@ -20,8 +20,10 @@ import {
   countConqueredRegionsOnPlanet,
   evaluateMissionStars,
   isCampaignUnlockAll,
+  isHyperionUnlocked,
   isMissionUnlocked,
   isPlanetConqueredOnThreat,
+  isUnchartedExpanseUnlocked,
   loadCampaignProgress,
   recordMissionClearRetroactive,
   saveCampaignProgress,
@@ -87,6 +89,20 @@ import {
   buildSocraticDebrief,
   copilotController,
 } from "./botCoachUltra";
+import {
+  ExpanseHexMapView,
+  applyProceduralChips,
+  extractProceduralChipFromWorld,
+  fetchFallenCommanderBounties,
+  fuseLatestProceduralChips,
+  loadExpanseState,
+  prepareFrontierWorldMatch,
+  publishFallenCommanderBounty,
+  recordExpanseDefeat,
+  recordExpanseVictory,
+  saveExpanseState,
+  scoutHexSector,
+} from "./unchartedExpanse";
 import {
   CLUSTER_NAMES,
   PIECE_INFUSIONS,
@@ -1688,6 +1704,7 @@ class AltFTetraApp {
   private activeHybridKey: string | null = null;
   private activeVaultKey: string | null = null;
   private activeDnaContract = false;
+  private activeExpanseHexKey: string | null = null;
 
   public startCustomCampaignScenario(
     ruleset: Ruleset,
@@ -1703,6 +1720,7 @@ class AltFTetraApp {
       hybridKey?: string;
       vaultKey?: string;
       dnaContract?: boolean;
+      expanseHexKey?: string;
     }
   ): void {
     this.clearAllModeFlags();
@@ -1716,6 +1734,7 @@ class AltFTetraApp {
     this.activeHybridKey = opts?.hybridKey ?? null;
     this.activeVaultKey = opts?.vaultKey ?? null;
     this.activeDnaContract = Boolean(opts?.dnaContract);
+    this.activeExpanseHexKey = opts?.expanseHexKey ?? null;
     this.setChessTurnState(0, true);
     this.resetMatch(randomSeedHex(), JSON.stringify(ruleset, null, 2), scenario, null, null, null);
     this.switchTab("play");
@@ -3187,19 +3206,7 @@ class AltFTetraApp {
       this.galaxy3d?.focusPlanet(idx);
       this.renderCampaignTree();
     });
-    const starBtn = document.createElement("button");
-    starBtn.className = `sector-tab${this.selectedSectorIdx === sectors.length - 1 ? " active" : ""}`;
-    starBtn.style.borderColor = "#fde047";
-    starBtn.style.color = "#fde047";
-    starBtn.textContent = "★ HYPERION STAR (Beyond Hardest)";
-    starBtn.addEventListener("click", () => {
-      const idx = sectors.length - 1;
-      this.selectedSectorIdx = idx;
-      this.selectedMissionId = sectors[idx].missions[0].id;
-      this.galaxy3d?.focusPlanet(idx);
-      this.renderCampaignTree();
-    });
-    tabsEl.append(prevBtn, nextBtn, starBtn);
+    tabsEl.append(prevBtn, nextBtn);
 
     const jumpWrap = document.createElement("div");
     jumpWrap.style.display = "inline-flex";
@@ -3367,7 +3374,11 @@ class AltFTetraApp {
 
     const startBtn = document.getElementById("btn-cd-start") as HTMLButtonElement;
     startBtn.disabled = !unlocked;
-    startBtn.textContent = unlocked ? "Deploy" : "Locked (Conquer previous node)";
+    startBtn.textContent = unlocked
+      ? "Deploy"
+      : selectedMission.sectorNum === 19 && !isHyperionUnlocked(this.campaignProgress)
+        ? "Locked (Conquer all 18 Canonical Worlds first)"
+        : "Locked (Conquer previous node)";
     startBtn.onclick = () => {
       if (!unlocked) return;
       this.launchCampaignMission(selectedMission!);
@@ -3376,9 +3387,12 @@ class AltFTetraApp {
 
   private launchCampaignMission(mission: CampaignMission): void {
     const endSt = loadCampaignEndgameState();
-    const rs = applyPieceInfusion(
-      applyMegaCampaignModifiers(buildMissionRuleset(mission), loadCampaignMegaState()),
-      endSt.activeInfusionId
+    const rs = applyProceduralChips(
+      applyPieceInfusion(
+        applyMegaCampaignModifiers(buildMissionRuleset(mission), loadCampaignMegaState()),
+        endSt.activeInfusionId
+      ),
+      loadExpanseState()
     );
     const sc = buildMissionScenarioWithConquest(mission, this.campaignProgress);
     this.clearAllModeFlags();
@@ -7286,6 +7300,20 @@ class AltFTetraApp {
                 `Reached ${this.towerAltitude.toFixed(1)}m · Floor ${f.floor} (${f.name})`,
                 snap
               );
+            } else if (this.activeExpanseHexKey) {
+              const res = recordExpanseDefeat(this.activeExpanseHexKey);
+              this.activeExpanseHexKey = null;
+              if (res.scarred) {
+                this.showCallout("HULL BREACHED · ANOMALY SCAR FORMED");
+                this.openPostGameModal(
+                  "ANOMALY SCAR FORMED",
+                  "Expanse Hull reached 0 — streak reset & hex scarred for 2× revenge bounty!",
+                  snap
+                );
+              } else {
+                this.showCallout(`EXPANSE HULL DAMAGED (${res.hullLeft}/3)`);
+                this.openPostGameModal("EXPANSE HULL DAMAGED", `Remaining Hull: ${res.hullLeft}/3.`, snap);
+              }
             } else if (this.activeClusterExpedition) {
               const est = loadCampaignEndgameState();
               this.activeClusterExpedition = false;
@@ -7383,6 +7411,25 @@ class AltFTetraApp {
             } else {
               this.openPostGameModal("TRY AGAIN", res.note, snap);
             }
+          } else if (this.activeExpanseHexKey) {
+            const hexKey = this.activeExpanseHexKey;
+            this.activeExpanseHexKey = null;
+            const res = recordExpanseVictory(hexKey, snap.tick);
+            if (res.world) {
+              const relayBase =
+                (document.getElementById("mp-server-url") as HTMLInputElement | null)?.value
+                  ?.replace(/^ws/i, "http")
+                  ?.replace(/\/ws$/i, "") || "";
+              if (relayBase.startsWith("http")) {
+                void publishFallenCommanderBounty(relayBase, res.world, "Commander", true, snap.tick, snap.state_hash);
+              }
+            }
+            this.showCallout(`FRONTIER CONQUERED! +${res.shardsEarned} SHARDS (${res.streakMult.toFixed(1)}×)`);
+            this.openPostGameModal(
+              "FRONTIER SECTOR CONQUERED",
+              `+${res.shardsEarned} Cartography Shards (${res.streakMult.toFixed(1)}× Streak · ${res.triads} Triads). Return to ∞ Uncharted Expanse to Extract its VM Law Chip!`,
+              snap
+            );
           } else if (this.activeClusterExpedition) {
             const est = loadCampaignEndgameState();
             this.activeClusterExpedition = false;
@@ -7879,6 +7926,182 @@ app.start().then(() => {
     uiToast.show(`Loaded ${built.seedCode} · ${built.tierInfo.tier} (~${built.tierInfo.clearRatePct}% clear)`, "ok");
     app.startCustomCampaignScenario(built.ruleset, null, built.label, { dysonRing: built.ring });
   });
+
+  // ============== ∞ UNCHARTED EXPANSE (Sprints 2–4 Hex-Orrery, Chip Extraction & Bounties) ==============
+  let expanseView: ExpanseHexMapView | null = null;
+  let inExpanseView = false;
+
+  const refreshExpansePanel = () => {
+    const st = loadExpanseState();
+    expanseView?.setState(st);
+    const hudPill = document.getElementById("expanse-hud-pill");
+    if (hudPill) {
+      hudPill.textContent = `◆ ${st.shards} Shards · Hull ${st.hull}/${st.maxHull} · ${st.triadCount} Triads · ${st.totalConquered} Cleared`;
+    }
+    const sel = st.hexes[st.selectedHexKey] ?? st.hexes["1,0"];
+    const titleEl = document.getElementById("expanse-hex-title");
+    const lawEl = document.getElementById("expanse-hex-law");
+    const metaEl = document.getElementById("expanse-hex-meta");
+    const scoutBtn = document.getElementById("btn-expanse-scout") as HTMLButtonElement | null;
+    const deployBtn = document.getElementById("btn-expanse-deploy") as HTMLButtonElement | null;
+    const extractBtn = document.getElementById("btn-expanse-extract") as HTMLButtonElement | null;
+
+    if (sel && titleEl && lawEl && metaEl) {
+      if (sel.q === 0 && sel.r === 0) {
+        titleEl.textContent = "★ HYPERION ANCHOR (0, 0)";
+        lawEl.textContent = "Central Stellar Anchor. Click any adjacent Epoch hex to expand outward.";
+        metaEl.textContent = `Streak: ${st.streak}× · Triads: ${st.triadCount}`;
+        if (scoutBtn) scoutBtn.disabled = true;
+        if (deployBtn) deployBtn.disabled = true;
+      } else if (sel.world) {
+        titleEl.textContent = `${sel.world.world_name} · Epoch ${sel.epoch} (${sel.state.toUpperCase()})`;
+        lawEl.textContent = `Law [${sel.world.synthesized_law.name}]: ${sel.world.synthesized_law.summary}`;
+        metaEl.textContent = `Cavern: ${sel.world.cavern_label}${sel.world.xenomino_label ? ` · Xenomino: ${sel.world.xenomino_label}` : ""} · Gate: ${sel.world.quality.bot_survived_pieces}p survived · Seed: ${sel.world.seed_code}`;
+        if (scoutBtn) scoutBtn.disabled = true;
+        if (deployBtn) deployBtn.disabled = false;
+      } else {
+        const cost = sel.epoch <= 1 ? 0 : 25;
+        titleEl.textContent = `Uncharted Hex (${sel.q}, ${sel.r}) · Epoch ${sel.epoch}`;
+        lawEl.textContent = "Deep-space fog. Scout to synthesize & quality-gate a unique Frontier World.";
+        metaEl.textContent = `Scout Cost: ${cost === 0 ? "FREE (Epoch 1)" : `${cost} Shards`}`;
+        if (scoutBtn) {
+          scoutBtn.disabled = false;
+          scoutBtn.textContent = cost === 0 ? "Scout Sector (FREE)" : `Scout Sector (${cost} Shards)`;
+        }
+        if (deployBtn) deployBtn.disabled = true;
+      }
+    }
+
+    if (extractBtn) {
+      if (st.lastPendingExtractWorld) {
+        extractBtn.style.display = "inline-flex";
+        extractBtn.textContent = `Extract Chip: ${st.lastPendingExtractWorld.synthesized_law.name}`;
+      } else {
+        extractBtn.style.display = "none";
+      }
+    }
+
+    const chipCount = document.getElementById("expanse-chip-count");
+    if (chipCount) chipCount.textContent = `${st.proceduralChips.length}/24`;
+    const chipsList = document.getElementById("expanse-chips-list");
+    if (chipsList) {
+      chipsList.innerHTML = "";
+      if (st.proceduralChips.length === 0) {
+        chipsList.innerHTML = `<span class="mono-sm" style="opacity:0.65">Conquer Frontier Worlds to extract unique VM Law Chips.</span>`;
+      } else {
+        for (const c of st.proceduralChips) {
+          const eq = st.equippedProceduralIds.includes(c.id);
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = `btn btn-sm ${eq ? "primary" : ""}`;
+          if (c.corrupted) b.style.borderColor = "#f43f5e";
+          b.title = `[${c.sourceWorld}] ${c.summary}`;
+          b.textContent = `${eq ? "✓ " : ""}${c.name}`;
+          b.addEventListener("click", () => {
+            const cur = loadExpanseState();
+            if (cur.equippedProceduralIds.includes(c.id)) {
+              cur.equippedProceduralIds = cur.equippedProceduralIds.filter((x) => x !== c.id);
+            } else {
+              if (cur.equippedProceduralIds.length >= 2) cur.equippedProceduralIds.shift();
+              cur.equippedProceduralIds.push(c.id);
+            }
+            saveExpanseState(cur);
+            refreshExpansePanel();
+          });
+          chipsList.appendChild(b);
+        }
+      }
+    }
+  };
+
+  const setCampaignSubView = (expanse: boolean) => {
+    if (expanse && !isUnchartedExpanseUnlocked((app as unknown as { campaignProgress: CampaignProgressMap }).campaignProgress)) {
+      uiToast.show("Defeat Hyperion Star (World 19) to unlock ∞ Uncharted Expanse (or enable Unlock All).", "warn");
+      return;
+    }
+    inExpanseView = expanse;
+    const orrEl = document.getElementById("campaign-orrery-layout");
+    const expEl = document.getElementById("campaign-expanse-layout");
+    if (orrEl) orrEl.style.display = expanse ? "none" : "grid";
+    if (expEl) expEl.style.display = expanse ? "grid" : "none";
+    document.getElementById("btn-camp-view-orrery")?.classList.toggle("primary", !expanse);
+    document.getElementById("btn-camp-view-expanse")?.classList.toggle("primary", expanse);
+    if (expanse) {
+      if (!expanseView) {
+        const cv = document.getElementById("expanse-hex-canvas") as HTMLCanvasElement | null;
+        if (cv) {
+          expanseView = new ExpanseHexMapView(cv);
+          expanseView.onSelectHex = () => refreshExpansePanel();
+        }
+      }
+      expanseView?.setActive(true);
+      refreshExpansePanel();
+    } else {
+      expanseView?.setActive(false);
+    }
+  };
+
+  document.getElementById("btn-camp-view-orrery")?.addEventListener("click", () => setCampaignSubView(false));
+  document.getElementById("btn-camp-view-expanse")?.addEventListener("click", () => setCampaignSubView(true));
+
+  document.getElementById("btn-expanse-scout")?.addEventListener("click", () => {
+    const st = loadExpanseState();
+    const res = scoutHexSector(st, st.selectedHexKey);
+    uiToast.show(res.msg, res.ok ? "ok" : "warn");
+    refreshExpansePanel();
+  });
+
+  document.getElementById("btn-expanse-deploy")?.addEventListener("click", () => {
+    const st = loadExpanseState();
+    const sel = st.hexes[st.selectedHexKey];
+    if (!sel?.world) {
+      uiToast.show("Scout this hex sector first!", "warn");
+      return;
+    }
+    const match = prepareFrontierWorldMatch(sel.world, loadCampaignMegaState(), st);
+    app.startCustomCampaignScenario(match.ruleset, match.scenario, match.label, { expanseHexKey: sel.key });
+  });
+
+  document.getElementById("btn-expanse-extract")?.addEventListener("click", () => {
+    const st = loadExpanseState();
+    if (!st.lastPendingExtractWorld) return;
+    const res = extractProceduralChipFromWorld(st.lastPendingExtractWorld);
+    uiToast.show(res.msg, res.ok ? "ok" : "warn");
+    refreshExpansePanel();
+  });
+
+  document.getElementById("btn-expanse-fuse")?.addEventListener("click", () => {
+    const res = fuseLatestProceduralChips();
+    uiToast.show(res.msg, res.ok ? "ok" : "warn");
+    refreshExpansePanel();
+  });
+
+  document.getElementById("btn-expanse-refresh-bounties")?.addEventListener("click", async () => {
+    const listEl = document.getElementById("expanse-bounties-list");
+    if (!listEl) return;
+    const relayBase =
+      (document.getElementById("mp-server-url") as HTMLInputElement | null)?.value
+        ?.replace(/^ws/i, "http")
+        ?.replace(/\/ws$/i, "") || "";
+    if (!relayBase.startsWith("http")) {
+      listEl.textContent = "Connect a Relay Server URL in Multiplayer to load Fallen Commander Bounties.";
+      return;
+    }
+    listEl.textContent = "Fetching Fallen Commander Bounties...";
+    const bounties = await fetchFallenCommanderBounties(relayBase);
+    if (bounties.length === 0) {
+      listEl.textContent = "No bounties published yet — conquer a Frontier Sector to publish the first!";
+      return;
+    }
+    listEl.innerHTML = bounties
+      .slice(0, 8)
+      .map(
+        (b) =>
+          `<div><strong>${b.world_name}</strong> (E${b.epoch} · by ${b.discoverer}) · ${b.clears}/${b.attempts} clears · ★${b.upvotes}</div>`
+      )
+      .join("");
+  });
+  void inExpanseView;
 
   document.querySelectorAll<HTMLButtonElement>("[data-mega-reality]").forEach((btn) => {
     btn.addEventListener("click", () => {

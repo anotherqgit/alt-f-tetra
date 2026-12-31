@@ -312,6 +312,42 @@ export function verify_zk_receipt_json(receipt_json) {
     return ret[0] !== 0;
 }
 
+/**
+ * Uncharted Expanse: Synthesizes a quality-gated, auto-calibrated infinite Frontier World.
+ * @param {string} base_ruleset_json
+ * @param {string} seed_hex
+ * @param {number} epoch
+ * @param {string} dna_bias_json
+ * @param {string} recent_fingerprints_json
+ * @returns {string}
+ */
+export function generate_frontier_world_json(base_ruleset_json, seed_hex, epoch, dna_bias_json, recent_fingerprints_json) {
+    let deferred6_0;
+    let deferred6_1;
+    try {
+        const ptr0 = passStringToWasm0(base_ruleset_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(seed_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(dna_bias_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(recent_fingerprints_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ret = wasm.generate_frontier_world_json(ptr0, len0, ptr1, len1, epoch, ptr2, len2, ptr3, len3);
+        var ptr5 = ret[0];
+        var len5 = ret[1];
+        if (ret[3]) {
+            ptr5 = 0; len5 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred6_0 = ptr5;
+        deferred6_1 = len5;
+        return getStringFromWasm0(ptr5, len5);
+    } finally {
+        wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
+    }
+}
+
 function getArrayU16FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getUint16ArrayMemory0().subarray(ptr / 2, ptr / 2 + len);

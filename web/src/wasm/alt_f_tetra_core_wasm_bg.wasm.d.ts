@@ -5,6 +5,7 @@ export const __wbg_wasmgame_free: (a: number, b: number) => void;
 export const __wbg_wasminputtranslator_free: (a: number, b: number) => void;
 export const breed_rulesets_json: (a: number, b: number, c: number, d: number, e: number, f: bigint, g: number) => [number, number, number, number];
 export const encode_single_player_replay: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
+export const generate_frontier_world_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
 export const hash_ruleset: (a: number, b: number) => [number, number, number, number];
 export const prove_replay_zk_json: (a: number, b: number, c: bigint) => [number, number, number, number];
 export const synthesize_puzzle_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
