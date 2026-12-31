@@ -1,8 +1,12 @@
 # Alt-F-Tetra
 
+
+[![Play now!](https://shields.io)](https://anotherqgit.github.io/alt-f-tetra/)
+
+
 block stacker game/client
 
-## Gameplay Features
+## Some of the Gameplay Features
 - **Solo Modes**
 - **Galactic Conquest Campaign** 
 - **Quickplay (ALT-TOWER)**
@@ -13,7 +17,7 @@ block stacker game/client
 - **Replays & ZK Execution Receipts**
 
 
-## Quick Start
+## Running Yourself
 
 ### 1. Run Rust Tests
 ```bash
