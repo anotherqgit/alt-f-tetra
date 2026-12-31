@@ -1,4 +1,4 @@
-import soloCatalog from "./soloCatalog.json";
+import soloCatalog from "../../data/solo-catalog.json";
 import botProfiles from "./botProfiles.json";
 import { gpuSdfBoard, saveBoardTheme, type BoardMaterialId } from "./gpuBoardEngine";
 import { loadSoundManifest, saveSoundManifest, SOUND_SCALES, type SoundManifest } from "./soundManifest";
@@ -127,7 +127,8 @@ export class UiOverhaulController {
     bar.innerHTML = `
       <input id="solo-matrix-search" class="cmd-input" style="margin:0;flex:1;min-width:180px" placeholder="Filter solo modes by name, mechanic, or topology..." />
       <div class="solo-matrix-tags" id="solo-matrix-tags">
-        <button type="button" class="fh-btn primary" data-cat="all">All</button>
+        <button type="button" class="fh-btn primary" data-cat="flagship">Flagship</button>
+        <button type="button" class="fh-btn" data-cat="all">All (52)</button>
         <button type="button" class="fh-btn" data-cat="classic">Classic</button>
         <button type="button" class="fh-btn" data-cat="topology">Topology</button>
         <button type="button" class="fh-btn" data-cat="physics">Physics</button>
@@ -138,12 +139,25 @@ export class UiOverhaulController {
     `;
     header.insertAdjacentElement("afterend", bar);
 
+    const FLAGSHIP_IDS = new Set<string>([
+      "free-play",
+      "sprint-40",
+      "blitz-2m",
+      "cheese-20",
+      "tetra-league-s2",
+      "four-wide",
+      "singularity-cascade",
+      "mobius-circuit",
+      "chrono-gauntlet",
+      "nexus-architect",
+    ]);
+
     const catLookup = new Map<string, string>();
     for (const item of SOLO_CATALOG) {
       catLookup.set(item.id, item.category);
     }
 
-    let activeCat = "all";
+    let activeCat = "flagship";
     const applyFilter = () => {
       const q = (bar.querySelector<HTMLInputElement>("#solo-matrix-search")?.value ?? "").trim().toLowerCase();
       tabModes.querySelectorAll<HTMLButtonElement>("[data-solo]").forEach((card) => {
@@ -151,10 +165,16 @@ export class UiOverhaulController {
         const text = (card.textContent ?? "").toLowerCase();
         const cat = catLookup.get(id) ?? "classic";
         const matchQ = !q || text.includes(q) || id.includes(q);
-        const matchCat = activeCat === "all" || cat === activeCat;
+        const matchCat =
+          activeCat === "all"
+            ? true
+            : activeCat === "flagship"
+              ? FLAGSHIP_IDS.has(id)
+              : cat === activeCat;
         card.style.display = matchQ && matchCat ? "" : "none";
       });
     };
+    applyFilter();
 
     bar.querySelector("#solo-matrix-search")?.addEventListener("input", applyFilter);
     bar.querySelectorAll<HTMLButtonElement>("[data-cat]").forEach((btn) => {

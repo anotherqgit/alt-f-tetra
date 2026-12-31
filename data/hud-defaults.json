@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "defaultHudStats": ["time", "lines", "score", "pps", "b2b", "combo"],
+  "defaultStatPrecision": 3,
+  "defaultLockBarPosition": "under-board",
+  "layout": {
+    "sidePanelW": 104,
+    "meterW": 12,
+    "statSpacing": 42
+  }
+}

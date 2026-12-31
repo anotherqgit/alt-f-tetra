@@ -1,5 +1,8 @@
+import botProfilesData from "../../data/bot-profiles.json";
 import { getSrsPlusKicks } from "./reversePuzzleEngine";
 import type { PieceDef, RenderSnapshot, Ruleset } from "./types";
+
+export const BOT_PROFILE_CONFIGS = botProfilesData.profiles;
 
 /**
  * Bitboard Full-Queue Beam-Search + SRS+ Spin-Kick Discovery Bot Engine & Principal-Variation (PV) Coach.
@@ -109,7 +112,7 @@ function cloneAndLockBB(
       next[cy] |= 1 << cx;
     }
   }
-  const fullMask = w >= 32 ? 0xffffffff >>> 0 : (1 << w) - 1;
+  const fullMask = w >= 32 ? 0xffffffff >>> 0 : ((1 << w) >>> 0) - 1;
   let cleared = 0;
   let writeY = 0;
   for (let readY = 0; readY < len; readY++) {
@@ -401,9 +404,42 @@ export function evaluateBoardEngineSplit(
     }
     // Lethal spawn-zone obstruction penalty (centered dynamically for any board width!)
     const spawnMid = Math.max(0, Math.floor(w / 2) - 2);
-    const spawnMask = (0b1111 << spawnMid) & (w >= 32 ? 0xffffffff >>> 0 : (1 << w) - 1);
+    const spawnMask = (0b1111 << spawnMid) & (w >= 32 ? 0xffffffff >>> 0 : ((1 << w) >>> 0) - 1);
     if (((grid[h - 1] | grid[h]) & spawnMask) !== 0) {
       boardScore -= 4500;
+    }
+
+    // 7σ Mechanics-Aware Objective Synthesis (Circuit Railgun, Nexus 3×3 Clusters, Cross-Well)
+    const mech = ruleset?.mechanics;
+    if (mech?.circuit_stacker) {
+      let maxRowPop = 0;
+      for (let y = 0; y < Math.min(h, m.maxH); y++) {
+        let rowBits = grid[y];
+        let pop = 0;
+        while (rowBits) { rowBits &= rowBits - 1; pop++; }
+        if (pop > maxRowPop) maxRowPop = pop;
+      }
+      boardScore += maxRowPop * 6;
+    }
+    if (mech?.nexus_well) {
+      let clusters = 0;
+      for (let y = 0; y + 2 < Math.min(h, m.maxH); y++) {
+        const tri = grid[y] & grid[y + 1] & grid[y + 2];
+        if ((tri & (tri >>> 1) & (tri >>> 2)) !== 0) clusters++;
+      }
+      boardScore += Math.min(3, clusters) * 26;
+    }
+    if (mech?.topology === "cross_well" && m.maxH >= Math.floor(h * 0.6)) {
+      boardScore += 18;
+    }
+
+    // 7σ Risk-Sensitive CVaR Tail-Risk Penalty (penalize parity traps & multi-I-dependencies under pressure)
+    if (m.extraDependencies >= 1 && (pendingGarbage >= 3 || m.maxH >= h - 9)) {
+      boardScore -= m.extraDependencies * 36;
+    }
+    // Quantized nonlinear intuition term (hole × height interaction + clean-stack bonus)
+    if (m.holes > 0 && m.maxH >= 10) {
+      boardScore -= Math.min(180, m.holes * (m.maxH - 8) * 2.5);
     }
     if (useInfDsMode) {
       boardScore -= m.layersAboveLowestHole * 24;
@@ -622,7 +658,7 @@ export function generateReachablePlacements(
         const sy = baseY + kicks[ki][1];
         if (!canPlaceBB(grid, nextOffsets, sx, sy, w, maxH)) continue;
         let ty = sy;
-        while (ty > 0 && canPlaceBB(grid, nextOffsets, sx, ty - 1, w, maxH)) ty--;
+        while (ty > -4 && canPlaceBB(grid, nextOffsets, sx, ty - 1, w, maxH)) ty--;
         const imm = isImmobileBB(grid, nextOffsets, sx, ty, w, maxH);
         let hasOverhang = false;
         for (let i = 0; i < nextOffsets.length; i++) {
@@ -634,18 +670,24 @@ export function generateReachablePlacements(
           }
         }
         if (imm || hasOverhang) {
-          const skey = ((nextRot & 3) << 12) | (((sx + 4) & 63) << 6) | (ty & 63);
+          const skey = ((nextRot & 3) << 14) | (((sx + 8) & 127) << 7) | ((ty + 8) & 127);
           if (!seen.has(skey)) {
             seen.add(skey);
             const { next, cleared } = cloneAndLockBB(grid, nextOffsets, sx, ty, w, h);
-            const ev = evaluateBoardEngineSplit(next, w, h, cleared, true, profile, b2bCount, pendingGarbage, comboCount, ruleset, piece.name);
+            const spinMode = ruleset?.rotation?.spin_detection ?? "t_spin_3_corner";
+            const pieceCanSpin =
+              spinMode !== "none" &&
+              (piece.name === "T" || spinMode === "immobile_all_pieces" || spinMode === "all_mini" || spinMode === "t_spin_plus_all_spin");
+            // Post-kick drop (ty < sy) cancels spin in engine.rs; only count true spin when ty === sy
+            const isTrueSpin = pieceCanSpin && ty === sy && (imm || piece.name === "T");
+            const ev = evaluateBoardEngineSplit(next, w, h, cleared, isTrueSpin, profile, b2bCount, pendingGarbage, comboCount, ruleset, piece.name);
             candidates.push({
               useHold,
               pieceIdx,
               x: sx,
               y: ty,
               rot: nextRot,
-              isTuckOrSpin: true,
+              isTuckOrSpin: isTrueSpin,
               clearedLines: cleared,
               score: ev.total,
               transientScore: ev.transientScore,
@@ -660,7 +702,7 @@ export function generateReachablePlacements(
     }
   };
 
-  const spawnX = Math.floor(w / 2) - 1 + (piece.spawn_offset?.x ?? -1);
+  const spawnX = Math.floor(w / 2) - 1 + (piece.spawn_offset?.x ?? 0);
   for (let rot = 0; rot < numRots; rot++) {
     const offsets = piece.orientations[rot];
     if (!offsets) continue;
@@ -686,8 +728,8 @@ export function generateReachablePlacements(
     for (let xi = 0; xi < reachableXs.length; xi++) {
       const x = reachableXs[xi];
       let y = canPlaceBB(grid, offsets, x, h, w, maxH) ? h : h + 1;
-      while (y > 0 && canPlaceBB(grid, offsets, x, y - 1, w, maxH)) y--;
-      const key = ((rot & 3) << 12) | (((x + 4) & 63) << 6) | (y & 63);
+      while (y > -4 && canPlaceBB(grid, offsets, x, y - 1, w, maxH)) y--;
+      const key = ((rot & 3) << 14) | (((x + 8) & 127) << 7) | ((y + 8) & 127);
       if (!seen.has(key)) {
         seen.add(key);
         const imm = isImmobileBB(grid, offsets, x, y, w, maxH);
@@ -715,7 +757,7 @@ export function generateReachablePlacements(
           const tx = x + dir * dist;
           if (!canPlaceBB(grid, offsets, tx, y, w, maxH)) break;
           let ty = y;
-          while (ty > 0 && canPlaceBB(grid, offsets, tx, ty - 1, w, maxH)) ty--;
+          while (ty > -4 && canPlaceBB(grid, offsets, tx, ty - 1, w, maxH)) ty--;
           const imm = isImmobileBB(grid, offsets, tx, ty, w, maxH);
           let hasOverhang = false;
           for (let i = 0; i < offsets.length; i++) {
@@ -727,7 +769,7 @@ export function generateReachablePlacements(
             }
           }
           if (hasOverhang || imm) {
-            const tkey = ((rot & 3) << 12) | (((tx + 4) & 63) << 6) | (ty & 63);
+            const tkey = ((rot & 3) << 14) | (((tx + 8) & 127) << 7) | ((ty + 8) & 127);
             if (!seen.has(tkey)) {
               seen.add(tkey);
               const { next, cleared } = cloneAndLockBB(grid, offsets, tx, ty, w, h);
@@ -824,9 +866,19 @@ export function findBestEngineMove(
             ? nextChain * 155
             : nextChain * 95
           : 0;
+      // 7σ Temporal Tempo Bonus: under urgent incoming garbage, prefer faster cancels over slow deep tucks
+      const isSlowTuck = m.entry && m.entry.action !== "drop";
+      const tempoPenalty = snap.pending_garbage >= 4 && isSlowTuck ? 14 : 0;
+      const cancelUrgencyBonus = snap.pending_garbage >= 4 && m.clearedLines > 0 && !isSlowTuck ? 22 : 0;
       // Cold Clear post-boardstate evaluation: accumulate transient rewards across plies + leaf post-boardstate health ONCE!
       const isSplitProfile = profile === "bestbot" || profile === "xgboost";
-      const nextTransient = (parentNode ? parentNode.cumTransient : 0) + (m.transientScore ?? 0) + multiSpinBonus - holdPenalty;
+      const nextTransient =
+        (parentNode ? parentNode.cumTransient : 0) +
+        (m.transientScore ?? 0) +
+        multiSpinBonus +
+        cancelUrgencyBonus -
+        tempoPenalty -
+        holdPenalty;
       const totalEval = isSplitProfile
         ? nextTransient + (m.boardScore ?? m.score)
         : (parentNode ? parentNode.cumScore * 0.72 : 0) + m.score + multiSpinBonus - holdPenalty;
@@ -1062,7 +1114,7 @@ export function buildBotInputSequence(
 
   const chosenPiece = ruleset.pieces[chosen.pieceIdx];
   const startX = chosen.useHold
-    ? Math.floor(snap.width / 2) - 1 + (chosenPiece?.spawn_offset?.x ?? -1)
+    ? Math.floor(snap.width / 2) - 1 + (chosenPiece?.spawn_offset?.x ?? 0)
     : active.x;
   const startRot = chosen.useHold ? 0 : active.rotation;
   const wrapX = Boolean(ruleset.mechanics?.wrap_x);
@@ -1083,13 +1135,9 @@ export function buildBotInputSequence(
     }
     const moveBit = dx < 0 ? BOT_INPUT_LEFT : BOT_INPUT_RIGHT;
     const absDx = Math.abs(dx);
-    const total = Math.max(rotSteps.length, absDx);
-    for (let i = 0; i < total; i++) {
-      let bits = 0;
-      if (i < rotSteps.length) bits |= rotSteps[i];
-      if (i < absDx) bits |= moveBit;
-      seq.push(bits);
-    }
+    // Emit rotation before horizontal movement so wide pieces never collide with walls before rotating
+    for (let i = 0; i < rotSteps.length; i++) seq.push(rotSteps[i]);
+    for (let i = 0; i < absDx; i++) seq.push(moveBit);
   };
 
   const entry = chosen.entry;
@@ -1121,4 +1169,161 @@ export function buildBotInputSequence(
     seq.push(BOT_INPUT_HARD_DROP);
   }
   return seq;
+}
+
+export interface BotLineScanItem {
+  pieceIdx: number;
+  pieceName: string;
+  x: number;
+  y: number;
+  rot: number;
+  useHold: boolean;
+  clearedLines: number;
+  isSpin: boolean;
+  score: number;
+  holesDelta: number;
+  summary: string;
+  pv: string[];
+}
+
+/**
+ * Scans all reachable 1-piece & 2-piece All-Spin or Downstack combinations from the current board,
+ * returning a deduplicated list sorted descending by score for live ghost-piece preview!
+ */
+export function findTopBotLines(
+  snap: RenderSnapshot,
+  ruleset: Ruleset,
+  mode: "allspin" | "ds",
+  limit = 18
+): BotLineScanItem[] {
+  if (!snap.active) return [];
+  const w = snap.width;
+  const h = snap.height;
+  const baseGrid = cellsToBitboard(snap.cells, w, h);
+  const prevM = analyzeBoardMetrics(baseGrid, w, h);
+  const profile: EngineBotProfile = mode === "allspin" ? "allspin" : "infds";
+  const b2b = snap.b2b_count ?? 0;
+  const combo = Math.max(0, snap.combo ?? 0);
+  const pending = snap.pending_garbage ?? 0;
+
+  const rootPieces: Array<{ pieceIdx: number; useHold: boolean; nextQOffset: number }> = [
+    { pieceIdx: snap.active.piece_idx, useHold: false, nextQOffset: 0 },
+  ];
+  if (ruleset.hold.enabled) {
+    const holdIdx = snap.hold_piece !== null ? snap.hold_piece : snap.next_queue[0];
+    if (holdIdx !== undefined && holdIdx !== snap.active.piece_idx) {
+      rootPieces.push({
+        pieceIdx: holdIdx,
+        useHold: true,
+        nextQOffset: snap.hold_piece !== null ? 0 : 1,
+      });
+    }
+  }
+
+  const results: BotLineScanItem[] = [];
+  const seen = new Set<string>();
+
+  for (const rp of rootPieces) {
+    const piece = ruleset.pieces[rp.pieceIdx];
+    if (!piece) continue;
+    const moves = generateReachablePlacements(
+      baseGrid,
+      piece,
+      rp.pieceIdx,
+      w,
+      h,
+      rp.useHold,
+      profile,
+      b2b,
+      pending,
+      combo,
+      ruleset,
+      false
+    );
+
+    for (const m of moves) {
+      const afterM = analyzeBoardMetrics(m.afterGrid, w, h);
+      const holesDelta = prevM.holes - afterM.holes;
+      const layersDug = prevM.layersAboveLowestHole - afterM.layersAboveLowestHole;
+      const tag1 = formatMoveTag(piece.name, m.x, m.rot, m.isTuckOrSpin, m.useHold);
+
+      let totalScore = m.score;
+      let pv = [tag1];
+      let bestFollowIsSpin = false;
+      let bestFollowClears = 0;
+
+      const nextIdx = snap.next_queue[rp.nextQOffset];
+      if (nextIdx !== undefined && ruleset.pieces[nextIdx]) {
+        const nextP = ruleset.pieces[nextIdx];
+        const nextB2b = m.isTuckOrSpin || m.clearedLines >= 4 ? b2b + 1 : m.clearedLines > 0 ? 0 : b2b;
+        const followMoves = generateReachablePlacements(
+          m.afterGrid,
+          nextP,
+          nextIdx,
+          w,
+          h,
+          false,
+          profile,
+          nextB2b,
+          pending,
+          m.clearedLines > 0 ? combo + 1 : 0,
+          ruleset,
+          mode !== "allspin"
+        );
+        if (followMoves.length > 0) {
+          followMoves.sort((a, b) => b.score - a.score);
+          const fBest = followMoves[0];
+          totalScore = m.score * 0.65 + fBest.score * 0.55;
+          bestFollowIsSpin = fBest.isTuckOrSpin && fBest.clearedLines > 0;
+          bestFollowClears = fBest.clearedLines;
+          pv = [tag1, formatMoveTag(nextP.name, fBest.x, fBest.rot, fBest.isTuckOrSpin, false)];
+        }
+      }
+
+      if (mode === "allspin") {
+        const isSpinHit = m.isTuckOrSpin || bestFollowIsSpin;
+        const isSetup = afterM.tSlotCount > prevM.tSlotCount || afterM.spinOverhangCount > prevM.spinOverhangCount;
+        if (!isSpinHit && !isSetup && m.clearedLines < 4) continue;
+        if (m.isTuckOrSpin && m.clearedLines > 0) totalScore += 120 + m.clearedLines * 45;
+        else if (bestFollowIsSpin) totalScore += 80 + bestFollowClears * 30;
+      } else {
+        if (m.clearedLines > 0) totalScore += m.clearedLines * 24;
+        if (holesDelta > 0) totalScore += holesDelta * 42;
+        if (layersDug > 0) totalScore += layersDug * 28;
+      }
+
+      const key = `${rp.useHold ? 1 : 0}:${rp.pieceIdx}:${m.x}:${m.y}:${m.rot}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const summary =
+        mode === "allspin"
+          ? m.isTuckOrSpin
+            ? `${piece.name}-SPIN${m.clearedLines > 0 ? ` ${m.clearedLines}L` : " TUCK"}`
+            : bestFollowIsSpin
+              ? "2-PC SPIN COMBO"
+              : m.clearedLines >= 4
+                ? "QUAD 4L"
+                : "SPIN OVERHANG"
+          : `${m.clearedLines > 0 ? `CLEAR ${m.clearedLines}L` : "DIG PREP"}${holesDelta > 0 ? ` · -${holesDelta}H` : ""}${layersDug > 0 ? ` · -${layersDug}D` : ""}`;
+
+      results.push({
+        pieceIdx: rp.pieceIdx,
+        pieceName: piece.name,
+        x: m.x,
+        y: m.y,
+        rot: m.rot,
+        useHold: rp.useHold,
+        clearedLines: m.clearedLines,
+        isSpin: m.isTuckOrSpin || bestFollowIsSpin,
+        score: Math.round(totalScore),
+        holesDelta,
+        summary,
+        pv,
+      });
+    }
+  }
+
+  results.sort((a, b) => b.score - a.score);
+  return results.slice(0, limit);
 }

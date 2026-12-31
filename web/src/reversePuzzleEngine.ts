@@ -1207,7 +1207,10 @@ function forwardVerifyAndAlignSteps(
       if (!inBounds(cells, w)) continue;
       if (!cells.every(([x, y]) => sim[y][x] === 0)) continue;
       if (isFloatable(sim, cells)) continue;
-      if (!isExposed(sim, cells) && !isSpinnable(sim, w, st.piece, st.ori, st.x, cy)) continue;
+      if (!isExposed(sim, cells)) {
+        if (!isSpinnable(sim, w, st.piece, st.ori, st.x, cy)) continue;
+        if (!verifySrsPlusReachable(sim, w, BOARD_H, st.piece, cells)) continue;
+      }
       foundY = cy;
       break;
     }

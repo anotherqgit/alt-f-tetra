@@ -227,7 +227,7 @@ export class UIEngineController {
       if (this.currentScreen.get() === "play") return;
       if (document.querySelector(".postgame-modal.open, .frontier-modal.open, #orbital-settings-drawer.open")) return;
       const tag = (e.target as HTMLElement | null)?.tagName ?? "";
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "CANVAS") return;
 
       if (e.key === "ArrowRight" || e.key === "ArrowDown") {
         e.preventDefault();

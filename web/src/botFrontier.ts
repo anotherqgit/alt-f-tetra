@@ -90,18 +90,25 @@ export interface BagBeliefState {
 export function inferUnknownBagBelief(snap: RenderSnapshot, ruleset: Ruleset): BagBeliefState {
   const allNames = ruleset.pieces.slice(0, 7).map((p) => p.name);
   const bagPos = Number(snap.stats.pieces_locked % 7);
-  const visibleCount = Math.min(7 - bagPos, 1 + snap.next_queue.length);
-  const seenInBag = new Set<string>();
+  const remainingInBagCount = Math.max(1, 7 - bagPos);
   const stream = [snap.active?.piece_idx, ...snap.next_queue].filter((v): v is number => v !== undefined);
-  for (let i = 0; i < Math.min(visibleCount, stream.length); i++) {
+  const visibleNext3 = new Set<string>();
+  for (let i = 0; i < Math.min(3, stream.length); i++) {
     const n = ruleset.pieces[stream[i]]?.name;
-    if (n) seenInBag.add(n);
+    if (n) visibleNext3.add(n);
   }
-  const remaining = allNames.filter((n) => !seenInBag.has(n));
-  const remLen = Math.max(1, remaining.length);
+  const visibleInBag = new Set<string>();
+  for (let i = 0; i < Math.min(remainingInBagCount, stream.length); i++) {
+    const n = ruleset.pieces[stream[i]]?.name;
+    if (n) visibleInBag.add(n);
+  }
+  const unseenSlotsIn3 = Math.max(0, 3 - stream.length);
+  const remaining = allNames.filter((n) => !visibleInBag.has(n));
+  const poolSize = Math.max(1, remaining.length);
   const probOf = (target: string) => {
-    if (seenInBag.has(target)) return 1.0;
-    return Math.min(1, Math.round((Math.min(3, remLen) / remLen) * 100) / 100);
+    if (visibleNext3.has(target)) return 1.0;
+    if (unseenSlotsIn3 === 0) return 0.0; // All next 3 pieces are visibly known and none is target
+    return Math.min(1, Math.round((Math.min(unseenSlotsIn3, poolSize) / poolSize) * 100) / 100);
   };
   const probIWithin3 = probOf("I");
   const probTWithin3 = probOf("T");

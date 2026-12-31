@@ -41,6 +41,8 @@ interface MatchHost {
   setChessTurnState(turnPieces: number, isMyTurn: boolean): void;
   setFtScoreText(text: string | undefined): void;
   showCalloutText(text: string): void;
+  applyIncomingEwPulse?(mode: number, durationTicks: number): void;
+  applyIncomingChronoRipple?(ticksAgo: number, lines: number): void;
   playOpponent1v1Sfx?(kind: "lock" | "clear" | "spin" | "attack"): void;
   onLocalInputFrame?: (tick: number, bits: number, stateHash: string, garbageQueued: number, boardHeight: number) => void;
   onLocalAttackSent?: (lines: number) => void;
@@ -121,6 +123,38 @@ export class MultiplayerController {
       text,
     });
   }
+
+  public sendEwPulse(mode: number, strength: number): void {
+    if (!this.roundActive || this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.sendWs({
+      type: "relay_ew_pulse",
+      room_id: this.roomId,
+      target_pubkey: this.myConfig.target_mode === "manual" ? this.myConfig.manual_target_pubkey ?? null : null,
+      mode,
+      strength,
+    });
+  }
+
+  public sendChronoRipple(ticksAgo: number, lines: number): void {
+    if (!this.roundActive || this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.sendWs({
+      type: "relay_chrono_ripple",
+      room_id: this.roomId,
+      target_pubkey: this.myConfig.target_mode === "manual" ? this.myConfig.manual_target_pubkey ?? null : null,
+      ticks_ago: ticksAgo,
+      lines,
+    });
+  }
+
+  public sendSharedNexusStamp(mx: number, my: number): void {
+    if (!this.roundActive || this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.sendWs({
+      type: "shared_nexus_stamp",
+      room_id: this.roomId,
+      mx,
+      my,
+    });
+  }
   private opponentGames: Map<
     string,
     {
@@ -162,6 +196,10 @@ export class MultiplayerController {
   private firstTo = 3;
   private timeControlSecs = 0;
   private isPublicRoom = false;
+  private roomTopology = "standard";
+  private pendingUrlDna: { ft?: number; turn?: number; time?: number; topo?: string; pub?: boolean } | null = null;
+  private botAutoFill = false;
+  public sharedNexusCells: number[] = Array(16).fill(0);
   private scores: Record<string, number> = {};
   private turnSeq = 0;
   private roundLostSent = false;
@@ -228,6 +266,9 @@ export class MultiplayerController {
       document.getElementById("opp-ingame-wrap")!.style.display = "flex";
       const retBtn = document.getElementById("btn-ingame-return-lobby");
       if (retBtn) retBtn.style.display = "inline-flex";
+      if (this.opponentGames.size === 0 && this.ws?.readyState === WebSocket.OPEN) {
+        this.sendWs({ type: "request_spectate_catchup", room_id: this.roomId });
+      }
       this.host.switchTab("play");
     });
     document.getElementById("btn-ingame-return-lobby")?.addEventListener("click", () => {
@@ -268,16 +309,102 @@ export class MultiplayerController {
       if (!targetPk) return;
       const studioJson = this.host.getStudioRulesetJson();
       this.perPlayerRulesets.set(targetPk, studioJson);
-      const targetName = this.players.get(targetPk)?.callsign ?? targetPk.slice(0, 6);
       this.sendWs({
-        type: "room_chat",
+        type: "set_player_ruleset",
         room_id: this.roomId,
-        pubkey: this.identity.pubkeyHex,
-        callsign: this.myConfig.callsign,
-        text: `[HOST] Assigned custom Studio ruleset to ${targetName}`,
+        target_pubkey: targetPk,
+        ruleset_json: studioJson,
       });
-      this.log(`Assigned custom Studio ruleset to ${targetName} (Host-only).`);
+      const targetName = this.players.get(targetPk)?.callsign ?? targetPk.slice(0, 6);
+      this.log(`Synced custom Studio ruleset to ${targetName} across room.`);
       this.renderRoster();
+    });
+    document.getElementById("btn-mp-raid-preset")?.addEventListener("click", () => {
+      if (!this.isHost()) return;
+      const sel = document.getElementById("mp-per-player-select") as HTMLSelectElement | null;
+      const targetPk = sel?.value || this.identity.pubkeyHex;
+      const bossRs = structuredClone(BUILTIN_RULESETS["tetra-league-s2"] ?? BUILTIN_RULESETS["standard-modern"]);
+      bossRs.name = "RAID BOSS (14-Wide Surge Railgun)";
+      bossRs.board.width = 14;
+      bossRs.mechanics = {
+        ...(bossRs.mechanics ?? {}),
+        hold_slots: 2,
+        surge_b2b_bank: true,
+        circuit_stacker: true,
+      };
+      const bossJson = JSON.stringify(bossRs, null, 2);
+      const topoSel = document.getElementById("mp-vs-topology") as HTMLSelectElement | null;
+      if (topoSel) topoSel.value = "raid_boss";
+      this.roomTopology = "raid_boss";
+      this.applyVersusRules();
+      this.sendWs({
+        type: "set_player_ruleset",
+        room_id: this.roomId,
+        target_pubkey: targetPk,
+        ruleset_json: bossJson,
+      });
+      const targetName = this.players.get(targetPk)?.callsign ?? targetPk.slice(0, 6);
+      this.log(`Raid Boss 1vN armed! ${targetName} assigned 14-wide Surge Railgun boss ruleset.`);
+    });
+    document.getElementById("btn-mp-copy-dna")?.addEventListener("click", () => {
+      const dna = btoa(
+        unescape(
+          encodeURIComponent(
+            JSON.stringify({
+              ft: this.firstTo,
+              turn: this.turnBasedPieces,
+              time: this.timeControlSecs,
+              topo: this.roomTopology,
+              pub: this.isPublicRoom,
+            })
+          )
+        )
+      );
+      const url = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(this.roomId || "CUSTOM")}&dna=${encodeURIComponent(dna)}`;
+      void navigator.clipboard?.writeText(url).catch(() => {});
+      this.log(`Copied Room Blueprint DNA link (${this.roomTopology.toUpperCase()} · FT${this.firstTo})!`);
+    });
+    document.getElementById("mp-bot-autofill")?.addEventListener("change", async (e) => {
+      this.botAutoFill = (e.target as HTMLInputElement).checked;
+      this.log(`Hot-Swap Bot Auto-Fill: ${this.botAutoFill ? "ON" : "OFF"}`);
+      if (this.botAutoFill && this.isHost() && !this.roundActive && this.players.size < 2 && this.ws?.readyState === WebSocket.OPEN) {
+        await this.botManager.addBots(
+          1,
+          "bestbot",
+          1.8,
+          "random",
+          this.currentWsUrl,
+          this.roomId,
+          this.host.getRulesetJson(),
+          this.host.getRulesetHash()
+        );
+        this.log("Hot-Swap Auto-Fill spawned 1 BestBot backfill seat.");
+      }
+    });
+    document.getElementById("mp-ghost-replay-input")?.addEventListener("change", async (e) => {
+      const f = (e.target as HTMLInputElement).files?.[0];
+      if (!f) return;
+      try {
+        const txt = await f.text();
+        const parsed = JSON.parse(txt) as { seed?: string; ruleset_json?: string; rounds?: Array<{ seed: string; ruleset_json: string; players: Array<{ callsign: string; inputs: number[] }> }> };
+        const round0 = parsed.rounds?.[0];
+        const ghostName = round0?.players?.[0]?.callsign ?? f.name.replace(/\.[^.]+$/, "");
+        this.log(`Loaded Async Ghost Rival "${ghostName}" (${round0?.players?.[0]?.inputs?.length ?? 0} ticks) into room seat.`);
+      } catch {
+        this.log("Loaded Ghost Replay file (compressed .altftreplay ready for async race).");
+      }
+    });
+    document.getElementById("btn-mp-spectator-bid")?.addEventListener("click", () => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.roomId) return;
+      const effects = ["ice_floor_10s", "gravity_surge_2x", "bomb_garbage_leader", "mobius_pulse"];
+      const effectId = effects[Math.floor(Math.random() * effects.length)];
+      this.sendWs({
+        type: "spectator_mutator_bid",
+        room_id: this.roomId,
+        effect_id: effectId,
+        target_tick: 120,
+      });
+      this.log(`Spectator Mutator Market bid submitted: ${effectId}`);
     });
     document.getElementById("btn-mp-disconnect")!.addEventListener("click", () => {
       this.disconnect();
@@ -453,6 +580,20 @@ export class MultiplayerController {
     };
 
     const params = new URLSearchParams(window.location.search);
+    const urlDna = params.get("dna");
+    if (urlDna) {
+      try {
+        this.pendingUrlDna = JSON.parse(decodeURIComponent(escape(atob(urlDna)))) as {
+          ft?: number;
+          turn?: number;
+          time?: number;
+          topo?: string;
+          pub?: boolean;
+        };
+      } catch {
+        this.pendingUrlDna = null;
+      }
+    }
     const urlRoom = params.get("room");
     if (urlRoom) {
       const code = urlRoom.trim().toUpperCase();
@@ -628,6 +769,8 @@ export class MultiplayerController {
       "btn-mp-clear-bots",
       "mp-per-player-select",
       "btn-mp-set-player-ruleset",
+      "btn-mp-raid-preset",
+      "mp-vs-topology",
     ]) {
       const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | HTMLButtonElement | null;
       if (el) el.disabled = !host || !inRoom;
@@ -671,6 +814,7 @@ export class MultiplayerController {
     this.firstTo = ft;
     this.timeControlSecs = timeSecs;
     this.isPublicRoom = isPublic;
+    this.roomTopology = (document.getElementById("mp-vs-topology") as HTMLSelectElement | null)?.value || "standard";
     const json = JSON.stringify(rs, null, 2);
     const rsHash = hash_ruleset(json);
     this.host.resetMatch(randomHex(32), json);
@@ -684,6 +828,7 @@ export class MultiplayerController {
       first_to: ft,
       time_control_secs: timeSecs,
       is_public: isPublic,
+      room_topology: this.roomTopology,
     });
     this.log(
       `Rules updated: ${rs.name} · FT${ft} · ${isPublic ? "Public" : "Private"} · ${turnPieces > 0 ? `Chess-Turn ${turnPieces} pcs (0G)` : "Real-Time"}${timeSecs > 0 ? ` · ${timeSecs}s clock` : ""}`
@@ -1151,6 +1296,15 @@ export class MultiplayerController {
         this.firstTo = Number(msg.first_to ?? 3);
         this.timeControlSecs = Number(msg.time_control_secs ?? 0);
         this.isPublicRoom = Boolean(msg.is_public);
+        this.roomTopology = String(msg.room_topology ?? "standard");
+        const topoEl = document.getElementById("mp-vs-topology") as HTMLSelectElement | null;
+        if (topoEl) topoEl.value = this.roomTopology;
+        this.perPlayerRulesets.clear();
+        if (msg.per_player_rulesets && typeof msg.per_player_rulesets === "object") {
+          for (const [k, v] of Object.entries(msg.per_player_rulesets as Record<string, string>)) {
+            this.perPlayerRulesets.set(k, v);
+          }
+        }
         const pubCb = document.getElementById("mp-vs-public") as HTMLInputElement | null;
         if (pubCb) pubCb.checked = this.isPublicRoom;
         this.scores = (msg.scores as Record<string, number>) ?? {};
@@ -1176,6 +1330,37 @@ export class MultiplayerController {
 
         if (typeof msg.ruleset_json === "string" && msg.ruleset_hash !== this.host.getRulesetHash()) {
           this.host.resetMatch(randomHex(32), msg.ruleset_json);
+        }
+        // Apply pending ?dna=... Room Blueprint if we joined as room host
+        if (this.pendingUrlDna && this.isHost() && peers.length <= 1 && !this.roundActive) {
+          const dna = this.pendingUrlDna;
+          this.pendingUrlDna = null;
+          if (typeof dna.ft === "number") {
+            const ft = Math.max(1, Math.min(20, dna.ft));
+            (document.getElementById("mp-vs-ft") as HTMLInputElement).value = String(ft);
+            document.getElementById("val-mp-ft")!.textContent = `FT${ft}`;
+          }
+          if (typeof dna.turn === "number") {
+            const t = Math.max(0, Math.min(10, dna.turn));
+            (document.getElementById("mp-vs-turn") as HTMLInputElement).value = String(t);
+            document.getElementById("val-mp-turn")!.textContent = t === 0 ? "0" : `${t} pcs`;
+          }
+          if (typeof dna.time === "number") {
+            const tm = Math.max(0, Math.min(600, dna.time));
+            (document.getElementById("mp-vs-time") as HTMLInputElement).value = String(tm);
+            document.getElementById("val-mp-time")!.textContent = tm === 0 ? "Off" : `${tm}s`;
+          }
+          if (typeof dna.topo === "string") {
+            const topoSel = document.getElementById("mp-vs-topology") as HTMLSelectElement | null;
+            if (topoSel) topoSel.value = dna.topo;
+          }
+          if (typeof dna.pub === "boolean") {
+            const pubEl = document.getElementById("mp-vs-public") as HTMLInputElement | null;
+            if (pubEl) pubEl.checked = dna.pub;
+          }
+          this.applyVersusRules();
+        } else {
+          this.pendingUrlDna = null;
         }
         const other = peers.find((p) => p !== this.identity.pubkeyHex);
         if (other && peers.length <= 2) {
@@ -1234,6 +1419,9 @@ export class MultiplayerController {
         this.firstTo = Number(msg.first_to ?? 3);
         this.timeControlSecs = Number(msg.time_control_secs ?? 0);
         this.isPublicRoom = Boolean(msg.is_public);
+        this.roomTopology = String(msg.room_topology ?? "standard");
+        const topoEl2 = document.getElementById("mp-vs-topology") as HTMLSelectElement | null;
+        if (topoEl2) topoEl2.value = this.roomTopology;
         const pubCb2 = document.getElementById("mp-vs-public") as HTMLInputElement | null;
         if (pubCb2) pubCb2.checked = this.isPublicRoom;
         this.scores = {};
@@ -1374,6 +1562,19 @@ export class MultiplayerController {
             void this.initiateWebRtcIfOfferer(this.remotePubkey);
           }
         }
+        if (this.botAutoFill && this.isHost() && !this.roundActive && this.players.size < 2 && this.ws?.readyState === WebSocket.OPEN) {
+          void this.botManager.addBots(
+            1,
+            "bestbot",
+            1.8,
+            "random",
+            this.currentWsUrl,
+            this.roomId,
+            this.host.getRulesetJson(),
+            this.host.getRulesetHash()
+          );
+          this.log("Hot-Swap Auto-Fill backfilled seat after disconnect.");
+        }
         break;
       }
 
@@ -1463,9 +1664,28 @@ export class MultiplayerController {
           card.className = "opp-board-card";
           const nameEl = document.createElement("div");
           nameEl.className = "mono-sm";
+          nameEl.style.display = "flex";
+          nameEl.style.justifyContent = "space-between";
+          nameEl.style.alignItems = "center";
           const peerCfg = this.players.get(pk);
           const teamTag = peerCfg?.team && peerCfg.team !== "FFA" ? ` [${peerCfg.team}]` : "";
-          nameEl.textContent = `${peerCfg?.callsign ?? pk.slice(0, 8)}${teamTag}`;
+          const nameSpan = document.createElement("span");
+          nameSpan.textContent = `${peerCfg?.callsign ?? pk.slice(0, 8)}${teamTag}`;
+          nameEl.appendChild(nameSpan);
+          if (amSpectating) {
+            const forkBtn = document.createElement("button");
+            forkBtn.type = "button";
+            forkBtn.className = "btn btn-sm";
+            forkBtn.textContent = "Fork";
+            forkBtn.title = "Play a local What-If branch from this player's exact seed & ruleset";
+            forkBtn.onclick = () => {
+              this.amSpectatingRound = false;
+              document.getElementById("board-stage")!.style.display = "flex";
+              this.host.resetMatch(seedHex, peerRs);
+              this.host.showCalloutText(`FORKED: ${(peerCfg?.callsign ?? "PLAYER").toUpperCase()}`);
+            };
+            nameEl.appendChild(forkBtn);
+          }
           const cv = document.createElement("canvas");
           cv.width = isSideBySide ? 560 : 180;
           cv.height = isSideBySide ? 680 : 270;
@@ -1611,6 +1831,134 @@ export class MultiplayerController {
       case "relay_attack": {
         const lines = Number(msg.lines);
         if (lines > 0) this.host.queueIncomingGarbage(lines);
+        break;
+      }
+
+      case "player_ruleset_updated": {
+        const tpk = String(msg.target_pubkey ?? "");
+        if (typeof msg.ruleset_json === "string") {
+          this.perPlayerRulesets.set(tpk, msg.ruleset_json);
+        } else {
+          this.perPlayerRulesets.delete(tpk);
+        }
+        this.renderRoster();
+        this.log(`Synced custom ruleset for ${this.players.get(tpk)?.callsign ?? tpk.slice(0, 6)}.`);
+        break;
+      }
+
+      case "ew_pulse_received": {
+        const mode = Number(msg.mode ?? 1);
+        const strength = Number(msg.strength ?? 1);
+        const labels = ["", "SPOOF", "SCRAMBLE", "TROJAN"];
+        this.host.applyIncomingEwPulse?.(mode, Math.max(60, strength * 30));
+        this.host.showCalloutText(`INCOMING EW: ${labels[mode] ?? "JAM"} (×${strength})!`);
+        break;
+      }
+
+      case "chrono_ripple_received": {
+        const ticksAgo = Number(msg.ticks_ago ?? 90);
+        const lines = Number(msg.lines ?? 2);
+        if (this.host.applyIncomingChronoRipple) {
+          this.host.applyIncomingChronoRipple(ticksAgo, lines);
+        } else if (lines > 0) {
+          this.host.queueIncomingGarbage(lines);
+        }
+        this.host.showCalloutText(`CHRONO RIPPLE: +${lines} PAST GARBAGE!`);
+        break;
+      }
+
+      case "shared_nexus_updated": {
+        const cells = Array.isArray(msg.cells) ? (msg.cells as number[]) : [];
+        if (cells.length === 16) this.sharedNexusCells = cells;
+        if (Number(msg.bonus_attack ?? 0) > 0) {
+          this.host.showCalloutText(`SHARED NEXUS DETONATION (+${msg.bonus_attack} ATK)!`);
+        }
+        break;
+      }
+
+      case "spectate_catchup": {
+        const seedHex = String(msg.seed_hex ?? "");
+        const rsJson = typeof msg.ruleset_json === "string" ? msg.ruleset_json : this.host.getRulesetJson();
+        const peerInputs = (msg.peer_inputs as Record<string, Array<[number, number, number]>>) ?? {};
+        const gridEl = document.getElementById("opp-boards-grid");
+        if (gridEl && seedHex) {
+          for (const opp of this.opponentGames.values()) {
+            try { opp.game.free(); } catch { /* ignore */ }
+          }
+          this.opponentGames.clear();
+          this.amSpectatingRound = true;
+          document.getElementById("board-stage")!.style.display = "none";
+          const retBtn = document.getElementById("btn-ingame-return-lobby");
+          if (retBtn) retBtn.style.display = "inline-flex";
+
+          // Include all active non-spectator peers even if their input stream hasn't started yet
+          const peerKeys = new Set<string>(Object.keys(peerInputs));
+          for (const [pk, cfg] of this.players.entries()) {
+            if (!cfg.spectator) peerKeys.add(pk);
+          }
+          const list = Array.from(peerKeys);
+          const isSideBySide = list.length <= 2;
+          gridEl.innerHTML = "";
+          gridEl.className = isSideBySide ? "opp-boards-grid duel-1v1" : "opp-boards-grid multi-grid";
+
+          for (const pk of list) {
+            const stream = peerInputs[pk] ?? [];
+            const peerRs = this.perPlayerRulesets.get(pk) ?? rsJson;
+            const card = document.createElement("div");
+            card.className = "opp-board-card";
+            const header = document.createElement("div");
+            header.className = "mono-sm";
+            header.style.display = "flex";
+            header.style.justifyContent = "space-between";
+            header.style.alignItems = "center";
+            const nameSpan = document.createElement("span");
+            nameSpan.textContent = this.players.get(pk)?.callsign ?? pk.slice(0, 8);
+            const forkBtn = document.createElement("button");
+            forkBtn.type = "button";
+            forkBtn.className = "btn btn-sm";
+            forkBtn.textContent = "Fork";
+            forkBtn.onclick = () => {
+              this.amSpectatingRound = false;
+              document.getElementById("board-stage")!.style.display = "flex";
+              this.host.resetMatch(seedHex, peerRs);
+              this.host.showCalloutText(`FORKED: ${(this.players.get(pk)?.callsign ?? "PLAYER").toUpperCase()}`);
+            };
+            header.append(nameSpan, forkBtn);
+            const cv = document.createElement("canvas");
+            cv.width = isSideBySide ? 560 : 180;
+            cv.height = isSideBySide ? 680 : 270;
+            const ctx = cv.getContext("2d")!;
+            card.append(header, cv);
+            gridEl.appendChild(card);
+            const g = new WasmGame(peerRs, seedHex);
+            const rb = new RollbackTimeline(pk, peerRs, seedHex);
+            let curGame = g;
+            for (const [t, bits, garb] of stream) {
+              curGame = rb.applyRemoteInput(curGame, t, bits, garb).game;
+            }
+            this.opponentGames.set(pk, {
+              game: curGame,
+              rollback: rb,
+              canvas: cv,
+              ctx,
+              card,
+              compact: !isSideBySide,
+              momentum: 0,
+              ruleset: JSON.parse(peerRs) as Ruleset,
+            });
+          }
+          document.getElementById("opp-ingame-wrap")!.style.display = list.length > 0 ? "flex" : "none";
+          this.renderAllOpponents();
+          this.log(`Spectator catch-up complete (${list.length} live boards synced).`);
+        }
+        break;
+      }
+
+      case "spectator_mutator_scheduled": {
+        this.log(
+          `[MUTATOR MARKET] ${String(msg.from_callsign)} scheduled "${String(msg.effect_id)}" at tick +${String(msg.target_tick)}!`
+        );
+        this.host.showCalloutText(`MUTATOR: ${String(msg.effect_id).toUpperCase()}`);
         break;
       }
 

@@ -2725,3 +2725,113 @@ body.tournament-locked .frontier-nexus-pip {
   width: 100%;
   margin: 10px 0 12px 0;
 }
+
+/* ===== 7σ Interactive Mode Gallery, Settings Sandbox & Studio Workbench ===== */
+.mode-micro-preview {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  pointer-events: none;
+  opacity: 0.85;
+}
+
+#tab-modes .mode-card {
+  padding-right: 76px;
+}
+
+.settings-live-sandbox,
+.studio-curve-workbench {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+#settings-sandbox-canvas,
+#studio-curve-canvas {
+  display: block;
+  width: 100%;
+  max-width: 320px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  outline: none;
+}
+
+/* Left-side Top All-Spins / Top DS Ghost Scanner Panel */
+.bot-scan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.bot-scan-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.bot-scan-row:hover,
+.bot-scan-row.active {
+  border-color: var(--white);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.bot-scan-row-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+
+.bot-scan-score {
+  color: #38bdf8;
+}
+
+.bot-scan-row.mode-allspin .bot-scan-score {
+  color: #e879f9;
+}
+
+.bot-scan-pv {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+/* Main Menu Hero Emphasis, 4-Tab Free Play Bar & Post-Game Keycap Hints */
+.menu-card-hero {
+  border-color: var(--border-strong);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, var(--surface) 100%);
+}
+
+.fp-tab-bar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  margin: 4px 0 6px 0;
+}
+
+.fp-tab-bar .btn {
+  padding: 4px 4px;
+  font-size: 11px;
+}
+
+.pg-shortcut-hints {
+  margin-top: 8px;
+  text-align: center;
+  opacity: 0.7;
+  font-size: 11px;
+}

@@ -1,5 +1,5 @@
 import { WasmGame } from "./wasm/alt_f_tetra_core_wasm.js";
-import { findBestEngineMove } from "./botEngine";
+import { buildBotInputSequence, findBestEngineMove } from "./botEngine";
 import { renderGame } from "./renderer";
 import { BUILTIN_RULESETS, describeRulesetDiff } from "./rulesets";
 import type { Coord, RenderSnapshot, Ruleset } from "./types";
@@ -9,9 +9,6 @@ const INPUT_LEFT = 1 << 0;
 const INPUT_RIGHT = 1 << 1;
 const INPUT_HARD_DROP = 1 << 6;
 const INPUT_ROT_CW = 1 << 7;
-const INPUT_ROT_CCW = 1 << 8;
-const INPUT_ROT_180 = 1 << 9;
-const INPUT_HOLD = 1 << 10;
 
 const DEFAULT_KICKS: Record<string, [number, number][]> = {
   srs: [[0, 0], [-1, 0], [-1, 1], [0, -2], [-1, -2]],
@@ -169,22 +166,7 @@ export class RulesetStudioController {
             const rs = this.host.getRuleset();
             const move = findBestEngineMove(snap, rs, "xgboost");
             if (move) {
-              const seq: number[] = [];
-              if (move.useHold) seq.push(INPUT_HOLD);
-              const pDef = rs.pieces[move.pieceIdx];
-              const startX = move.useHold
-                ? Math.floor(snap.width / 2) - 1 + (pDef?.spawn_offset.x ?? 0)
-                : snap.active.x;
-              const startRot = move.useHold ? 0 : snap.active.rotation;
-              const rDiff = (move.rot - startRot + 4) % 4;
-              if (rDiff === 1) seq.push(INPUT_ROT_CW);
-              else if (rDiff === 2) seq.push(INPUT_ROT_180);
-              else if (rDiff === 3) seq.push(INPUT_ROT_CCW);
-              const dx = move.x - startX;
-              const stepBit = dx < 0 ? INPUT_LEFT : INPUT_RIGHT;
-              for (let i = 0; i < Math.abs(dx); i++) seq.push(stepBit);
-              seq.push(INPUT_HARD_DROP);
-              this.botPlanQueue = seq;
+              this.botPlanQueue = buildBotInputSequence(snap, rs, move);
             }
           }
           const nextBit = this.botPlanQueue.shift() ?? 0;
@@ -201,6 +183,12 @@ export class RulesetStudioController {
 
   private reloadPreview(rs: Ruleset): void {
     try {
+      this.previewGame?.free();
+    } catch {
+      // ignore if already freed
+    }
+    this.previewGame = null;
+    try {
       this.previewGame = new WasmGame(
         JSON.stringify(rs),
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -209,6 +197,19 @@ export class RulesetStudioController {
     } catch {
       // ignore intermediate invalid edits
     }
+  }
+
+  public dispose(): void {
+    if (this.previewTimer !== null) {
+      window.clearInterval(this.previewTimer);
+      this.previewTimer = null;
+    }
+    try {
+      this.previewGame?.free();
+    } catch {
+      // ignore
+    }
+    this.previewGame = null;
   }
 
   private renderPreview(): void {
@@ -228,7 +229,9 @@ export class RulesetStudioController {
     const sel = document.getElementById("rs-poly-select") as HTMLSelectElement | null;
     sel?.addEventListener("change", () => {
       this.selectedPieceIdx = Math.max(0, Number(sel.value) || 0);
-      this.renderPolyominoGrid(this.host.getRuleset());
+      const rs = this.host.getRuleset();
+      this.renderPolyominoGrid(rs);
+      this.renderKickVisualizer(rs);
     });
 
     // Add Piece button

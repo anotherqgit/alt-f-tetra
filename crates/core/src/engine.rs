@@ -232,6 +232,10 @@ pub struct GameState {
     pub charge_meter: u32,
     pub effective_ceiling: usize,
     pub hot_zone_y: Option<usize>,
+    /// Hypermodern: Clean-Slate Cancel Shield lines (granted when clearing down to <= clean_board_shield_row).
+    pub clean_board_shield: u32,
+    /// Hypermodern: Tactical Tempo charges (earned on Full T-Spin / Quad, spent to delay heavy incoming spikes by +60t).
+    pub tempo_charges: u8,
     pub piece_actions_count: u32,
     pub finesse_inputs: u32,
     pub finesse_last_move_dir: i8,
@@ -309,7 +313,7 @@ impl GameState {
             board.apply_split_column(split_col);
         }
         let mut piece_rng = DeterministicRng::from_seed_and_domain(&seed, DOMAIN_PIECE_STREAM);
-        let garbage_rng = DeterministicRng::from_seed_and_domain(&seed, DOMAIN_GARBAGE_STREAM);
+        let mut garbage_rng = DeterministicRng::from_seed_and_domain(&seed, DOMAIN_GARBAGE_STREAM);
         let mut randomizer = PieceRandomizer::new(ruleset.randomizer.clone(), &ruleset.pieces);
 
         let mut next_queue = VecDeque::with_capacity(ruleset.next_queue_size + 1);
@@ -359,8 +363,10 @@ impl GameState {
 
         let num_hold_slots = ruleset.mechanics.hold_slots.clamp(1, 3);
         let initial_ceiling = board.total_height();
-        let initial_hot_zone = if ruleset.mechanics.hot_zone_interval_ticks > 0 {
-            Some(2.min(ruleset.board.height.saturating_sub(1)))
+        let initial_hot_zone = if ruleset.mechanics.hot_zone_interval_ticks > 0
+            || ruleset.mechanics.hot_zone_every_n_pieces > 0
+        {
+            Some((2 + (garbage_rng.gen_range(7) as usize)).min(ruleset.board.height.saturating_sub(2)))
         } else {
             None
         };
@@ -394,6 +400,8 @@ impl GameState {
             charge_meter: 0,
             effective_ceiling: initial_ceiling,
             hot_zone_y: initial_hot_zone,
+            clean_board_shield: 0,
+            tempo_charges: 0,
             piece_actions_count: 0,
             finesse_inputs: 0,
             finesse_last_move_dir: 0,
@@ -611,11 +619,26 @@ impl GameState {
         {
             effective_lines = (effective_lines + 1) / 2;
         }
+        // Hypermodern Clean-Slate Cancel Shield: absorbs up to N incoming lines before queuing
+        if self.clean_board_shield > 0 && effective_lines > 0 {
+            let absorbed = effective_lines.min(self.clean_board_shield);
+            effective_lines -= absorbed;
+            self.clean_board_shield -= absorbed;
+            self.stats.garbage_canceled = self.stats.garbage_canceled.saturating_add(absorbed as u64);
+            if effective_lines == 0 {
+                return Some(SimEvent::GarbageCanceled { lines: absorbed });
+            }
+        }
         // Spike Delay Scaling: attacks >= 4 lines arrive slower for counterplay
         if effective_lines >= 4 && self.ruleset.mechanics.spike_extra_delay_per_line > 0 {
             delay = delay.saturating_add(
                 effective_lines.saturating_mul(self.ruleset.mechanics.spike_extra_delay_per_line),
             );
+        }
+        // Hypermodern Tactical Tempo Meter: automatically spends 1 charge to delay heavy (>=4L) incoming spikes by +60t
+        if effective_lines >= 4 && self.tempo_charges > 0 {
+            self.tempo_charges -= 1;
+            delay = delay.saturating_add(60);
         }
         self.pending_garbage.push_back(PendingGarbage {
             lines: effective_lines,
@@ -1380,7 +1403,7 @@ impl GameState {
     }
 
     #[inline]
-    fn effective_wrap_x(&self) -> bool {
+    pub(crate) fn effective_wrap_x(&self) -> bool {
         self.ruleset.mechanics.wrap_x
             || matches!(
                 self.ruleset.mechanics.topology,
@@ -1583,136 +1606,7 @@ impl GameState {
         false
     }
 
-    fn detect_spin(
-        &self,
-        piece_idx: usize,
-        x: i32,
-        y: i32,
-        rotation: u8,
-        kick_index: u8,
-    ) -> SpinKind {
-        let piece = &self.ruleset.pieces[piece_idx];
-        let wrap = self.effective_wrap_x();
-        let ceil = self.effective_ceiling;
-        match self.ruleset.rotation.spin_detection {
-            SpinDetectionMode::None => SpinKind::None,
-            SpinDetectionMode::TSpin3Corner => {
-                if !piece.is_t_piece {
-                    return SpinKind::None;
-                }
-                // Diagonal corners around the T-piece center `(x + pivot_x, y + pivot_y)`
-                let cx = x + piece.pivot_2x.x / 2;
-                let cy = y + piece.pivot_2x.y / 2;
-                let tl = self.board.is_blocked_ex(cx - 1, cy + 1, wrap, ceil);
-                let tr = self.board.is_blocked_ex(cx + 1, cy + 1, wrap, ceil);
-                let bl = self.board.is_blocked_ex(cx - 1, cy - 1, wrap, ceil);
-                let br = self.board.is_blocked_ex(cx + 1, cy - 1, wrap, ceil);
-                let count = (tl as u8) + (tr as u8) + (bl as u8) + (br as u8);
-                if count < 3 {
-                    return SpinKind::None;
-                }
-                let (front_a, front_b) = match rotation & 3 {
-                    0 => (tl, tr),
-                    1 => (tr, br),
-                    2 => (br, bl),
-                    3 => (bl, tl),
-                    _ => (false, false),
-                };
-                if (front_a && front_b) || kick_index >= 4 {
-                    SpinKind::Full
-                } else {
-                    SpinKind::Mini
-                }
-            }
-            SpinDetectionMode::ImmobileAllPieces => {
-                let offsets = &piece.orientations[rotation as usize];
-                let can_up = self.board.can_place_ex(offsets, x, y + 1, wrap, ceil);
-                let can_down = self.board.can_place_ex(offsets, x, y - 1, wrap, ceil);
-                let can_left = self.board.can_place_ex(offsets, x - 1, y, wrap, ceil);
-                let can_right = self.board.can_place_ex(offsets, x + 1, y, wrap, ceil);
-                if !can_up && !can_down && (!can_left || !can_right) {
-                    SpinKind::Full
-                } else {
-                    SpinKind::None
-                }
-            }
-            SpinDetectionMode::TSpinPlusAllSpin => {
-                if piece.is_t_piece {
-                    let cx = x + piece.pivot_2x.x / 2;
-                    let cy = y + piece.pivot_2x.y / 2;
-                    let tl = self.board.is_blocked_ex(cx - 1, cy + 1, wrap, ceil);
-                    let tr = self.board.is_blocked_ex(cx + 1, cy + 1, wrap, ceil);
-                    let bl = self.board.is_blocked_ex(cx - 1, cy - 1, wrap, ceil);
-                    let br = self.board.is_blocked_ex(cx + 1, cy - 1, wrap, ceil);
-                    let count = (tl as u8) + (tr as u8) + (bl as u8) + (br as u8);
-                    if count < 3 {
-                        return SpinKind::None;
-                    }
-                    let (front_a, front_b) = match rotation & 3 {
-                        0 => (tl, tr),
-                        1 => (tr, br),
-                        2 => (br, bl),
-                        3 => (bl, tl),
-                        _ => (false, false),
-                    };
-                    if (front_a && front_b) || kick_index >= 4 {
-                        SpinKind::Full
-                    } else {
-                        SpinKind::Mini
-                    }
-                } else {
-                    let offsets = &piece.orientations[rotation as usize];
-                    let can_up = self.board.can_place(offsets, x, y + 1);
-                    let can_down = self.board.can_place(offsets, x, y - 1);
-                    let can_left = self.board.can_place(offsets, x - 1, y);
-                    let can_right = self.board.can_place(offsets, x + 1, y);
-                    if !can_up && !can_down && !can_left && !can_right {
-                        SpinKind::AllSpin
-                    } else {
-                        SpinKind::None
-                    }
-                }
-            }
-            SpinDetectionMode::AllMini => {
-                if piece.is_t_piece {
-                    let cx = x + piece.pivot_2x.x / 2;
-                    let cy = y + piece.pivot_2x.y / 2;
-                    let tl = self.board.is_blocked(cx - 1, cy + 1);
-                    let tr = self.board.is_blocked(cx + 1, cy + 1);
-                    let bl = self.board.is_blocked(cx - 1, cy - 1);
-                    let br = self.board.is_blocked(cx + 1, cy - 1);
-                    let count = (tl as u8) + (tr as u8) + (bl as u8) + (br as u8);
-                    if count < 3 {
-                        return SpinKind::None;
-                    }
-                    let (front_a, front_b) = match rotation & 3 {
-                        0 => (tl, tr),
-                        1 => (tr, br),
-                        2 => (br, bl),
-                        3 => (bl, tl),
-                        _ => (false, false),
-                    };
-                    if (front_a && front_b) || kick_index >= 4 {
-                        SpinKind::Full
-                    } else {
-                        SpinKind::Mini
-                    }
-                } else {
-                    // Season 2 All-Mini: every non-T immobile spin is classified as Mini (keeps & increments B2B + Surge!)
-                    let offsets = &piece.orientations[rotation as usize];
-                    let can_up = self.board.can_place(offsets, x, y + 1);
-                    let can_down = self.board.can_place(offsets, x, y - 1);
-                    let can_left = self.board.can_place(offsets, x - 1, y);
-                    let can_right = self.board.can_place(offsets, x + 1, y);
-                    if !can_up && !can_down && !can_left && !can_right {
-                        SpinKind::Mini
-                    } else {
-                        SpinKind::None
-                    }
-                }
-            }
-        }
-    }
+    // `detect_spin` moved to `crate::spins` for clean modularity.
 
     fn is_active_grounded(&self) -> bool {
         let Some(active) = self.active.as_ref() else {
@@ -1871,6 +1765,14 @@ impl GameState {
         if self.ruleset.mechanics.decay_after_locks > 0 {
             self.board
                 .apply_decay(self.stats.pieces_locked, self.ruleset.mechanics.decay_after_locks);
+        }
+
+        // Hypermodern per-piece Hot-Zone shift (deterministic across all players via shared piece count & RNG)
+        let hz_pieces = self.ruleset.mechanics.hot_zone_every_n_pieces;
+        if hz_pieces > 0 && self.stats.pieces_locked % (hz_pieces as u64) == 0 {
+            let max_y = self.board.height.saturating_sub(4).max(4).min(9);
+            let span = max_y.saturating_sub(2).max(1) as u32;
+            self.hot_zone_y = Some(2 + (self.garbage_rng.gen_range(span) as usize));
         }
 
         // Mirror flip hazard, Earthquake shift, Shifting Garbage, & Queue Reverse every N locked pieces
@@ -2080,13 +1982,14 @@ impl GameState {
             }
 
             // B2B progression:
-            // - Quad+ or Full/Mini T-spin (or Perfect Clear when pc_grants_b2b): increments B2B (+1) and awards B2B bonus when already active.
-            // - Non-T AllSpin: sends 0 attack, adds +0 B2B, and preserves existing B2B without breaking it.
+            // - Quad+ or Full/Mini T-spin (or Perfect Clear when pc_grants_b2b): increments B2B (+1) and awards logarithmic infinite B2B bonus when already active.
+            // - Non-T AllSpin: preserves existing B2B without breaking or incrementing it, and awards 0 B2B bonus regardless of B2B (while still keeping normal clear & combo attack!).
             let perfect_clear = self.board.is_empty();
-            let is_b2b_increment = count >= 4
-                || matches!(spin, SpinKind::Full | SpinKind::Mini)
-                || (perfect_clear && self.ruleset.mechanics.pc_grants_b2b);
             let is_b2b_preserve = spin == SpinKind::AllSpin;
+            let is_b2b_increment = !is_b2b_preserve
+                && (count >= 4
+                    || matches!(spin, SpinKind::Full | SpinKind::Mini)
+                    || (perfect_clear && self.ruleset.mechanics.pc_grants_b2b));
             let is_difficult = is_b2b_increment || is_b2b_preserve;
             let mut b2b_bonus = 0u32;
             let mut broke_b2b = false;
@@ -2095,7 +1998,7 @@ impl GameState {
                 if self.b2b_count > 0 {
                     b2b_bonus = self.ruleset.combat.attack_table.b2b_bonus;
                     if self.ruleset.combat.b2b_chaining {
-                        b2b_bonus = b2b_bonus.saturating_add(self.b2b_count / 3);
+                        b2b_bonus = crate::combat::logarithmic_b2b_bonus(b2b_bonus, self.b2b_count);
                     }
                 }
                 self.b2b_count = self.b2b_count.saturating_add(1);
@@ -2126,12 +2029,12 @@ impl GameState {
             }
 
             // Base attack lookup (with optional Quad & Spin Only restriction)
+            // Note: Non-T immobile AllSpin adds NO spin bonus and NO B2B bonus, but still awards its normal line-clear attack & combo!
             let table = &self.ruleset.combat.attack_table;
             let base_attack = match spin {
                 SpinKind::Full => lookup_clamped(&table.spin_clears, count as usize),
                 SpinKind::Mini => lookup_clamped(&table.mini_spin_clears, count as usize),
-                SpinKind::AllSpin => 0,
-                SpinKind::None => {
+                SpinKind::AllSpin | SpinKind::None => {
                     if self.ruleset.mechanics.quad_and_spin_only_attack && count < 4 {
                         0
                     } else {
@@ -2140,9 +2043,7 @@ impl GameState {
                 }
             };
 
-            let mut combo_bonus = if spin == SpinKind::AllSpin {
-                0
-            } else if !self.ruleset.combat.combo_table.is_empty() {
+            let mut combo_bonus = if !self.ruleset.combat.combo_table.is_empty() {
                 lookup_clamped(&self.ruleset.combat.combo_table, combo_u32 as usize)
             } else {
                 0
@@ -2171,9 +2072,7 @@ impl GameState {
                 self.stats.garbage_canceled = self.stats.garbage_canceled.saturating_add(c as u64);
             }
 
-            let mut raw_attack = if spin == SpinKind::AllSpin {
-                pc_bonus
-            } else {
+            let mut raw_attack = {
                 let hold_atk = if self.ruleset.mechanics.hold_charges_attack && self.hold_charge_count >= 4 {
                     let bonus = self.hold_charge_count / 4;
                     self.hold_charge_count %= 4;
@@ -2182,8 +2081,15 @@ impl GameState {
                     0
                 };
                 let mut total = if self.ruleset.combat.combo_multiplier && base_attack > 0 && combo_u32 > 0 {
-                    // Season 2 Combo Multiplier: exact integer (base + b2b) * (1 + 0.25 * combo)
-                    let scaled = ((base_attack.saturating_add(b2b_bonus)) as u64 * (4 + combo_u32 as u64)) / 4;
+                    // Exact integer Combo Multiplier: (base + b2b) * (100 + pct * combo) / 100 (default pct=25 -> 0.25x; Modern pct=20 -> 0.20x)
+                    let mult_pct = if self.ruleset.combat.combo_multiplier_pct > 0 {
+                        self.ruleset.combat.combo_multiplier_pct as u64
+                    } else {
+                        25u64
+                    };
+                    let scaled = ((base_attack.saturating_add(b2b_bonus)) as u64
+                        * (100u64.saturating_add(mult_pct.saturating_mul(combo_u32 as u64))))
+                        / 100;
                     let special_b = if self.ruleset.mechanics.garbage_special_bonus
                         && matches!(spin, SpinKind::Full)
                     {
@@ -2291,13 +2197,29 @@ impl GameState {
                 }
             }
 
-            // Bounty Hot-Zone row doubles attack & score
+            // Bounty Hot-Zone row: flat bonus (Hypermodern) or 2x multiplier (classic Hot-Zone)
             let hit_hot_zone = self
                 .hot_zone_y
                 .map(|hy| cleared_rows.contains(&hy))
                 .unwrap_or(false);
             if hit_hot_zone {
-                raw_attack = raw_attack.saturating_mul(2);
+                if self.ruleset.mechanics.hot_zone_flat_bonus > 0 {
+                    raw_attack = raw_attack.saturating_add(self.ruleset.mechanics.hot_zone_flat_bonus);
+                } else {
+                    raw_attack = raw_attack.saturating_mul(2);
+                }
+            }
+
+            // Hypermodern Surgical Downstack: clearing down to <= clean_board_shield_row grants +2 Clean-Slate Cancel Shield
+            let cbs_row = self.ruleset.mechanics.clean_board_shield_row;
+            if cbs_row > 0 && self.board.highest_occupied_row() <= (cbs_row as usize) {
+                self.clean_board_shield = 2;
+            }
+
+            // Hypermodern Tactical Tempo Meter: Full T-Spin or Quad earns +1 charge (up to tempo_meter_max)
+            let tm_max = self.ruleset.mechanics.tempo_meter_max;
+            if tm_max > 0 && (matches!(spin, SpinKind::Full) || count >= 4) {
+                self.tempo_charges = self.tempo_charges.saturating_add(1).min(tm_max);
             }
 
             // 7σ Gameplay #1: Earn Chrono-Fork charge on Full Spin or Perfect Clear
@@ -2687,32 +2609,7 @@ impl GameState {
         self.spawn_next_piece(events);
     }
 
-    fn cancel_pending_garbage(&mut self, mut attack: u32) -> (u32, u32) {
-        let mut canceled = 0u32;
-        while attack > 0 {
-            let Some(front) = self.pending_garbage.front_mut() else {
-                break;
-            };
-            if front.lines <= attack {
-                attack -= front.lines;
-                canceled += front.lines;
-                self.pending_garbage.pop_front();
-            } else {
-                front.lines -= attack;
-                canceled += attack;
-                attack = 0;
-            }
-        }
-        (canceled, attack)
-    }
-
-    pub fn ready_garbage_lines(&self) -> u32 {
-        self.pending_garbage
-            .iter()
-            .filter(|g| g.delay_ticks == 0)
-            .map(|g| g.lines)
-            .sum()
-    }
+    // `cancel_pending_garbage` & `ready_garbage_lines` moved to `crate::combat`.
 
     fn apply_ready_garbage(&mut self, events: &mut Vec<SimEvent>) {
         let in_sd = self.ruleset.mechanics.sudden_death_ticks > 0

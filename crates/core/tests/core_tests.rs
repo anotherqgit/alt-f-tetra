@@ -257,6 +257,7 @@ fn garbage_canceling_and_messiness_extremes() {
     let mut ruleset = Ruleset::from_json(STANDARD_MODERN_JSON).unwrap();
     ruleset.combat.garbage_delay_ticks = 0;
     ruleset.combat.canceling = true;
+    ruleset.mechanics.opener_phase_pieces = 0;
     let mut state = GameState::new(ruleset.clone(), test_seed()).unwrap();
     state.queue_garbage(5);
 
@@ -301,6 +302,7 @@ fn garbage_canceling_and_messiness_extremes() {
     let mut messy_rs = Ruleset::from_json(STANDARD_MODERN_JSON).unwrap();
     messy_rs.combat.garbage_delay_ticks = 0;
     messy_rs.combat.garbage_messiness = 100;
+    messy_rs.combat.messiness_per_attack = false;
     messy_rs.combat.garbage_cap_per_frame = 8;
     let mut messy_st = GameState::new(messy_rs, test_seed()).unwrap();
     messy_st.queue_garbage(6);

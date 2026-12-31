@@ -1,15 +1,13 @@
+import themesData from "../../data/themes.json";
+import hudDefaultsData from "../../data/hud-defaults.json";
 import { assetPacks } from "./packs";
 import { gameplayFx } from "./fxEngine";
 import { gpuSdfBoard } from "./gpuBoardEngine";
 import { REVERSE_PIECE_SHAPES, type SolutionStep } from "./reversePuzzleEngine";
 import type { PaletteId, PieceDef, RenderSnapshot, Ruleset } from "./types";
 
-const PALETTES: Record<PaletteId, string[] | null> = {
-  default: null,
-  neon: ["#00f5ff", "#ffea00", "#d946ef", "#22ff88", "#ff3366", "#3b82f6", "#ff8800", "#14b8a6", "#f43f5e", "#a855f7", "#eab308", "#38bdf8"],
-  pastel: ["#7dd3fc", "#fef08a", "#e9d5ff", "#86efac", "#fca5a5", "#93c5fd", "#fdba74", "#99f6e4", "#fbcfe8", "#c4b5fd", "#fde68a", "#bae6fd"],
-  colorblind: ["#56b4e9", "#f0e442", "#cc79a7", "#009e73", "#d55e00", "#0072b2", "#e69f00", "#999999", "#88ccee", "#44aa99", "#ddcc77", "#aa4499"],
-};
+const PALETTES: Record<PaletteId, string[] | null> = themesData.palettes as Record<PaletteId, string[] | null>;
+const SPECIAL_GARBAGE_COLORS: string[] = themesData.specialGarbageColors;
 
 function colorToHex(color: number): string {
   return "#" + (color & 0xffffff).toString(16).padStart(6, "0");
@@ -21,6 +19,33 @@ function pieceColor(piece: PieceDef, pieceIdx: number, palette: PaletteId): stri
   return colorToHex(piece.color);
 }
 
+function parseHexRgb(hex: string): [number, number, number] {
+  const clean = hex.replace("#", "").trim();
+  const full =
+    clean.length === 3
+      ? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+      : clean.padEnd(6, "0").slice(0, 6);
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return [148, 163, 184];
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function shadeHex(hex: string, factor: number): string {
+  const [r, g, b] = parseHexRgb(hex);
+  const nr = Math.max(0, Math.min(255, Math.round(r * factor)));
+  const ng = Math.max(0, Math.min(255, Math.round(g * factor)));
+  const nb = Math.max(0, Math.min(255, Math.round(b * factor)));
+  return `rgb(${nr},${ng},${nb})`;
+}
+
+function tintHex(hex: string, amount: number): string {
+  const [r, g, b] = parseHexRgb(hex);
+  const nr = Math.max(0, Math.min(255, Math.round(r + (255 - r) * amount)));
+  const ng = Math.max(0, Math.min(255, Math.round(g + (255 - g) * amount)));
+  const nb = Math.max(0, Math.min(255, Math.round(b + (255 - b) * amount)));
+  return `rgb(${nr},${ng},${nb})`;
+}
+
 function drawBevelCell(
   ctx: CanvasRenderingContext2D,
   px: number,
@@ -28,78 +53,107 @@ function drawBevelCell(
   size: number,
   fill: string,
   alpha = 1,
-  patternIdx = -1
+  patternIdx = -1,
+  neighborMask = 0
 ): void {
   const mat = gpuSdfBoard.theme.material;
   const connected = gpuSdfBoard.theme.connectedAutotile;
+  // neighborMask bits: 1=Up, 2=Right, 4=Down, 8=Left
+  const hasU = connected && (neighborMask & 1) !== 0;
+  const hasR = connected && (neighborMask & 2) !== 0;
+  const hasD = connected && (neighborMask & 4) !== 0;
+  const hasL = connected && (neighborMask & 8) !== 0;
+
   ctx.save();
   ctx.globalAlpha = alpha;
 
-  // 1. Outer frame (tighter when connected-mino autotiling is enabled)
-  if (!connected) {
-    ctx.fillStyle = mat === "obsidian" ? "#030407" : "#05060a";
-    ctx.fillRect(px, py, size, size);
-  }
-
-  const inset = connected ? 0.5 : size >= 18 ? 1.5 : 1;
-  const inner = Math.max(2, size - inset * 2);
-
-  // 2. Material-driven fill (glass | neon | obsidian | matte)
+  // 1. Full-bleed colorified mino fill (zero black borders / zero dark trenches between cells!)
   if (mat === "matte") {
     ctx.fillStyle = fill;
-    ctx.fillRect(px + inset, py + inset, inner, inner);
+    ctx.fillRect(px, py, size, size);
   } else if (mat === "obsidian") {
-    const grad = ctx.createLinearGradient(px + inset, py + inset, px + size - inset, py + size - inset);
-    grad.addColorStop(0, fill);
-    grad.addColorStop(0.38, "#141824");
-    grad.addColorStop(1, "#07090f");
-    ctx.fillStyle = grad;
-    ctx.fillRect(px + inset, py + inset, inner, inner);
+    ctx.fillStyle = shadeHex(fill, 0.22);
+    ctx.fillRect(px, py, size, size);
+    if (!hasU) {
+      ctx.fillStyle = fill;
+      ctx.fillRect(px, py, size, Math.max(2, Math.floor(size * 0.24)));
+    }
   } else {
-    const grad = ctx.createLinearGradient(px + inset, py + inset, px + size - inset, py + size - inset);
-    grad.addColorStop(0, mat === "neon" ? "#ffffff" : "#ffffff");
-    grad.addColorStop(mat === "neon" ? 0.28 : 0.16, fill);
-    grad.addColorStop(0.78, fill);
-    grad.addColorStop(1, mat === "neon" ? fill : "#090b12");
-    ctx.fillStyle = grad;
-    ctx.fillRect(px + inset, py + inset, inner, inner);
+    ctx.fillStyle = fill;
+    ctx.fillRect(px, py, size, size);
+    // Color-matched luminous top sheen & rich deep-hue bottom bevel ONLY on exposed edges (zero black mud!)
+    if (size >= 12) {
+      const edgeH = Math.max(2, Math.floor(size * 0.14));
+      if (!hasU) {
+        ctx.fillStyle = tintHex(fill, mat === "neon" ? 0.48 : 0.3);
+        ctx.fillRect(px, py, size, edgeH);
+      }
+      if (!hasD) {
+        ctx.fillStyle = shadeHex(fill, mat === "neon" ? 0.72 : 0.64);
+        ctx.fillRect(px, py + size - edgeH, size, edgeH);
+      }
+    }
   }
 
-  // 3. Inner crystalline core / neon bloom
-  if (size >= 14 && mat !== "matte") {
-    const corePad = Math.max(3, Math.floor(size * 0.22));
-    const coreSize = Math.max(2, size - corePad * 2);
-    const coreGrad = ctx.createRadialGradient(
-      px + size * 0.36,
-      py + size * 0.34,
-      0.5,
-      px + size * 0.5,
-      py + size * 0.5,
-      coreSize * 0.85
-    );
-    coreGrad.addColorStop(0, mat === "neon" ? "rgba(255, 255, 255, 0.72)" : "rgba(255, 255, 255, 0.42)");
-    coreGrad.addColorStop(0.55, "rgba(255, 255, 255, 0.08)");
-    coreGrad.addColorStop(1, "rgba(0, 0, 0, 0.28)");
-    ctx.fillStyle = coreGrad;
-    ctx.fillRect(px + corePad, py + corePad, coreSize, coreSize);
-
-    ctx.fillStyle = mat === "neon" ? "rgba(255, 255, 255, 0.92)" : "rgba(255, 255, 255, 0.78)";
-    ctx.fillRect(px + corePad + 1, py + corePad + 1, Math.max(1.5, size * 0.09), Math.max(1.5, size * 0.09));
-  }
-
-  // 4. Rim outline
-  ctx.strokeStyle =
+  // 2. Colorified crisp outer border on exposed edges (light-tinted top/left, deep-colored bottom/right — NO black!)
+  const lightRim =
     alpha < 0.5
       ? fill
       : mat === "neon"
-        ? "rgba(255, 255, 255, 0.85)"
+        ? tintHex(fill, 0.68)
         : mat === "matte"
-          ? "rgba(255, 255, 255, 0.22)"
-          : "rgba(255, 255, 255, 0.58)";
-  ctx.lineWidth = size >= 20 ? 1.5 : 1;
-  ctx.strokeRect(px + inset + 0.5, py + inset + 0.5, inner - 1, inner - 1);
+          ? tintHex(fill, 0.24)
+          : tintHex(fill, 0.46);
+  const darkRim =
+    alpha < 0.5
+      ? fill
+      : mat === "neon"
+        ? shadeHex(fill, 0.68)
+        : shadeHex(fill, 0.58);
 
-  // Semantic shape-pattern overlay (enabled by colorblind palette OR Pro Settings Semantic Patterns)
+  ctx.lineWidth = 1;
+  if (!hasU || !hasL) {
+    ctx.strokeStyle = lightRim;
+    ctx.beginPath();
+    if (!hasU) {
+      ctx.moveTo(px, py + 0.5);
+      ctx.lineTo(px + size, py + 0.5);
+    }
+    if (!hasL) {
+      ctx.moveTo(px + 0.5, py);
+      ctx.lineTo(px + 0.5, py + size);
+    }
+    ctx.stroke();
+  }
+  if (!hasR || !hasD) {
+    ctx.strokeStyle = darkRim;
+    ctx.beginPath();
+    if (!hasR) {
+      ctx.moveTo(px + size - 0.5, py);
+      ctx.lineTo(px + size - 0.5, py + size);
+    }
+    if (!hasD) {
+      ctx.moveTo(px, py + size - 0.5);
+      ctx.lineTo(px + size, py + size - 0.5);
+    }
+    ctx.stroke();
+  }
+  // Ultra-subtle internal cell-seam hint on connected edges so row/col counting remains effortless
+  if (connected && alpha > 0.5 && size >= 14 && (hasR || hasD)) {
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+    ctx.beginPath();
+    if (hasR) {
+      ctx.moveTo(px + size - 0.5, py + 2);
+      ctx.lineTo(px + size - 0.5, py + size - 2);
+    }
+    if (hasD) {
+      ctx.moveTo(px + 2, py + size - 0.5);
+      ctx.lineTo(px + size - 2, py + size - 0.5);
+    }
+    ctx.stroke();
+  }
+
+  // 3. Semantic shape-pattern overlay (enabled by colorblind palette OR Pro Settings Semantic Patterns)
   const effectivePat =
     patternIdx >= 0
       ? patternIdx
@@ -140,6 +194,19 @@ function drawBevelCell(
   ctx.restore();
 }
 
+function computeOffsetNeighborMasks(offsets: { x: number; y: number }[]): number[] {
+  const set = new Set<string>();
+  for (const c of offsets) set.add(`${c.x},${c.y}`);
+  return offsets.map((c) => {
+    let m = 0;
+    if (set.has(`${c.x},${c.y + 1}`)) m |= 1; // Up (y+1 in bottom-up board coords)
+    if (set.has(`${c.x + 1},${c.y}`)) m |= 2; // Right
+    if (set.has(`${c.x},${c.y - 1}`)) m |= 4; // Down
+    if (set.has(`${c.x - 1},${c.y}`)) m |= 8; // Left
+    return m;
+  });
+}
+
 function drawMiniPiece(
   ctx: CanvasRenderingContext2D,
   piece: PieceDef,
@@ -148,7 +215,8 @@ function drawMiniPiece(
   boxX: number,
   boxY: number,
   boxW: number,
-  boxH: number
+  boxH: number,
+  alpha = 1
 ): void {
   const cells = piece.orientations[0];
   if (!cells || cells.length === 0) return;
@@ -173,12 +241,14 @@ function drawMiniPiece(
   const startY = boxY + Math.floor((boxH - totalH) / 2);
   const fill = pieceColor(piece, pieceIdx, palette);
   const pat = palette === "colorblind" ? pieceIdx : -1;
+  const masks = computeOffsetNeighborMasks(cells);
 
-  for (const c of cells) {
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
     const cx = startX + (c.x - minX) * cellSize;
     const cy = startY + (maxY - c.y) * cellSize;
-    if (!assetPacks.drawTexturedCell(ctx, cx, cy, cellSize, "piece", piece.name, pieceIdx, 1)) {
-      drawBevelCell(ctx, cx, cy, cellSize, fill, 1, pat);
+    if (!assetPacks.drawTexturedCell(ctx, cx, cy, cellSize, "piece", piece.name, pieceIdx, alpha)) {
+      drawBevelCell(ctx, cx, cy, cellSize, fill, alpha, pat, masks[i]);
     }
   }
 }
@@ -235,20 +305,23 @@ export interface BoardOverlayInfo {
   };
 }
 
-const DEFAULT_HUD_STATS = ["time", "lines", "score", "pps", "b2b", "combo"];
+const DEFAULT_HUD_STATS: string[] = hudDefaultsData.defaultHudStats;
+
+export type LockBarPosition = "under-board" | "under-piece" | "off";
 
 function formatHudStat(key: string, snap: RenderSnapshot, ruleset: Ruleset): [string, string] | null {
   const secs = snap.tick / Math.max(1, ruleset.tick_rate_hz);
-  const pps = secs > 0.2 ? (snap.stats.pieces_locked / secs).toFixed(2) : "0.00";
+  const pps = secs > 0.05 ? snap.stats.pieces_locked / secs : 0;
+  const prec = Math.max(0, Math.min(3, Math.round(boardGraphics.statPrecision)));
   switch (key) {
     case "time":
-      return ["TIME", `${secs.toFixed(1)}s`];
+      return ["TIME", `${secs.toFixed(prec)}s`];
     case "lines":
       return ["LINES", String(snap.stats.lines_cleared)];
     case "score":
       return ["SCORE", String(snap.stats.score)];
     case "pps":
-      return ["PPS", pps];
+      return ["PPS", pps.toFixed(prec)];
     case "pieces":
       return ["PIECES", String(snap.stats.pieces_locked)];
     case "b2b":
@@ -258,12 +331,38 @@ function formatHudStat(key: string, snap: RenderSnapshot, ruleset: Ruleset): [st
     case "attack":
       return ["ATTACK", String(snap.stats.attack_sent)];
     case "apm": {
-      const apm = secs > 1 ? (snap.stats.attack_sent / secs) * 60 : 0;
-      return ["APM", apm.toFixed(1)];
+      const apm = secs > 0.25 ? (snap.stats.attack_sent / secs) * 60 : 0;
+      return ["APM", apm.toFixed(prec)];
+    }
+    case "vs": {
+      // Standard VS score: ((attack_sent + garbage_canceled) / secs) * 100
+      const vs = secs > 0.25 ? ((snap.stats.attack_sent + (snap.stats.garbage_canceled ?? 0)) / secs) * 100 : 0;
+      return ["VS", vs.toFixed(prec)];
     }
     default:
       return null;
   }
+}
+
+function getBoardThemeColors(): {
+  outerBg: string;
+  wellBg: string;
+  panelBg: string;
+  panelBorder: string;
+  frameBorder: string;
+  gridLine: string;
+} {
+  const arch = typeof document !== "undefined" ? document.body.dataset.uiArchetype : "orbital";
+  const themes = themesData.boardThemes as Record<string, {
+    outerBg: string;
+    wellBg: string;
+    panelBg: string;
+    panelBorder: string;
+    frameBorder: string;
+    gridLine: string;
+  }>;
+  if (arch && themes[arch]) return themes[arch];
+  return themes.orbital;
 }
 
 export interface BoardGraphicsConfig {
@@ -273,6 +372,8 @@ export interface BoardGraphicsConfig {
   gridColor: string;
   boardBgColor: string;
   boardBgImg: HTMLImageElement | null;
+  statPrecision: number; // 1..3
+  lockBarPosition: LockBarPosition;
 }
 
 function hexToRgba(hex: string, alpha: number): string {
@@ -296,6 +397,8 @@ export const boardGraphics: BoardGraphicsConfig = {
   gridColor: localStorage.getItem("alt-f-tetra.gridColor") || "#1f2630",
   boardBgColor: localStorage.getItem("alt-f-tetra.boardBgColor") || "#0d1117",
   boardBgImg: null,
+  statPrecision: Number(localStorage.getItem("alt-f-tetra.statPrecision") ?? String(hudDefaultsData.defaultStatPrecision)),
+  lockBarPosition: ((localStorage.getItem("alt-f-tetra.lockBarPosition") as LockBarPosition) || (hudDefaultsData.defaultLockBarPosition as LockBarPosition)),
 };
 
 export function setBoardBgImage(dataUrl: string | null): void {
@@ -329,16 +432,17 @@ export function computeBoardLayout(
   rows: number,
   compact = false
 ): { cellSize: number; boardW: number; boardH: number; boardX: number; boardY: number; meterW: number } {
-  const sidePanelW = compact ? 0 : 116;
+  const sidePanelW = compact ? 0 : 104;
   const meterW = 12;
-  const pad = 14;
+  const pad = compact ? 8 : 10;
+  const topBufferPad = compact ? pad : pad + 18; // headroom for visible buffer rows above row 20
   const availW = W - sidePanelW * 2 - meterW - pad * 2;
-  const availH = H - pad * 2;
+  const availH = H - topBufferPad - pad;
   const cellSize = Math.max(8, Math.floor(Math.min(availW / cols, availH / rows)));
   const boardW = cellSize * cols;
   const boardH = cellSize * rows;
   const boardX = Math.floor((W - boardW) / 2);
-  const boardY = Math.floor((H - boardH) / 2);
+  const boardY = Math.floor(topBufferPad + (availH - boardH) / 2);
   return { cellSize, boardW, boardH, boardX, boardY, meterW };
 }
 
@@ -347,15 +451,16 @@ export function renderGame(
   snap: RenderSnapshot,
   ruleset: Ruleset,
   compact = false,
-  palette: PaletteId = "default",
+  palette: PaletteId = "neon",
   nudgeY = 0,
   overlayInfo?: BoardOverlayInfo
 ): void {
   const W = ctx.canvas.width;
   const H = ctx.canvas.height;
+  const theme = getBoardThemeColors();
   ctx.clearRect(0, 0, W, H);
   if (compact || boardGraphics.boardBgOpacity > 0.01) {
-    ctx.fillStyle = `rgba(9, 12, 16, ${(compact ? 1 : boardGraphics.boardBgOpacity).toFixed(2)})`;
+    ctx.fillStyle = hexToRgba(theme.outerBg, compact ? 1 : boardGraphics.boardBgOpacity);
     ctx.fillRect(0, 0, W, H);
   }
 
@@ -377,10 +482,11 @@ export function renderGame(
     compact
   );
 
-  // Board background color & custom board-only image (respects Board Background Opacity)
+  // Board background color & custom board-only image (respects Board Background Opacity & theme)
   const bgAlpha = compact ? 1 : boardGraphics.boardBgOpacity;
   if (bgAlpha > 0.01) {
-    ctx.fillStyle = hexToRgba(compact ? "#0d1117" : boardGraphics.boardBgColor, bgAlpha);
+    const useCustomBg = boardGraphics.boardBgColor && boardGraphics.boardBgColor !== "#0d1117";
+    ctx.fillStyle = hexToRgba(compact || !useCustomBg ? theme.wellBg : boardGraphics.boardBgColor, bgAlpha);
     ctx.fillRect(boardX, boardY, boardW, boardH);
     const bgImg = !compact ? boardGraphics.boardBgImg : null;
     if (bgImg && bgImg.complete && bgImg.naturalWidth > 0) {
@@ -396,21 +502,31 @@ export function renderGame(
       ctx.restore();
     }
   }
-  const gridAlpha = compact ? 1 : boardGraphics.gridOpacity;
+  const gridAlpha = compact ? 0.55 : boardGraphics.gridOpacity;
   if (gridAlpha > 0.01) {
-    ctx.strokeStyle = hexToRgba(compact ? "#1f2630" : boardGraphics.gridColor, gridAlpha);
+    // Clean, uniform low-glare hairline grid + crisp intersection dots (no column striping)
+    const useCustomGrid = boardGraphics.gridColor && boardGraphics.gridColor !== "#1f2630";
+    ctx.strokeStyle = hexToRgba(compact || !useCustomGrid ? theme.gridLine : boardGraphics.gridColor, Math.min(1, gridAlpha * 0.45));
     ctx.lineWidth = 1;
-    for (let x = 0; x <= snap.width; x++) {
+    for (let x = 1; x < snap.width; x++) {
       ctx.beginPath();
-      ctx.moveTo(boardX + x * cellSize, boardY);
-      ctx.lineTo(boardX + x * cellSize, boardY + boardH);
+      ctx.moveTo(boardX + x * cellSize + 0.5, boardY);
+      ctx.lineTo(boardX + x * cellSize + 0.5, boardY + boardH);
       ctx.stroke();
     }
-    for (let y = 0; y <= snap.height; y++) {
+    for (let y = 1; y < snap.height; y++) {
       ctx.beginPath();
-      ctx.moveTo(boardX, boardY + y * cellSize);
-      ctx.lineTo(boardX + boardW, boardY + y * cellSize);
+      ctx.moveTo(boardX, boardY + y * cellSize + 0.5);
+      ctx.lineTo(boardX + boardW, boardY + y * cellSize + 0.5);
       ctx.stroke();
+    }
+    if (!compact) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${(0.1 * gridAlpha).toFixed(3)})`;
+      for (let y = 1; y < snap.height; y++) {
+        for (let x = 1; x < snap.width; x++) {
+          ctx.fillRect(boardX + x * cellSize, boardY + y * cellSize, 1, 1);
+        }
+      }
     }
   }
 
@@ -505,13 +621,7 @@ export function renderGame(
       const px = boardX + x * cellSize;
       const py = boardY + (snap.height - 1 - y) * cellSize;
       if (val >= 65501 && val <= 65520) {
-        // 20 Extended Special Garbage Types (distinct hue per type)
-        const SPECIAL_GARBAGE_COLORS = [
-          "#4d7c0f", "#2563eb", "#b91c1c", "#9333ea", "#4c1d95",
-          "#0f766e", "#0284c7", "#38bdf8", "#f97316", "#e2e8f0",
-          "#334155", "#7c2d12", "#facc15", "#18181b", "#6366f1",
-          "#ec4899", "#b45309", "#16a34a", "#64748b", "#fb7185",
-        ];
+        // 20 Extended Special Garbage Types (loaded from data/themes.json)
         drawBevelCell(ctx, px, py, cellSize, SPECIAL_GARBAGE_COLORS[val - 65501] ?? "#6e7681");
       } else if (val === 65527) {
         // Frozen Ice Garbage (2-hit thaw + slippery)
@@ -555,6 +665,11 @@ export function renderGame(
         const pieceIdx = val - 1;
         const piece = ruleset.pieces[pieceIdx];
         const fill = piece ? pieceColor(piece, pieceIdx, palette) : "#94a3b8";
+        let lockedMask = 0;
+        if (y + 1 < snap.height && snap.cells[(y + 1) * snap.width + x] === val) lockedMask |= 1;
+        if (x + 1 < snap.width && snap.cells[y * snap.width + (x + 1)] === val) lockedMask |= 2;
+        if (y > 0 && snap.cells[(y - 1) * snap.width + x] === val) lockedMask |= 4;
+        if (x > 0 && snap.cells[y * snap.width + (x - 1)] === val) lockedMask |= 8;
         if (
           !assetPacks.drawTexturedCell(
             ctx,
@@ -567,19 +682,46 @@ export function renderGame(
             1
           )
         ) {
-          drawBevelCell(ctx, px, py, cellSize, fill, 1, palette === "colorblind" ? pieceIdx : -1);
+          drawBevelCell(ctx, px, py, cellSize, fill, 1, palette === "colorblind" ? pieceIdx : -1, lockedMask);
         }
       }
     }
   }
 
-  // Ghost piece (hidden when `ghost_disabled` mechanic is active)
+  // Ghost piece (hidden when `ghost_disabled` mechanic is active) + subtle drop-column guide rails
   if (snap.active && snap.ghost_y !== null && !ruleset.mechanics?.ghost_disabled) {
     const piece = ruleset.pieces[snap.active.piece_idx];
     if (piece) {
       const offsets = piece.orientations[snap.active.rotation] ?? piece.orientations[0];
       const fill = pieceColor(piece, snap.active.piece_idx, palette);
-      for (const c of offsets) {
+
+      // Subtle vertical drop-column guide beam from active piece down to ghost
+      if (!compact && snap.active.y > snap.ghost_y) {
+        let minCol = snap.width;
+        let maxCol = -1;
+        let activeBotY = snap.height;
+        let ghostTopY = -1;
+        for (const c of offsets) {
+          minCol = Math.min(minCol, snap.active.x + c.x);
+          maxCol = Math.max(maxCol, snap.active.x + c.x);
+          activeBotY = Math.min(activeBotY, snap.active.y + c.y);
+          ghostTopY = Math.max(ghostTopY, snap.ghost_y + c.y);
+        }
+        if (maxCol >= minCol && activeBotY > ghostTopY) {
+          const beamX = boardX + Math.max(0, minCol) * cellSize;
+          const beamW = (Math.min(snap.width - 1, maxCol) - Math.max(0, minCol) + 1) * cellSize;
+          const beamTop = boardY + Math.max(0, snap.height - activeBotY) * cellSize;
+          const beamBot = boardY + (snap.height - 1 - ghostTopY) * cellSize;
+          if (beamBot > beamTop) {
+            ctx.fillStyle = hexToRgba(fill, 0.045);
+            ctx.fillRect(beamX, beamTop, beamW, beamBot - beamTop);
+          }
+        }
+      }
+
+      const gMasks = computeOffsetNeighborMasks(offsets);
+      for (let i = 0; i < offsets.length; i++) {
+        const c = offsets[i];
         const gx = snap.active.x + c.x;
         const gy = snap.ghost_y + c.y;
         if (gy >= 0 && gy < snap.height && gx >= 0 && gx < snap.width) {
@@ -594,31 +736,89 @@ export function renderGame(
               "ghost",
               piece.name,
               snap.active.piece_idx,
-              0.45
+              0.42
             )
           ) {
-            drawBevelCell(ctx, px, py, cellSize, fill, 0.24);
-            ctx.strokeStyle = fill;
-            ctx.strokeRect(px + 1.5, py + 1.5, cellSize - 3, cellSize - 3);
+            // Seamless hollow luminous ghost outline + light 10% tint (zero internal seams!)
+            const gm = gMasks[i];
+            const gT = (gm & 1) !== 0 ? 0 : 1;
+            const gR = (gm & 2) !== 0 ? 0 : 1;
+            const gB = (gm & 4) !== 0 ? 0 : 1;
+            const gL = (gm & 8) !== 0 ? 0 : 1;
+            ctx.fillStyle = hexToRgba(fill, 0.11);
+            ctx.fillRect(px + gL, py + gT, cellSize - gL - gR, cellSize - gT - gB);
+            ctx.strokeStyle = hexToRgba(fill, 0.85);
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            if ((gm & 1) === 0) { ctx.moveTo(px + gL, py + 1); ctx.lineTo(px + cellSize - gR, py + 1); }
+            if ((gm & 2) === 0) { ctx.moveTo(px + cellSize - 1, py + gT); ctx.lineTo(px + cellSize - 1, py + cellSize - gB); }
+            if ((gm & 4) === 0) { ctx.moveTo(px + gL, py + cellSize - 1); ctx.lineTo(px + cellSize - gR, py + cellSize - 1); }
+            if ((gm & 8) === 0) { ctx.moveTo(px + 1, py + gT); ctx.lineTo(px + 1, py + cellSize - gB); }
+            ctx.stroke();
           }
         }
       }
     }
   }
 
-  // Active piece
+  // Diegetic lock-delay progress bar (configurable: under-board default, under-piece, or off!)
+  if (
+    boardGraphics.lockBarPosition !== "off" &&
+    snap.active &&
+    snap.active.lock_ticks > 0 &&
+    ruleset.lock.lock_delay_ticks > 0
+  ) {
+    const lockFrac = Math.min(1, snap.active.lock_ticks / Math.max(1, ruleset.lock.lock_delay_ticks));
+    if (boardGraphics.lockBarPosition === "under-piece") {
+      const piece = ruleset.pieces[snap.active.piece_idx];
+      if (piece) {
+        const offsets = piece.orientations[snap.active.rotation] ?? piece.orientations[0];
+        const baseY = snap.ghost_y ?? snap.active.y;
+        let minGx = snap.width, maxGx = -1, minGy = snap.height;
+        for (const c of offsets) {
+          minGx = Math.min(minGx, snap.active.x + c.x);
+          maxGx = Math.max(maxGx, snap.active.x + c.x);
+          minGy = Math.min(minGy, baseY + c.y);
+        }
+        if (minGy >= 0 && minGy < snap.height && maxGx >= minGx) {
+          const barX = boardX + Math.max(0, minGx) * cellSize;
+          const barW = (Math.min(snap.width - 1, maxGx) - Math.max(0, minGx) + 1) * cellSize;
+          const barY = boardY + (snap.height - minGy) * cellSize - 3;
+          ctx.fillStyle = "rgba(0,0,0,0.65)";
+          ctx.fillRect(barX, barY, barW, 3);
+          ctx.fillStyle = lockFrac > 0.72 ? "#ef4444" : "#ffffff";
+          ctx.fillRect(barX, barY, barW * (1 - lockFrac), 3);
+        }
+      }
+    } else {
+      const barY = boardY + boardH + 4;
+      const barH = 4;
+      const remW = Math.max(0, boardW * (1 - lockFrac));
+      ctx.save();
+      ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+      ctx.fillRect(boardX, barY, boardW, barH);
+      ctx.fillStyle = lockFrac > 0.72 ? "#ef4444" : lockFrac > 0.45 ? "#facc15" : "#00f5ff";
+      ctx.fillRect(boardX + (boardW - remW) * 0.5, barY, remW, barH);
+      ctx.restore();
+    }
+  }
+
+  // Active piece (connected-mino fused rendering + visible 1-2 buffer rows above row 20!)
   if (snap.active) {
     const piece = ruleset.pieces[snap.active.piece_idx];
     if (piece) {
       const offsets = piece.orientations[snap.active.rotation] ?? piece.orientations[0];
       const fill = pieceColor(piece, snap.active.piece_idx, palette);
       const pat = palette === "colorblind" ? snap.active.piece_idx : -1;
-      for (const c of offsets) {
+      const aMasks = computeOffsetNeighborMasks(offsets);
+      for (let i = 0; i < offsets.length; i++) {
+        const c = offsets[i];
         const ax = snap.active.x + c.x;
         const ay = snap.active.y + c.y;
-        if (ay >= 0 && ay < snap.height && ax >= 0 && ax < snap.width) {
+        if (ay >= 0 && ay < snap.height + 2 && ax >= 0 && ax < snap.width) {
           const px = boardX + ax * cellSize;
           const py = boardY + (snap.height - 1 - ay) * cellSize;
+          const bufAlpha = ay >= snap.height ? 0.92 : 1;
           if (
             !assetPacks.drawTexturedCell(
               ctx,
@@ -628,24 +828,77 @@ export function renderGame(
               "piece",
               piece.name,
               snap.active.piece_idx,
-              1
+              bufAlpha
             )
           ) {
-            drawBevelCell(ctx, px, py, cellSize, fill, 1, pat);
+            drawBevelCell(ctx, px, py, cellSize, fill, bufAlpha, pat, aMasks[i]);
           }
         }
       }
     }
   }
 
-  // Board border
-  ctx.strokeStyle = snap.sentinel ? "#a855f7" : "#30363d";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(boardX, boardY, boardW, boardH);
+  // Open U-shaped Diegetic Board Frame (left, bottom, right — theme-fitted & B2B-reactive)
+  const b2bColor =
+    snap.sentinel
+      ? "#a855f7"
+      : snap.b2b_count >= 6
+        ? "#c084fc"
+        : snap.b2b_count >= 3
+          ? "#facc15"
+          : snap.b2b_count >= 1
+            ? "#38bdf8"
+            : theme.frameBorder;
+  ctx.strokeStyle = b2bColor;
+  ctx.lineWidth = snap.b2b_count > 0 ? 2.5 : 2;
+  ctx.beginPath();
+  ctx.moveTo(boardX, boardY);
+  ctx.lineTo(boardX, boardY + boardH);
+  ctx.lineTo(boardX + boardW, boardY + boardH);
+  ctx.lineTo(boardX + boardW, boardY);
+  ctx.stroke();
 
-  // Garbage meter (left edge of board): Ready-to-spawn in crimson, delayed/traveling in amber!
+  // Subtle top skyline indicator (faint dashed line; glows crimson when stack approaches top-out!)
+  let highestRow = 0;
+  for (let y = snap.height - 1; y >= 0; y--) {
+    let occ = false;
+    for (let x = 0; x < snap.width; x++) {
+      if ((snap.cells[y * snap.width + x] ?? 0) !== 0) { occ = true; break; }
+    }
+    if (occ) { highestRow = y + 1; break; }
+  }
+  ctx.save();
+  ctx.strokeStyle = highestRow >= snap.height - 5 ? "rgba(239, 68, 68, 0.72)" : "rgba(255, 255, 255, 0.14)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(boardX + 1, boardY + 0.5);
+  ctx.lineTo(boardX + boardW - 1, boardY + 0.5);
+  ctx.stroke();
+  ctx.restore();
+
+  // Diegetic Electronic Warfare Jamming Indicator (compact-safe with maxWidth clamp)
+  if ((snap.ew_scramble_ticks ?? 0) > 0 || (snap.ew_spoof_ticks ?? 0) > 0 || snap.ew_trojan_active) {
+    const ewText = compact
+      ? "EW JAM"
+      : (snap.ew_scramble_ticks ?? 0) > 0
+        ? "EW SCRAMBLE (L/R INVERTED)"
+        : snap.ew_trojan_active
+          ? "EW TROJAN ARMED (+1 ON LOCK)"
+          : "EW QUEUE SPOOF ACTIVE";
+    const stripH = compact ? 14 : 18;
+    ctx.fillStyle = "rgba(239, 68, 68, 0.85)";
+    ctx.fillRect(boardX + 2, boardY + 2, boardW - 4, stripH);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = compact ? "bold 9px monospace" : "bold 10px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(ewText, boardX + boardW / 2, boardY + (compact ? 11 : 14), Math.max(20, boardW - 8));
+    ctx.textAlign = "left";
+  }
+
+  // Segmented Garbage Tube (left edge of board): Ready in crimson, traveling in amber, with per-line ticks
   const meterX = boardX - meterW - 4;
-  ctx.fillStyle = "#161b22";
+  ctx.fillStyle = theme.panelBg;
   ctx.fillRect(meterX, boardY, meterW, boardH);
   if (snap.pending_garbage > 0) {
     const totalClamped = Math.min(snap.pending_garbage, snap.height);
@@ -662,26 +915,53 @@ export function renderGame(
       ctx.fillStyle = "#f59e0b";
       ctx.fillRect(meterX + 1, boardY + boardH - readyH - delayedH, meterW - 2, delayedH);
     }
+    // Crisp segmented row dividers inside the garbage tube
+    ctx.fillStyle = "rgba(8, 8, 12, 0.65)";
+    for (let g = 1; g < totalClamped; g++) {
+      ctx.fillRect(meterX + 1, boardY + boardH - g * cellSize, meterW - 2, 1);
+    }
   }
-  ctx.strokeStyle = "#30363d";
+  ctx.strokeStyle = theme.panelBorder;
   ctx.lineWidth = 1;
   ctx.strokeRect(meterX, boardY, meterW, boardH);
+  // 4-line scale tick notches on Garbage Tube (instant visual read for 4L / 8L / 12L / 16L spikes!)
+  ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
+  for (let tickL = 4; tickL < snap.height; tickL += 4) {
+    const ty = boardY + boardH - tickL * cellSize;
+    ctx.fillRect(meterX + 1, ty, meterW - 2, 1);
+  }
 
   if (!compact) {
-    // Hold queue (left)
-    const holdX = 10;
+    // Hold queue (left) with keybind hint when empty & dimmed state when hold used
+    const holdX = 8;
     const holdY = boardY;
-    const boxW = Math.max(76, meterX - holdX - 10);
+    const boxW = Math.max(74, meterX - holdX - 8);
     const boxH = 82;
-    ctx.fillStyle = "#161b22";
+    ctx.fillStyle = theme.panelBg;
     ctx.fillRect(holdX, holdY, boxW, boxH);
-    ctx.strokeStyle = "#30363d";
+    ctx.strokeStyle = snap.hold_used ? "rgba(255, 255, 255, 0.08)" : theme.panelBorder;
     ctx.strokeRect(holdX, holdY, boxW, boxH);
     ctx.fillStyle = "#8b949e";
-    ctx.font = "bold 11px system-ui";
+    ctx.font = "bold 11px 'JetBrains Mono', monospace";
     ctx.fillText("HOLD", holdX + 8, holdY + 15);
     if (snap.hold_piece !== null && ruleset.pieces[snap.hold_piece]) {
-      drawMiniPiece(ctx, ruleset.pieces[snap.hold_piece], snap.hold_piece, palette, holdX, holdY + 16, boxW, boxH - 18);
+      drawMiniPiece(
+        ctx,
+        ruleset.pieces[snap.hold_piece],
+        snap.hold_piece,
+        palette,
+        holdX,
+        holdY + 16,
+        boxW,
+        boxH - 18,
+        snap.hold_used ? 0.35 : 1
+      );
+    } else {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.18)";
+      ctx.font = "600 10px 'JetBrains Mono', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("C / SHIFT", holdX + boxW / 2, holdY + boxH / 2 + 8);
+      ctx.textAlign = "left";
     }
 
     // Colored Blueprint Setup preview (build anywhere on the board -> cells vanish & send attack!)
@@ -782,14 +1062,23 @@ export function renderGame(
       if (!formatted) continue;
       if (statY + 32 > boardY + boardH) break;
       const [label, val] = formatted;
+      const isZeroStreak = (key === "b2b" || key === "combo") && val === "0";
+      const isHotB2b = key === "b2b" && Number(val) > 0;
+      const isHotCombo = key === "combo" && Number(val) > 0;
       ctx.textAlign = "right";
-      ctx.fillStyle = "#8f8f99";
-      ctx.font = "600 13px 'JetBrains Mono', monospace";
+      ctx.fillStyle = isZeroStreak ? "rgba(143, 143, 153, 0.4)" : "#8f8f99";
+      ctx.font = "600 12px 'JetBrains Mono', monospace";
       ctx.fillText(label, rightEdge, statY);
-      ctx.fillStyle = "#f4f4f5";
-      ctx.font = "700 19px 'JetBrains Mono', monospace";
-      ctx.fillText(val, rightEdge, statY + 20);
-      statY += 48;
+      ctx.fillStyle = isHotB2b
+        ? "#38bdf8"
+        : isHotCombo
+          ? "#facc15"
+          : isZeroStreak
+            ? "rgba(244, 244, 245, 0.28)"
+            : "#f4f4f5";
+      ctx.font = val.length >= 7 ? "700 15px 'JetBrains Mono', monospace" : "700 18px 'JetBrains Mono', monospace";
+      ctx.fillText(isHotB2b ? `×${val}` : val, rightEdge, statY + 19, boxW - 2);
+      statY += 42;
     }
 
     if (overlayInfo?.failRule && statY + 22 <= boardY + boardH) {
@@ -801,24 +1090,37 @@ export function renderGame(
     }
     ctx.textAlign = "left";
 
-    // Next queue (right, hidden when `blind_next_queue` or Free Play lookahead mask is active)
-    const nextX = boardX + boardW + 14;
-    const nextW = Math.max(76, W - nextX - 10);
-    const slotH = 66;
+    // Hierarchical Next Queue (Next #1 larger & highlighted, #2-#5 stepped down cleanly)
+    const nextX = boardX + boardW + 10;
+    const nextW = Math.max(74, W - nextX - 8);
+    const firstSlotH = 78;
+    const restSlotH = 56;
     const maskCap = overlayInfo?.maskNextCount !== undefined && overlayInfo.maskNextCount >= 0 ? overlayInfo.maskNextCount : 5;
     const visibleNext = ruleset.mechanics?.blind_next_queue ? 0 : Math.min(snap.next_queue.length, maskCap);
-    ctx.fillStyle = "#161b22";
-    ctx.fillRect(nextX, boardY, nextW, 22 + visibleNext * slotH);
-    ctx.strokeStyle = "#30363d";
-    ctx.strokeRect(nextX, boardY, nextW, 22 + visibleNext * slotH);
+    const totalNextH = visibleNext === 0 ? 28 : 22 + firstSlotH + Math.max(0, visibleNext - 1) * restSlotH;
+    ctx.fillStyle = theme.panelBg;
+    ctx.fillRect(nextX, boardY, nextW, totalNextH);
+    ctx.strokeStyle = theme.panelBorder;
+    ctx.strokeRect(nextX, boardY, nextW, totalNextH);
     ctx.fillStyle = "#8b949e";
-    ctx.font = "bold 11px system-ui";
+    ctx.font = "bold 11px 'JetBrains Mono', monospace";
     ctx.fillText("NEXT", nextX + 8, boardY + 15);
     for (let i = 0; i < visibleNext; i++) {
       const pIdx = snap.next_queue[i];
       const piece = ruleset.pieces[pIdx];
-      if (piece) {
-        drawMiniPiece(ctx, piece, pIdx, palette, nextX, boardY + 20 + i * slotH, nextW, slotH - 4);
+      if (!piece) continue;
+      if (i === 0) {
+        // Highlighted Next #1 slot
+        ctx.fillStyle = "rgba(255, 255, 255, 0.035)";
+        ctx.fillRect(nextX + 1, boardY + 20, nextW - 2, firstSlotH);
+        drawMiniPiece(ctx, piece, pIdx, palette, nextX, boardY + 20, nextW, firstSlotH - 2, 1);
+        if (visibleNext > 1) {
+          ctx.fillStyle = "rgba(255, 255, 255, 0.1)";
+          ctx.fillRect(nextX + 6, boardY + 20 + firstSlotH, nextW - 12, 1);
+        }
+      } else {
+        const sy = boardY + 22 + firstSlotH + (i - 1) * restSlotH;
+        drawMiniPiece(ctx, piece, pIdx, palette, nextX + 4, sy, nextW - 8, restSlotH - 4, 0.9);
       }
     }
   }

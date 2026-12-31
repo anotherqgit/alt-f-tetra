@@ -30,21 +30,3 @@ export function decodeBinaryInputFrame(bytes: Uint8Array): BinaryInputFrame | nu
     flags: view.getUint8(6),
   };
 }
-
-export function encodeBinaryBatch(frames: BinaryInputFrame[]): Uint8Array {
-  const out = new Uint8Array(frames.length * 7);
-  for (let i = 0; i < frames.length; i++) {
-    out.set(encodeBinaryInputFrame(frames[i]), i * 7);
-  }
-  return out;
-}
-
-export function decodeBinaryBatch(bytes: Uint8Array): BinaryInputFrame[] {
-  const count = Math.floor(bytes.byteLength / 7);
-  const out: BinaryInputFrame[] = [];
-  for (let i = 0; i < count; i++) {
-    const f = decodeBinaryInputFrame(bytes.subarray(i * 7, i * 7 + 7));
-    if (f) out.push(f);
-  }
-  return out;
-}

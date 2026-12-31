@@ -55,6 +55,8 @@ export interface Ruleset {
     };
     b2b_chaining: boolean;
     combo_table: number[];
+    combo_multiplier?: boolean;
+    combo_multiplier_pct?: number;
     garbage_messiness: number;
     messiness_per_attack?: boolean;
     garbage_delay_ticks: number;
@@ -138,6 +140,7 @@ export interface RenderSnapshot {
   active: ActivePiece | null;
   ghost_y: number | null;
   hold_piece: number | null;
+  hold_used?: boolean;
   hold_slots?: (number | null)[];
   next_queue: number[];
   pending_garbage: number;

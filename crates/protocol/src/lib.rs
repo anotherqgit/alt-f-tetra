@@ -364,6 +364,9 @@ pub enum ClientMessage {
         /// Whether this room is listed in the Public Rooms directory.
         #[serde(default)]
         is_public: bool,
+        /// Room topology: "standard" | "raid_boss" | "koth" | "bounty" | "swiss"
+        #[serde(default = "default_topology")]
+        room_topology: String,
     },
     /// Signals end of a player's turn in Chess-Turn 1v1 mode.
     TurnEnded {
@@ -393,10 +396,52 @@ pub enum ClientMessage {
     MatchmakingCancel {
         pubkey: String,
     },
+    /// Host assigns a synced per-player custom ruleset (e.g. Raid Boss 1vN or asymmetric handicap).
+    SetPlayerRuleset {
+        room_id: String,
+        target_pubkey: String,
+        ruleset_json: Option<String>,
+    },
+    /// PvP Electronic Warfare pulse (1=Spoof, 2=Scramble, 3=Trojan).
+    RelayEwPulse {
+        room_id: String,
+        #[serde(default)]
+        target_pubkey: Option<String>,
+        mode: u8,
+        strength: u32,
+    },
+    /// PvP Chrono-Ripple retroactive past-garbage injection.
+    RelayChronoRipple {
+        room_id: String,
+        #[serde(default)]
+        target_pubkey: Option<String>,
+        ticks_ago: u64,
+        lines: u32,
+    },
+    /// Shared room-wide 4×4 Nexus tug-of-war stamp.
+    SharedNexusStamp {
+        room_id: String,
+        mx: u8,
+        my: u8,
+    },
+    /// Late-joining spectator requests active round seed + buffered input log for zero-latency catch-up.
+    RequestSpectateCatchup {
+        room_id: String,
+    },
+    /// Spectator spends room credits to schedule a synced deterministic mutator at `target_tick`.
+    SpectatorMutatorBid {
+        room_id: String,
+        effect_id: String,
+        target_tick: u64,
+    },
 }
 
 fn default_first_to() -> u32 {
     3
+}
+
+fn default_topology() -> String {
+    String::from("standard")
 }
 
 /// Wire messages sent from relay/signaling server -> client.
@@ -417,6 +462,10 @@ pub enum ServerMessage {
         time_control_secs: u32,
         #[serde(default)]
         is_public: bool,
+        #[serde(default = "default_topology")]
+        room_topology: String,
+        #[serde(default)]
+        per_player_rulesets: BTreeMap<String, String>,
         #[serde(default)]
         round_active: bool,
         #[serde(default)]
@@ -485,6 +534,8 @@ pub enum ServerMessage {
         time_control_secs: u32,
         #[serde(default)]
         is_public: bool,
+        #[serde(default = "default_topology")]
+        room_topology: String,
     },
     TurnChanged {
         room_id: String,
@@ -514,6 +565,41 @@ pub enum ServerMessage {
         scores: BTreeMap<String, u32>,
         first_to: u32,
         match_winner: Option<String>,
+    },
+    PlayerRulesetUpdated {
+        room_id: String,
+        target_pubkey: String,
+        ruleset_json: Option<String>,
+    },
+    EwPulseReceived {
+        room_id: String,
+        from_pubkey: String,
+        mode: u8,
+        strength: u32,
+    },
+    ChronoRippleReceived {
+        room_id: String,
+        from_pubkey: String,
+        ticks_ago: u64,
+        lines: u32,
+    },
+    SharedNexusUpdated {
+        room_id: String,
+        cells: Vec<u8>,
+        detonated_by: Option<String>,
+        bonus_attack: u32,
+    },
+    SpectateCatchup {
+        room_id: String,
+        seed_hex: String,
+        ruleset_json: Option<String>,
+        peer_inputs: BTreeMap<String, Vec<(u64, u16, u32)>>,
+    },
+    SpectatorMutatorScheduled {
+        room_id: String,
+        from_callsign: String,
+        effect_id: String,
+        target_tick: u64,
     },
     Error {
         message: String,

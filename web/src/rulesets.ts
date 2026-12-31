@@ -1,4 +1,5 @@
 import standardModern from "../../rulesets/standard-modern.json";
+import hypermodern from "../../rulesets/hypermodern.json";
 import classicHeavy from "../../rulesets/classic-heavy.json";
 import pentominoChaos from "../../rulesets/pentomino-chaos.json";
 import cylinderWrap from "../../rulesets/cylinder-wrap.json";
@@ -96,6 +97,7 @@ tlWithApm.hud_stats = ["time", "lines", "apm", "pps", "b2b", "combo"];
 
 export const BUILTIN_RULESETS: Record<string, Ruleset> = {
   "standard-modern": modernWithApm,
+  "hypermodern": hypermodern as unknown as Ruleset,
   "tetra-league-s2": tlWithApm,
   ...makeRegularRulesets(),
   "classic-heavy": classicHeavy as unknown as Ruleset,
@@ -622,6 +624,7 @@ export async function buildSoloModeConfig(mode: SoloModeId): Promise<{
     default: {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
       rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
+      rs.hud_stats = ["time", "lines", "apm", "vs", "pps", "b2b", "combo"];
       return { ruleset: rs, label: "Free Play" };
     }
   }

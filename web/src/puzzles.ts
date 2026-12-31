@@ -380,11 +380,24 @@ export function exportPuzzlePackJson(puzzles: PuzzleDef[]): string {
   return JSON.stringify({ format: "altftpuz", version: 1, puzzles }, null, 2);
 }
 
-/** Imports puzzles from a `.altftpuz` pack string. */
+/** Imports puzzles from a `.altftpuz` pack string with safe schema validation. */
 export function importPuzzlePackJson(raw: string): PuzzleDef[] {
-  const parsed = JSON.parse(raw) as { puzzles?: PuzzleDef[] } | PuzzleDef[];
-  const list = Array.isArray(parsed) ? parsed : (parsed.puzzles ?? []);
-  return list.filter((p) => p && typeof p.title === "string" && Array.isArray(p.initialBoard));
+  try {
+    const parsed = JSON.parse(raw) as { puzzles?: unknown } | unknown[];
+    if (!parsed || typeof parsed !== "object") return [];
+    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed.puzzles) ? parsed.puzzles : [];
+    return list.filter(
+      (p): p is PuzzleDef =>
+        Boolean(p) &&
+        typeof p === "object" &&
+        typeof (p as PuzzleDef).title === "string" &&
+        Array.isArray((p as PuzzleDef).initialBoard) &&
+        Array.isArray((p as PuzzleDef).fixedQueue) &&
+        typeof (p as PuzzleDef).boardWidth === "number"
+    );
+  } catch {
+    return [];
+  }
 }
 
 export interface PuzzleStats {
@@ -407,7 +420,11 @@ export function loadPuzzleStats(): PuzzleStats {
 }
 
 export function savePuzzleStats(stats: PuzzleStats): void {
-  localStorage.setItem(PUZZLE_STATS_KEY, JSON.stringify(stats));
+  try {
+    localStorage.setItem(PUZZLE_STATS_KEY, JSON.stringify(stats));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export function encodePuzzleShareCode(puzzle: PuzzleDef): string {
@@ -420,14 +437,21 @@ export function encodePuzzleShareCode(puzzle: PuzzleDef): string {
 export function decodePuzzleShareCode(code: string): PuzzleDef | null {
   try {
     const trimmed = code.trim();
-    if (trimmed.startsWith("{")) return JSON.parse(trimmed) as PuzzleDef;
+    const parseValid = (json: string): PuzzleDef | null => {
+      const p = JSON.parse(json) as Partial<PuzzleDef>;
+      if (!p || typeof p.title !== "string" || !Array.isArray(p.initialBoard) || !Array.isArray(p.fixedQueue)) {
+        return null;
+      }
+      return p as PuzzleDef;
+    };
+    if (trimmed.startsWith("{")) return parseValid(trimmed);
     const raw = trimmed.startsWith("AFT-PUZ-") ? trimmed.slice("AFT-PUZ-".length) : trimmed;
     let b64 = raw.replace(/-/g, "+").replace(/_/g, "/");
     while (b64.length % 4 !== 0) b64 += "=";
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return JSON.parse(new TextDecoder().decode(bytes)) as PuzzleDef;
+    return parseValid(new TextDecoder().decode(bytes));
   } catch {
     return null;
   }
@@ -593,17 +617,20 @@ export function generateProceduralPuzzle(
         allspin: next() % 2 === 0 ? "allspin_sz" : "allspin_lj",
       };
       const goalMode = goalMap[opts.category] ?? "allspin_sz";
+      const safeW =
+        goalMode === "tst" || goalMode === "multi_allspin" || goalMode === "tsd_quad" || goalMode === "allspin_quad"
+          ? Math.max(8, w)
+          : w;
       const totalPieces = Math.min(7, Math.max(3, 3 + Math.floor((diff + 1) / 2)));
-      const rev = generateReverseUnbuiltPuzzle(
+      let rev = generateReverseUnbuiltPuzzle(
         goalMode,
-        w,
+        safeW,
         totalPieces,
         opts.seedNum + diff * 131,
         opts.allowHold,
         diff >= 3,
         diff >= 4 && next() % 2 === 0
       );
-      const q = diff >= 4 ? rev.queue : appendDecoys(rev.queue);
       const labelMap: Record<ReverseGoalMode, string> = {
         downstack_clean: "Downstack Puzzle",
         downstack_combo: "Downstack Combo",
@@ -616,30 +643,48 @@ export function generateProceduralPuzzle(
         multi_allspin: "Multi-Spin Interlock",
         pc_spin: "All-Spin Perfect Clear",
       };
-      return finalize({
-        ...baseFields,
-        id: `gen-${opts.category}-${opts.seedNum}-d${diff}`,
-        title: `${labelMap[goalMode]} Lv.${diff} #${opts.seedNum % 1000}`,
-        category: opts.category,
-        description: `Objective: ${rev.objectiveSummary} · Exact ${q.length}-piece limited queue!`,
-        hint: `Hold-shuffled reverse puzzle (${rev.queue.length} pcs). Solution order: ${rev.solutionOrder.join(" → ")}`,
-        spinMode: goalMode === "tsd" || goalMode === "tsd_quad" || goalMode === "tst" ? "t_spin_3_corner" : "immobile_all_pieces",
-        initialBoard: rev.initialBoard,
-        fixedQueue: q,
-        targetLines: rev.targetLines,
-        targetSpins: rev.targetSpins || undefined,
-        targetCombo: rev.targetCombo || undefined,
-        requireQuad: rev.requireQuad,
-        requireNoHoles: false,
-        requirePerfectClear: rev.requirePerfectClear,
-        minB2b: rev.minB2b,
-        limitedQueue: true,
-        solutionOrder: rev.solutionOrder,
-        solutionSteps: rev.solutionSteps,
-        skimCount: rev.skimCount,
-        strictPar: diff >= 4 || opts.strictPar,
-        parPieces: rev.queue.length,
-      });
+      const buildRevPuzzle = (r: typeof rev): PuzzleDef => {
+        const q = diff >= 4 ? r.queue : appendDecoys(r.queue);
+        return finalize({
+          ...baseFields,
+          boardWidth: safeW,
+          id: `gen-${opts.category}-${opts.seedNum}-d${diff}`,
+          title: `${labelMap[goalMode]} Lv.${diff} #${opts.seedNum % 1000}`,
+          category: opts.category,
+          description: `Objective: ${r.objectiveSummary} · Exact ${q.length}-piece limited queue!`,
+          hint: `Hold-shuffled reverse puzzle (${r.queue.length} pcs). Solution order: ${r.solutionOrder.join(" → ")}`,
+          spinMode: goalMode === "tsd" || goalMode === "tsd_quad" || goalMode === "tst" ? "t_spin_3_corner" : "immobile_all_pieces",
+          initialBoard: r.initialBoard,
+          fixedQueue: q,
+          targetLines: r.targetLines,
+          targetSpins: r.targetSpins || undefined,
+          targetCombo: r.targetCombo || undefined,
+          requireQuad: r.requireQuad,
+          requireNoHoles: false,
+          requirePerfectClear: r.requirePerfectClear,
+          minB2b: r.minB2b,
+          limitedQueue: true,
+          solutionOrder: r.solutionOrder,
+          solutionSteps: r.solutionSteps,
+          skimCount: r.skimCount,
+          strictPar: diff >= 4 || opts.strictPar,
+          parPieces: r.queue.length,
+        });
+      };
+      let built = buildRevPuzzle(rev);
+      for (let retry = 1; retry <= 8 && built.buildability && !built.buildability.buildable; retry++) {
+        rev = generateReverseUnbuiltPuzzle(
+          goalMode,
+          safeW,
+          Math.max(3, totalPieces - (retry >= 5 ? 1 : 0)),
+          opts.seedNum + diff * 131 + retry * 997,
+          opts.allowHold,
+          diff >= 3 && retry < 5,
+          false
+        );
+        built = buildRevPuzzle(rev);
+      }
+      return built;
     }
 
     case "fourwide": {
@@ -649,7 +694,7 @@ export function generateProceduralPuzzle(
         "###.",
       ];
       const target = 3 + Math.min(8, diff);
-      return {
+      return finalize({
         ...baseFields,
         boardWidth: 4,
         id: `gen-4w-${opts.seedNum}-d${diff}`,
@@ -663,7 +708,7 @@ export function generateProceduralPuzzle(
         targetLines: target,
         targetCombo: Math.min(6, 2 + Math.floor(diff / 2)),
         parPieces: target * 3,
-      };
+      });
     }
 
     case "combo": {
@@ -672,7 +717,7 @@ export function generateProceduralPuzzle(
       for (let i = 0; i < depth; i++) {
         rows.push(makeRowWithHoles(new Set([0, 1, 2])));
       }
-      return {
+      return finalize({
         ...baseFields,
         id: `gen-combo-${opts.seedNum}-d${diff}`,
         title: `3-Wide Combo Chain Lv.${diff} #${opts.seedNum % 1000}`,
@@ -685,7 +730,7 @@ export function generateProceduralPuzzle(
         targetLines: depth,
         targetCombo: Math.min(5, 2 + Math.floor(diff / 2)),
         parPieces: depth * 2 + 2,
-      };
+      });
     }
 
     case "downstack":
@@ -705,7 +750,7 @@ export function generateProceduralPuzzle(
         }
         rows.push(makeRowWithHoles(holes));
       }
-      return {
+      return finalize({
         ...baseFields,
         id: `gen-${opts.category}-${opts.seedNum}-d${diff}`,
         title: `${opts.category.toUpperCase()} Dig (${depth}L) Lv.${diff} #${opts.seedNum % 1000}`,
@@ -717,12 +762,12 @@ export function generateProceduralPuzzle(
         fixedQueue: [],
         targetLines: depth,
         parPieces: depth * 3 + Math.max(0, 4 - Math.floor(diff / 3)),
-      };
+      });
     }
 
     case "arrangement":
     default: {
-      return {
+      return finalize({
         ...baseFields,
         id: `gen-arr-${opts.seedNum}-d${diff}`,
         title: `Blueprint Craft Lv.${diff} #${opts.seedNum % 1000}`,
@@ -734,7 +779,7 @@ export function generateProceduralPuzzle(
         fixedQueue: [],
         targetLines: 2 + Math.floor(diff / 2),
         parPieces: 8 + diff * 2,
-      };
+      });
     }
   }
 }
@@ -791,10 +836,20 @@ export function buildPuzzlePlayConfig(puzzle: PuzzleDef): {
     arrangement_mode: Boolean(puzzle.arrangementMode),
   };
   const safeTargetLines = Math.max(1, puzzle.targetLines || 1);
+  const hasCompoundObjective = Boolean(
+    puzzle.limitedQueue ||
+      puzzle.requirePerfectClear ||
+      puzzle.requireQuad ||
+      puzzle.targetSpins ||
+      puzzle.minB2b ||
+      puzzle.targetCombo
+  );
   rs.win_condition =
     puzzle.category === "downstack" || puzzle.category === "bomb" || puzzle.category === "armored"
       ? { type: "cheese_race", target_garbage_lines: safeTargetLines }
-      : { type: "sprint_lines", target_lines: safeTargetLines };
+      : hasCompoundObjective
+        ? { type: "survival" }
+        : { type: "sprint_lines", target_lines: safeTargetLines };
 
   return {
     ruleset: rs,
@@ -808,13 +863,14 @@ export function buildPuzzlePlayConfig(puzzle: PuzzleDef): {
 export function evaluatePuzzleSuccess(
   puzzle: PuzzleDef,
   snap: RenderSnapshot,
-  hadQuad = false
+  hadQuad = false,
+  allowLiveCheck = false
 ): { solved: boolean; note: string } {
   const finishedQueue =
     puzzle.limitedQueue &&
     puzzle.fixedQueue.length > 0 &&
     snap.stats.pieces_locked >= puzzle.fixedQueue.length;
-  if (snap.status !== "won" && !finishedQueue) return { solved: false, note: "" };
+  if (!allowLiveCheck && snap.status !== "won" && !finishedQueue) return { solved: false, note: "" };
 
   if (snap.stats.lines_cleared < puzzle.targetLines) {
     return {
@@ -879,5 +935,9 @@ export function loadUserPuzzles(): PuzzleDef[] {
 }
 
 export function saveUserPuzzles(list: PuzzleDef[]): void {
-  localStorage.setItem(USER_PUZZLES_KEY, JSON.stringify(list));
+  try {
+    localStorage.setItem(USER_PUZZLES_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage quota errors
+  }
 }

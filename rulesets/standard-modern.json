@@ -112,7 +112,7 @@
   },
   "rotation": {
     "kick_table": {
-      "type": "srs"
+      "type": "srs_plus"
     },
     "allow_180": true,
     "spin_detection": "t_spin_plus_all_spin"
@@ -149,15 +149,23 @@
       "spin_clears": [0, 2, 4, 6, 8],
       "mini_spin_clears": [0, 0, 1, 2],
       "b2b_bonus": 1,
-      "perfect_clear_bonus": 10
+      "perfect_clear_bonus": 8
     },
     "b2b_chaining": true,
-    "combo_table": [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4, 5],
-    "garbage_messiness": 30,
-    "garbage_delay_ticks": 30,
-    "garbage_cap_per_frame": 8,
-    "passthrough": "none",
+    "combo_table": [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4],
+    "combo_multiplier": true,
+    "combo_multiplier_pct": 20,
+    "garbage_messiness": 75,
+    "messiness_per_attack": true,
+    "garbage_delay_ticks": 45,
+    "garbage_cap_per_frame": 6,
+    "passthrough": "limited",
     "canceling": true
+  },
+  "mechanics": {
+    "opener_phase_pieces": 14,
+    "garbage_margin_ticks": 9000,
+    "max_combo_attack": 4
   },
   "win_condition": {
     "type": "last_standing"

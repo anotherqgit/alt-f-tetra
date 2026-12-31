@@ -59,6 +59,7 @@ export class QuadBotClient {
   private rulesetHash: string;
   private hostPubkey = "";
   private pendingNonceHex: string | null = null;
+  private commitInFlight = false;
   private revealSent = false;
   private roundActive = false;
   private tickTimer: number | null = null;
@@ -123,7 +124,7 @@ export class QuadBotClient {
 
     ws.onmessage = (ev) => {
       try {
-        void this.handleMessage(JSON.parse(String(ev.data)));
+        void this.handleMessage(JSON.parse(String(ev.data))).catch(() => {});
       } catch {
         // ignore malformed websocket frame
       }
@@ -165,33 +166,45 @@ export class QuadBotClient {
   }
 
   private async autoCommit(): Promise<void> {
-    if (this.pendingNonceHex || this.roundActive) return;
-    const nonce = randomHex(32);
-    this.pendingNonceHex = nonce;
-    this.revealSent = false;
-    const commitHex = await sha256Hex(hexToBytes(nonce));
-    const sig = await this.identity.signHex(`alt-f-tetra:commit:${this.roomId}:${commitHex}`);
-    this.sendWs({
-      type: "seed_commit",
-      room_id: this.roomId,
-      pubkey: this.identity.pubkeyHex,
-      commit_hex: commitHex,
-      signature_hex: sig,
-    });
+    if (this.pendingNonceHex || this.commitInFlight || this.roundActive) return;
+    this.commitInFlight = true;
+    try {
+      const nonce = randomHex(32);
+      const commitHex = await sha256Hex(hexToBytes(nonce));
+      const sig = await this.identity.signHex(`alt-f-tetra:commit:${this.roomId}:${commitHex}`);
+      if (this.disposed || this.roundActive) return;
+      this.pendingNonceHex = nonce;
+      this.revealSent = false;
+      this.sendWs({
+        type: "seed_commit",
+        room_id: this.roomId,
+        pubkey: this.identity.pubkeyHex,
+        commit_hex: commitHex,
+        signature_hex: sig,
+      });
+    } finally {
+      this.commitInFlight = false;
+    }
   }
 
   private async handleMessage(msg: Record<string, unknown>): Promise<void> {
     switch (msg.type) {
       case "room_state":
       case "room_rules_updated": {
-        this.pendingNonceHex = null;
-        this.revealSent = false;
+        if (msg.type === "room_rules_updated") {
+          this.pendingNonceHex = null;
+          this.revealSent = false;
+        }
         if (typeof msg.host_pubkey === "string") {
           this.hostPubkey = msg.host_pubkey;
         }
         if (typeof msg.ruleset_json === "string") {
-          this.rulesetJson = msg.ruleset_json;
-          this.ruleset = JSON.parse(msg.ruleset_json) as Ruleset;
+          try {
+            this.rulesetJson = msg.ruleset_json;
+            this.ruleset = JSON.parse(msg.ruleset_json) as Ruleset;
+          } catch {
+            // ignore malformed ruleset json
+          }
         }
         if (typeof msg.turn_based_pieces === "number") {
           this.turnBasedPieces = msg.turn_based_pieces;

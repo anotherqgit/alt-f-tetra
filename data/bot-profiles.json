@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "defaultBudget": {
+    "maxDepth": 5,
+    "beamWidth": 18
+  },
+  "profiles": {
+    "quad": { "label": "Clean 9-0 Quad", "holePenalty": 32, "bumpPenalty": 3.4, "wellBonus": 18, "spinBonus": 12, "downstackBias": 1.0 },
+    "infds": { "label": "InfDS Downstack", "holePenalty": 44, "bumpPenalty": 4.2, "wellBonus": 4, "spinBonus": 8, "downstackBias": 2.4 },
+    "allspin": { "label": "All-Spin Midgame", "holePenalty": 28, "bumpPenalty": 2.8, "wellBonus": 10, "spinBonus": 34, "downstackBias": 1.2 },
+    "copycat": { "label": "Copycat Adaptive", "holePenalty": 30, "bumpPenalty": 3.0, "wellBonus": 14, "spinBonus": 22, "downstackBias": 1.5 },
+    "bestbot": { "label": "BestBot Hybrid", "holePenalty": 34, "bumpPenalty": 3.2, "wellBonus": 16, "spinBonus": 28, "downstackBias": 1.6 },
+    "xgboost": { "label": "XGBoost Tactical", "holePenalty": 36, "bumpPenalty": 3.3, "wellBonus": 15, "spinBonus": 26, "downstackBias": 1.7 }
+  }
+}

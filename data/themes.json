@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "palettes": {
+    "default": null,
+    "neon": ["#00f5ff", "#ffea00", "#d946ef", "#22ff88", "#ff3366", "#3b82f6", "#ff8800", "#14b8a6", "#f43f5e", "#a855f7", "#eab308", "#38bdf8"],
+    "pastel": ["#7dd3fc", "#fef08a", "#e9d5ff", "#86efac", "#fca5a5", "#93c5fd", "#fdba74", "#99f6e4", "#fbcfe8", "#c4b5fd", "#fde68a", "#bae6fd"],
+    "colorblind": ["#56b4e9", "#f0e442", "#cc79a7", "#009e73", "#d55e00", "#0072b2", "#e69f00", "#999999", "#88ccee", "#44aa99", "#ddcc77", "#aa4499"]
+  },
+  "specialGarbageColors": [
+    "#4d7c0f", "#2563eb", "#b91c1c", "#9333ea", "#4c1d95",
+    "#0f766e", "#0284c7", "#38bdf8", "#f97316", "#e2e8f0",
+    "#334155", "#7c2d12", "#facc15", "#18181b", "#6366f1",
+    "#ec4899", "#b45309", "#16a34a", "#64748b", "#fb7185"
+  ],
+  "boardThemes": {
+    "orbital": {
+      "outerBg": "#080809",
+      "wellBg": "#0c0c0e",
+      "panelBg": "#111113",
+      "panelBorder": "rgba(255, 255, 255, 0.14)",
+      "frameBorder": "rgba(255, 255, 255, 0.3)",
+      "gridLine": "#222228"
+    },
+    "tournament": {
+      "outerBg": "#000000",
+      "wellBg": "#000000",
+      "panelBg": "#050506",
+      "panelBorder": "rgba(255, 255, 255, 0.45)",
+      "frameBorder": "#ffffff",
+      "gridLine": "#26262a"
+    },
+    "crt": {
+      "outerBg": "#050807",
+      "wellBg": "#070c0a",
+      "panelBg": "#0a100e",
+      "panelBorder": "rgba(52, 211, 153, 0.24)",
+      "frameBorder": "rgba(52, 211, 153, 0.55)",
+      "gridLine": "#162620"
+    }
+  }
+}

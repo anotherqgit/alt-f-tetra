@@ -35,7 +35,8 @@ import { musicPlayer, type MusicFrequency } from "./music";
 import { assetPacks } from "./packs";
 import { decodeFumen } from "./fumen";
 import { buildBotInputSequence, evaluateMoveWithEngineCoach, findBestEngineMove, type EngineBotProfile } from "./botEngine";
-import { gameplayFx, type FxMode } from "./fxEngine";
+import { gameplayFx } from "./fxEngine";
+import { bindVfxAndHudSettings } from "./settingsController";
 import {
   OPENER_DEFS,
   selectBestOpenerBranch,
@@ -62,33 +63,23 @@ import { UIEngineController, uiPrompt, uiToast } from "./uiEngine";
 import { botWorkerClient } from "./botWorkerClient";
 import { generatePuzzleAsync } from "./simWorker";
 import { readBoardCellsZeroCopy } from "./wasmZeroCopy";
-import { WebGL2BoardRenderer } from "./webglRenderer";
 import { webGpuSim } from "./webgpuSim";
-import { gossipMesh } from "./gossipMesh";
 import { psychoAudio } from "./psychoAudio";
 import { kinematicsTracker } from "./kinematics";
 import { frontierUi } from "./uiFrontier";
 import { proSettings } from "./settingsPro";
-import { BOT_PROFILE_MANIFEST, uiOverhaul } from "./uiOverhaul";
-import { gpuSdfBoard } from "./gpuBoardEngine";
+import { uiOverhaul } from "./uiOverhaul";
+import { menuRework } from "./menuRework";
 import {
-  analyzeCounterfactualRegret,
   buildMistakeCurriculum,
   evaluateDualBoardExpectimax,
   evaluateNnueBitboard,
-  fitStyleTransferClone,
   inferUnknownBagBelief,
-  recommendHumanBandwidthMove,
 } from "./botFrontier";
 import {
   blindSpotTracker,
   buildSocraticDebrief,
-  computeBluffStrategy,
   copilotController,
-  discoverTopologicalMotifs,
-  rankMovesByApmPerMs,
-  runEvoTournamentFoundry,
-  solveGarbageWaveResonance,
 } from "./botCoachUltra";
 import {
   applyMegaCampaignModifiers,
@@ -106,8 +97,6 @@ import {
   type RealityId,
 } from "./campaignMega";
 import {
-  adaptSentinelToDna,
-  applyBossPhaseTopology,
   buildWarpGateOffer,
   checkSlipstreamOvertake,
   computeConstellationBonuses,
@@ -118,44 +107,10 @@ import {
   TOWER_GHOST_BEACONS,
 } from "./galacticCampaign";
 import {
-  evolveDarwinianRuleset,
   proveReplayZk,
-  synthesizeConstraintPuzzle,
   verifyZkReceipt,
 } from "./sevenSigma";
 
-// Expose Frontier Engine, UI & Galactic Campaign Suite globally
-(globalThis as unknown as Record<string, unknown>).altFTetraFrontier = {
-  webGpuSim,
-  gossipMesh,
-  psychoAudio,
-  kinematicsTracker,
-  frontierUi,
-  uiOverhaul,
-  gpuSdfBoard,
-  BOT_PROFILE_MANIFEST,
-  evaluateDualBoardExpectimax,
-  inferUnknownBagBelief,
-  analyzeCounterfactualRegret,
-  recommendHumanBandwidthMove,
-  fitStyleTransferClone,
-  buildMistakeCurriculum,
-  evaluateNnueBitboard,
-  synthesizeConstraintPuzzle,
-  evolveDarwinianRuleset,
-  proveReplayZk,
-  verifyZkReceipt,
-  adaptSentinelToDna,
-  applyBossPhaseTopology,
-  buildWarpGateOffer,
-  checkSlipstreamOvertake,
-  computeConstellationBonuses,
-  computeInvasionWaves,
-  estimateClearRatePct,
-  loadGalacticChronicle,
-  recordChronicleEntry,
-  TOWER_GHOST_BEACONS,
-};
 void webGpuSim.init();
 window.addEventListener("keydown", () => kinematicsTracker.recordKeyInput(), { passive: true });
 import {
@@ -351,6 +306,9 @@ class AltFTetraApp {
   private fpBotGhostStyle: EngineBotProfile = "bestbot";
   private fpBotGhostCache: BotGhostGuide | null = null;
   private fpBotGhostCacheKey = "";
+  private botScanMode: "allspin" | "ds" | null = null;
+  private botScanCacheKey = "";
+  private botScanGhostPreview: BotGhostGuide | null = null;
   private replayReviewBots: Set<"bestbot" | "infds" | "allspin"> = new Set(["bestbot"]);
   private replayBotGhostsCache: BotGhostGuide[] = [];
   private replayBotCacheKey = "";
@@ -458,7 +416,7 @@ class AltFTetraApp {
   private game!: WasmGame;
   private handling: HandlingConfig = loadHandling();
   private keybinds: Keybinds = loadKeybinds();
-  private palette: PaletteId = (localStorage.getItem("alt-f-tetra.palette") as PaletteId) || "default";
+  private palette: PaletteId = (localStorage.getItem("alt-f-tetra.palette") as PaletteId) || "neon";
   private reducedMotion = localStorage.getItem("alt-f-tetra.reducedMotion") === "on";
   private nudgeY = 0;
 
@@ -539,6 +497,7 @@ class AltFTetraApp {
   // Multiplayer hooks
   public onLocalInputFrame?: (tick: number, bits: number, stateHash: string, garbageQueued: number, boardHeight: number) => void;
   public onLocalAttackSent?: (lines: number) => void;
+  public onLocalEwPulse?: (mode: number, strength: number) => void;
   public onLocalTurnCompleted?: () => void;
   public onLocalToppedOut?: () => void;
   public onLeaveToMenu?: () => void;
@@ -608,9 +567,46 @@ class AltFTetraApp {
     window.setTimeout(() => loaderEl?.classList.add("hidden"), 220);
 
     musicPlayer.playContext("menu");
+    this.setupWelcomePopup();
     window.addEventListener("hashchange", () => void this.applyUrlHashRoute());
     void this.applyUrlHashRoute();
     this.runLoop();
+  }
+
+  /** First-start Welcome Popup ("Hello", Mute Music, Jump Right In to Free Play, Main Menu). */
+  private setupWelcomePopup(): void {
+    const modal = document.getElementById("welcome-modal");
+    if (!modal) return;
+    const WELCOME_KEY = "alt-f-tetra.welcomeSeen.v1";
+    const muteChk = document.getElementById("welcome-mute-music") as HTMLInputElement | null;
+    if (muteChk) {
+      muteChk.checked = !musicPlayer.enabledByUser;
+      muteChk.addEventListener("change", () => {
+        const shouldPlay = !muteChk.checked;
+        if (shouldPlay && !musicPlayer.enabledByUser) musicPlayer.toggle();
+        else if (!shouldPlay && musicPlayer.enabledByUser) musicPlayer.toggle();
+        const toggleBtn = document.getElementById("bgm-toggle");
+        if (toggleBtn) toggleBtn.textContent = musicPlayer.enabledByUser ? "⏸ Pause" : "▶ Play";
+      });
+    }
+    const markSeen = () => {
+      try { localStorage.setItem(WELCOME_KEY, "1"); } catch { /* ignore */ }
+      modal.classList.remove("open");
+    };
+    document.getElementById("btn-welcome-freeplay")?.addEventListener("click", () => {
+      markSeen();
+      void this.launchSoloMode("free-play");
+    });
+    document.getElementById("btn-welcome-menu")?.addEventListener("click", () => {
+      markSeen();
+    });
+    try {
+      if (!localStorage.getItem(WELCOME_KEY)) {
+        window.setTimeout(() => modal.classList.add("open"), 260);
+      }
+    } catch {
+      // ignore
+    }
   }
 
   /** Deep-link URL hash router (e.g. /#free-play, /#campaign, /#quickplay, /#replays, /#sprint-40, etc.). */
@@ -998,8 +994,45 @@ class AltFTetraApp {
     }
     this.fpBotGhostCache = null;
     this.fpBotGhostCacheKey = "";
+    this.botScanMode = null;
+    this.botScanCacheKey = "";
+    this.botScanGhostPreview = null;
+    const scanPanel = document.getElementById("bot-scan-left-panel");
+    if (scanPanel) scanPanel.style.display = "none";
+    this.fpBotGhostEnabled = false;
+    this.fpApmSimEnabled = false;
+    this.fpAiCriticEnabled = false;
+    this.fpAutoplayEnabled = false;
+    this.fpAutoplayQueue = [];
+    this.fpAutoplayCooldown = 0;
+    this.fpTimeScale = 1;
+    this.fpMetronomePps = 0;
+    this.fpMetronomeAccMs = 0;
     this.freePlayPaintMode = false;
     document.getElementById("board-stage")?.classList.remove("paint-active", "highlight-active");
+    const paintBtn = document.getElementById("btn-fp-paint");
+    if (paintBtn) paintBtn.textContent = "Paint: OFF";
+    const hlBtn = document.getElementById("btn-fp-highlight");
+    if (hlBtn) hlBtn.textContent = "Highlight: OFF";
+    const apBtn = document.getElementById("btn-fp-autoplay");
+    if (apBtn) {
+      apBtn.textContent = "Bot Autoplay: OFF";
+      apBtn.classList.remove("primary");
+    }
+    for (const id of ["fp-apm-sim-toggle", "fp-bot-ghost-toggle", "fp-ai-critic-toggle", "fp-rule-nohold", "fp-rule-noskim", "fp-rule-keepb2b"]) {
+      const cb = document.getElementById(id) as HTMLInputElement | null;
+      if (cb) cb.checked = false;
+    }
+    const tsInput = document.getElementById("fp-timescale") as HTMLInputElement | null;
+    if (tsInput) tsInput.value = "100";
+    const tsLbl = document.getElementById("val-fp-timescale");
+    if (tsLbl) tsLbl.textContent = "1.00×";
+    const mInput = document.getElementById("fp-metronome") as HTMLInputElement | null;
+    if (mInput) mInput.value = "0";
+    const mLbl = document.getElementById("val-fp-metro");
+    if (mLbl) mLbl.textContent = "Off";
+    const criticBox = document.getElementById("fp-ai-critic-box");
+    if (criticBox) criticBox.style.display = "none";
     this.isGridRun = false;
     this.isTowerRun = false;
     this.isPuzzleStreak = false;
@@ -1221,6 +1254,16 @@ class AltFTetraApp {
     this.showCallout(text);
   }
 
+  public applyIncomingEwPulse(mode: number, durationTicks: number): void {
+    this.game?.receive_ew_pulse(mode, durationTicks);
+  }
+
+  public applyIncomingChronoRipple(ticksAgo: number, lines: number): void {
+    if (!this.game) return;
+    const resim = Number(this.game.chrono_retroactive_garbage(BigInt(Math.max(1, ticksAgo)), Math.max(1, lines)));
+    if (resim === 0) this.queueIncomingGarbage(lines);
+  }
+
   private updateTurnBanner(): void {
     const banner = document.getElementById("turn-banner")!;
     if (this.chessTurnLimit <= 0) {
@@ -1387,6 +1430,11 @@ class AltFTetraApp {
     this.fpDirectorCooldownMs = 0;
     this.fpBotGhostCache = null;
     this.fpBotGhostCacheKey = "";
+    this.botScanMode = null;
+    this.botScanCacheKey = "";
+    this.botScanGhostPreview = null;
+    const scanPanel = document.getElementById("bot-scan-left-panel");
+    if (scanPanel) scanPanel.style.display = "none";
     this.fpUndoStack = [];
     this.fpRedoStack = [];
     this.fpAutoplayQueue = [];
@@ -1745,6 +1793,45 @@ class AltFTetraApp {
 
     document.getElementById("btn-fp-undo")!.addEventListener("click", () => this.undoLastPiece());
     document.getElementById("btn-fp-redo")!.addEventListener("click", () => this.redoLastPiece());
+
+    // Compact 4-Tab Free Play Sidebar (Board | Queue | Garbage | Bot)
+    const fpCats = Array.from(document.querySelectorAll<HTMLDetailsElement>("#freeplay-tools .fp-cat"));
+    const fpTabGroups: Record<string, number[]> = {
+      board: [0, 5],
+      queue: [1, 2],
+      garbage: [3],
+      bot: [4],
+    };
+    const applyFpTab = (tabKey: string) => {
+      const indices = fpTabGroups[tabKey] ?? [0];
+      fpCats.forEach((cat, idx) => {
+        const show = indices.includes(idx);
+        cat.style.display = show ? "" : "none";
+        if (show) cat.open = true;
+      });
+      document.querySelectorAll<HTMLButtonElement>("#fp-tab-bar [data-fp-tab]").forEach((b) => {
+        b.classList.toggle("primary", b.dataset.fpTab === tabKey);
+      });
+    };
+    document.querySelectorAll<HTMLButtonElement>("#fp-tab-bar [data-fp-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => applyFpTab(btn.dataset.fpTab ?? "board"));
+    });
+    if (fpCats.length >= 6) applyFpTab("board");
+
+    // Unified Tabbed Settings Screen (#cfg-tab-bar)
+    const cfgCards = Array.from(document.querySelectorAll<HTMLElement>("#tab-config .editor-grid > .card"));
+    const proPanel = document.getElementById("pro-settings-panel");
+    document.querySelectorAll<HTMLButtonElement>("#cfg-tab-bar [data-cfg-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.cfgTab ?? "all";
+        document.querySelectorAll<HTMLButtonElement>("#cfg-tab-bar [data-cfg-tab]").forEach((b) => {
+          b.classList.toggle("primary", b.dataset.cfgTab === tab);
+        });
+        if (cfgCards[0]) cfgCards[0].style.display = tab === "all" || tab === "audio" ? "" : "none";
+        if (cfgCards[1]) cfgCards[1].style.display = tab === "all" || tab === "controls" || tab === "pro" ? "" : "none";
+        if (proPanel) proPanel.style.display = tab === "all" || tab === "pro" ? "" : "none";
+      });
+    });
     document.getElementById("btn-fp-clear")!.addEventListener("click", () => {
       this.game.clear_board();
       this.fpHighlightStrokes = [];
@@ -1828,7 +1915,7 @@ class AltFTetraApp {
       for (let y = 0; y < snap.height; y++) {
         for (let x = 0; x < snap.width; x++) {
           const v = next[y * snap.width + x] ?? 0;
-          if (v !== 0) this.game.set_board_cell(x, y, v > 65000 ? 65535 : v);
+          if (v !== 0) this.game.set_board_cell(x, y, v);
         }
       }
       this.pushFreePlayUndoSnapshot();
@@ -1998,6 +2085,12 @@ class AltFTetraApp {
       if (!this.isFreePlay) return;
       const gVal = Number((e.target as HTMLSelectElement).value) || 0;
       const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      const saved = {
+        cells: snap.cells.slice(),
+        active: snap.active !== null ? this.ruleset.pieces[snap.active.piece_idx]?.name ?? "" : "",
+        queue: snap.next_queue.map((i) => this.ruleset.pieces[i]?.name).filter((n): n is string => Boolean(n)),
+        hold: snap.hold_piece !== null ? this.ruleset.pieces[snap.hold_piece]?.name ?? "" : "",
+      };
       this.ruleset.gravity.curve = [{ at: 0, rows_per_tick: gVal }];
       this.rulesetJson = JSON.stringify(this.ruleset, null, 2);
       try {
@@ -2006,12 +2099,8 @@ class AltFTetraApp {
         // ignore
       }
       this.game = new WasmGame(this.rulesetJson, this.seedHex);
-      for (let y = 0; y < snap.height; y++) {
-        for (let x = 0; x < snap.width; x++) {
-          const v = snap.cells[y * snap.width + x] ?? 0;
-          if (v !== 0) this.game.set_board_cell(x, y, v > 65000 ? 65535 : v);
-        }
-      }
+      this.applyFreePlaySnapshot(saved);
+      this.pushFreePlayUndoSnapshot();
       this.showCallout(gVal === 0 ? "GRAVITY: 0G" : gVal >= 1310720 ? "GRAVITY: 20G" : "GRAVITY UPDATED");
     });
     document.getElementById("fp-timescale")?.addEventListener("input", (e) => {
@@ -2023,13 +2112,15 @@ class AltFTetraApp {
     document.getElementById("btn-fp-reset-stats")?.addEventListener("click", () => {
       if (!this.isFreePlay) return;
       const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      const saved = {
+        cells: snap.cells.slice(),
+        active: snap.active !== null ? this.ruleset.pieces[snap.active.piece_idx]?.name ?? "" : "",
+        queue: snap.next_queue.map((i) => this.ruleset.pieces[i]?.name).filter((n): n is string => Boolean(n)),
+        hold: snap.hold_piece !== null ? this.ruleset.pieces[snap.hold_piece]?.name ?? "" : "",
+      };
       this.resetMatch(randomSeedHex(), this.rulesetJson, null, null, null, null);
-      for (let y = 0; y < snap.height; y++) {
-        for (let x = 0; x < snap.width; x++) {
-          const v = snap.cells[y * snap.width + x] ?? 0;
-          if (v !== 0) this.game.set_board_cell(x, y, v > 65000 ? 65535 : v);
-        }
-      }
+      this.applyFreePlaySnapshot(saved);
+      this.pushFreePlayUndoSnapshot();
       this.showCallout("STATS RESET");
     });
     document.getElementById("fp-metronome")?.addEventListener("input", (e) => {
@@ -2077,41 +2168,45 @@ class AltFTetraApp {
           depthSel > 0 ? { maxDepth: depthSel, beamWidth: 6 } : undefined
         );
         if (!chosen) break;
-        const seq: number[] = [];
-        if (chosen.useHold) seq.push(1 << 10);
-        const piece = this.ruleset.pieces[chosen.pieceIdx];
-        const startX = chosen.useHold ? Math.floor(snap.width / 2) - 1 + (piece?.spawn_offset.x ?? 0) : snap.active.x;
-        const startRot = chosen.useHold ? 0 : snap.active.rotation;
-        const entry = chosen.entry;
-        if (entry && entry.action !== "drop") {
-          const preRotDiff = (entry.preRot - startRot + 4) % 4;
-          if (preRotDiff === 1) seq.push(1 << 7);
-          else if (preRotDiff === 2) seq.push(1 << 9);
-          else if (preRotDiff === 3) seq.push(1 << 8);
-          const preDx = entry.preX - startX;
-          for (let i = 0; i < Math.abs(preDx); i++) seq.push(preDx < 0 ? 1 << 0 : 1 << 1);
-          for (let i = 0; i < Math.max(4, Math.min(20, snap.height - chosen.y)); i++) seq.push(1 << 4);
-          if (entry.action === "slide_left") for (let i = 0; i < (entry.slides ?? 1); i++) seq.push(1 << 0);
-          else if (entry.action === "slide_right") for (let i = 0; i < (entry.slides ?? 1); i++) seq.push(1 << 1);
-          else if (entry.action === "rot_cw") seq.push(1 << 7);
-          else if (entry.action === "rot_ccw") seq.push(1 << 8);
-          else if (entry.action === "rot_180") seq.push(1 << 9);
-        } else {
-          const rotDiff = (chosen.rot - startRot + 4) % 4;
-          if (rotDiff === 1) seq.push(1 << 7);
-          else if (rotDiff === 2) seq.push(1 << 9);
-          else if (rotDiff === 3) seq.push(1 << 8);
-          const dx = chosen.x - startX;
-          for (let i = 0; i < Math.abs(dx); i++) seq.push(dx < 0 ? 1 << 0 : 1 << 1);
-        }
-        seq.push(1 << 6);
+        const seq = buildBotInputSequence(snap, this.ruleset, chosen);
         for (const b of seq) this.game.step(b);
+        if (this.fpFrozenQueue && this.fpFrozenQueue.length > 0) {
+          this.game.set_queue_json(JSON.stringify(this.fpFrozenQueue));
+        }
       }
       this.pushFreePlayUndoSnapshot();
       this.showCallout(`BOT PLAYED ${count} PC${count > 1 ? "S" : ""}`);
     };
     document.getElementById("btn-fp-bot-play-1")?.addEventListener("click", () => queueBotTakeoverPieces(1));
     document.getElementById("btn-fp-bot-play-5")?.addEventListener("click", () => queueBotTakeoverPieces(5));
+
+    const openBotScan = (mode: "allspin" | "ds") => {
+      if (!this.isFreePlay && !this.playbackMode) return;
+      this.botScanMode = this.botScanMode === mode ? null : mode;
+      this.botScanCacheKey = "";
+      this.botScanGhostPreview = null;
+      const panel = document.getElementById("bot-scan-left-panel");
+      if (panel) panel.style.display = this.botScanMode ? "flex" : "none";
+      const titleEl = document.getElementById("bot-scan-title");
+      if (titleEl && this.botScanMode) {
+        titleEl.textContent = this.botScanMode === "allspin" ? "Top All-Spins" : "Top Downstacks (DS)";
+      }
+      if (this.botScanMode) {
+        const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+        this.refreshBotScanPanel(snap);
+      }
+    };
+    document.getElementById("btn-fp-top-allspins")?.addEventListener("click", () => openBotScan("allspin"));
+    document.getElementById("btn-fp-top-ds")?.addEventListener("click", () => openBotScan("ds"));
+    document.getElementById("btn-rep-top-allspins")?.addEventListener("click", () => openBotScan("allspin"));
+    document.getElementById("btn-rep-top-ds")?.addEventListener("click", () => openBotScan("ds"));
+    document.getElementById("btn-bot-scan-close")?.addEventListener("click", () => {
+      this.botScanMode = null;
+      this.botScanCacheKey = "";
+      this.botScanGhostPreview = null;
+      const panel = document.getElementById("bot-scan-left-panel");
+      if (panel) panel.style.display = "none";
+    });
     document.getElementById("btn-fp-rules")!.addEventListener("click", () => {
       this.openRulesetStudioFrom("play");
     });
@@ -2143,6 +2238,7 @@ class AltFTetraApp {
     }
 
     document.getElementById("btn-fp-q-apply")!.addEventListener("click", () => {
+      if (!this.isFreePlay) return;
       if (this.freePlayQueueBuf.length > 0) {
         this.game.set_queue_json(JSON.stringify(this.freePlayQueueBuf));
         this.pushFreePlayUndoSnapshot();
@@ -2155,8 +2251,9 @@ class AltFTetraApp {
     });
 
     // Import Board by Fumen in Free Play
-    document.getElementById("btn-fp-import-fumen")?.addEventListener("click", () => {
-      const raw = window.prompt("Paste a Fumen code (v115@...) or fumen URL:");
+    document.getElementById("btn-fp-import-fumen")?.addEventListener("click", async () => {
+      if (!this.isFreePlay) return;
+      const raw = await uiPrompt("Paste a Fumen code (v115@...) or fumen URL:");
       if (!raw?.trim()) return;
       const pages = decodeFumen(raw.trim());
       if (pages.length === 0) {
@@ -2165,9 +2262,11 @@ class AltFTetraApp {
       }
       const pg = pages[0];
       this.game.clear_board();
+      const maxW = Math.min(10, this.ruleset.board.width);
+      const maxH = Math.min(20, this.ruleset.board.height);
       let cnt = 0;
-      for (let y = 0; y < 20; y++) {
-        for (let x = 0; x < 10; x++) {
+      for (let y = 0; y < maxH; y++) {
+        for (let x = 0; x < maxW; x++) {
           const val = pg.cellsBottomUp[y * 10 + x];
           if (val !== 0) {
             this.game.set_board_cell(x, y, val);
@@ -2240,6 +2339,10 @@ class AltFTetraApp {
     });
     botGhostSel?.addEventListener("change", () => {
       this.fpBotGhostStyle = (botGhostSel.value as EngineBotProfile) || "bestbot";
+      this.fpBotGhostCache = null;
+      this.fpBotGhostCacheKey = "";
+    });
+    document.getElementById("fp-bot-depth")?.addEventListener("change", () => {
       this.fpBotGhostCache = null;
       this.fpBotGhostCacheKey = "";
     });
@@ -2774,6 +2877,7 @@ class AltFTetraApp {
         null,
         null
       );
+      this.openerPrevCells = Array(rs.board.width * rs.board.height).fill(0);
       this.switchTab("play");
       this.showCallout(`OPENER: ${op.name.toUpperCase()}`);
     };
@@ -3345,7 +3449,7 @@ class AltFTetraApp {
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const v = entry.cells[y * w + x] ?? 0;
-        if (v !== 0) this.game.set_board_cell(x, y, v > 65000 ? 65535 : v);
+        if (v !== 0) this.game.set_board_cell(x, y, v);
       }
     }
     if (entry.queue.length > 0) this.game.set_queue_json(JSON.stringify(entry.queue));
@@ -3353,6 +3457,70 @@ class AltFTetraApp {
     if (entry.active) this.game.set_active_by_name(entry.active);
     this.translator.on_piece_lock();
     this.justSpawned = true;
+    this.botScanCacheKey = "";
+  }
+
+  private refreshBotScanPanel(snap: RenderSnapshot): void {
+    const activeMode = this.botScanMode;
+    if (!activeMode || !snap.active) return;
+    const listEl = document.getElementById("bot-scan-list");
+    if (!listEl) return;
+    const reqKey = this.botScanCacheKey;
+    void botWorkerClient.findTopLinesAsync(snap, this.ruleset, activeMode, 18).then((items) => {
+      if (this.botScanMode !== activeMode || (reqKey && reqKey !== this.botScanCacheKey)) return;
+      listEl.innerHTML = "";
+      if (items.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "status-msg";
+        empty.textContent =
+          activeMode === "allspin"
+            ? "No All-Spin placements or setups found on this board."
+            : "No Downstack placements found.";
+        listEl.appendChild(empty);
+        this.botScanGhostPreview = null;
+        return;
+      }
+
+      const color = activeMode === "allspin" ? "#e879f9" : "#38bdf8";
+      const selectItem = (idx: number) => {
+        const it = items[idx];
+        if (!it) return;
+        this.botScanGhostPreview = {
+          pieceIdx: it.pieceIdx,
+          x: it.x,
+          y: it.y,
+          rot: it.rot,
+          useHold: it.useHold,
+          styleLabel: `#${idx + 1} ${it.summary}`,
+          color,
+        };
+        listEl.querySelectorAll<HTMLElement>(".bot-scan-row").forEach((r, i) => {
+          r.classList.toggle("active", i === idx);
+        });
+      };
+
+      items.forEach((it, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `bot-scan-row mode-${activeMode}${idx === 0 ? " active" : ""}`;
+        const head = document.createElement("div");
+        head.className = "bot-scan-row-head";
+        const left = document.createElement("span");
+        left.textContent = `#${idx + 1} ${it.useHold ? "H→" : ""}${it.pieceName} · ${it.summary}`;
+        const score = document.createElement("span");
+        score.className = "bot-scan-score";
+        score.textContent = `${it.score}`;
+        head.append(left, score);
+        const pv = document.createElement("div");
+        pv.className = "bot-scan-pv";
+        pv.textContent = it.pv.join(" → ");
+        btn.append(head, pv);
+        btn.addEventListener("mouseenter", () => selectItem(idx));
+        btn.addEventListener("click", () => selectItem(idx));
+        listEl.appendChild(btn);
+      });
+      selectItem(0);
+    });
   }
 
   private undoLastPiece(): void {
@@ -4102,14 +4270,7 @@ class AltFTetraApp {
       localStorage.setItem("alt-f-tetra.palette", this.palette);
     });
 
-    const fxSel = document.getElementById("opt-fx-mode") as HTMLSelectElement | null;
-    if (fxSel) {
-      fxSel.value = gameplayFx.mode;
-      fxSel.addEventListener("change", () => {
-        gameplayFx.setMode(fxSel.value as FxMode);
-        uiToast.show(fxSel.value === "minimal" ? "Minimal Pro FX enabled" : "Arcade FX enabled", "info");
-      });
-    }
+    bindVfxAndHudSettings();
 
     const bindOpacitySlider = (
       id: string,
@@ -4451,12 +4612,8 @@ class AltFTetraApp {
    */
   private spawnFreePlayGarbage(lines: number, gType: string, messPct: number, perAttack: boolean): void {
     const count = Math.max(1, Math.min(12, Math.floor(lines)));
-    if (gType === "standard") {
-      this.queueIncomingGarbage(count);
-      return;
-    }
 
-    // Map special garbage types to their exact core cell IDs
+    // Map all 28 garbage types (including standard with explicit messiness & per-attack hole logic)
     let cellId = 65535;
     if (gType === "armored") cellId = 65534;
     else if (gType === "bomb") cellId = 65533;
@@ -4473,13 +4630,16 @@ class AltFTetraApp {
     const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
     const w = snap.width;
     const h = snap.height;
+    const bufH = this.ruleset.board.buffer_height ?? 4;
     this.game.clear_board();
 
-    // Shift existing stack up by `count` rows
-    for (let y = h - 1; y >= count; y--) {
+    // Shift existing stack up by `count` rows (preserving rows pushed into buffer_height!)
+    for (let y = h - 1; y >= 0; y--) {
+      const destY = y + count;
+      if (destY >= h + bufH) continue;
       for (let x = 0; x < w; x++) {
-        const v = snap.cells[(y - count) * w + x] ?? 0;
-        if (v !== 0) this.game.set_board_cell(x, y, v);
+        const v = snap.cells[y * w + x] ?? 0;
+        if (v !== 0) this.game.set_board_cell(x, destY, v);
       }
     }
 
@@ -6039,7 +6199,13 @@ class AltFTetraApp {
         } else {
           const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
           if (snap.active) {
-            const chosen = findBestEngineMove(snap, this.ruleset, this.fpAutoplayStyle);
+            const depthSel = Number((document.getElementById("fp-bot-depth") as HTMLSelectElement)?.value || "0");
+            const chosen = findBestEngineMove(
+              snap,
+              this.ruleset,
+              this.fpAutoplayStyle,
+              depthSel > 0 ? { maxDepth: depthSel, beamWidth: 6 } : undefined
+            );
             if (chosen) {
               this.fpAutoplayQueue = buildBotInputSequence(snap, this.ruleset, chosen);
               const hz = Math.max(30, this.ruleset.tick_rate_hz || 60);
@@ -6139,6 +6305,17 @@ class AltFTetraApp {
               preDropSpan.color
             );
           }
+          const lp = ev as unknown as { piece_idx?: number; x?: number; y?: number; rotation?: number };
+          if (typeof lp.piece_idx === "number" && typeof lp.x === "number" && typeof lp.y === "number") {
+            const pDef = this.ruleset.pieces[lp.piece_idx];
+            const offs = pDef?.orientations[lp.rotation ?? 0] ?? pDef?.orientations[0];
+            if (offs) {
+              gameplayFx.onPieceLockCells(
+                offs.map((c) => ({ x: lp.x! + c.x, y: lp.y! + c.y })),
+                preDropSpan?.color ?? "#ffffff"
+              );
+            }
+          }
         }
 
         // Chess-Turn 1v1 turn counter
@@ -6157,6 +6334,7 @@ class AltFTetraApp {
           gameplayFx.onIncomingGarbage(ev.lines ?? 2);
         }
       } else if (ev.type === "garbage_canceled") {
+        if (!this.reducedMotion) gameplayFx.onGarbageCanceled(ev.lines ?? 1);
         if (this.isTowerRun && !this.playbackMode && (ev.lines ?? 0) >= 2 && this.towerFloor >= 3) {
           const prevAlt = this.towerAltitude;
           this.towerAltitude += 6; // 50% climb speed nerf applied cleanly
@@ -6182,7 +6360,9 @@ class AltFTetraApp {
       } else if (ev.type === "ew_pulse") {
         const modeNames = ["", "SPOOF", "SCRAMBLE", "TROJAN"];
         const m = Number(ev.mode ?? 1);
+        const strength = Number(ev.strength ?? 2);
         this.showCallout(`EW PULSE: ${modeNames[m] ?? "JAM"}!`);
+        if (this.inMultiplayerMatch) this.onLocalEwPulse?.(m, strength);
       } else if (ev.type === "vm_triggered") {
         if ((ev.bonus_attack ?? 0) > 0) this.showCallout(`VM +${ev.bonus_attack} ATK`);
       } else if (ev.type === "nexus_detonated") {
@@ -6232,7 +6412,8 @@ class AltFTetraApp {
           }
         }
         if (!this.reducedMotion) {
-          gameplayFx.onLineClear(120, 40, 280, 560, ev.count ?? 1, ev.attack_sent ?? 0);
+          const clearedRows = (ev as unknown as { rows?: number[] }).rows ?? [];
+          gameplayFx.onLineClear(120, 40, 280, 560, ev.count ?? 1, ev.attack_sent ?? 0, clearedRows);
           if (ev.spin && ev.spin !== "none") gameplayFx.onSpin(260, 460);
         }
         const names = ["", "SINGLE", "DOUBLE", "TRIPLE", "QUAD", "QUINT"];
@@ -6485,10 +6666,15 @@ class AltFTetraApp {
             const mess = Math.max(0, Math.min(100, Number((document.getElementById("fp-apm-mess") as HTMLInputElement)?.value) || 30));
 
             if (mode === "ai_director") {
+              const dirStyle = (document.getElementById("fp-director-style") as HTMLSelectElement | null)?.value ?? "assassin";
               this.fpDirectorElapsedMs += dt;
               this.fpDirectorCooldownMs = Math.max(0, this.fpDirectorCooldownMs - dt);
-              // Strict APM budget cap: never exceed (apm / 60) * elapsedSec (+2 starter grace)
-              const maxBudget = Math.floor((apm / 60) * (this.fpDirectorElapsedMs / 1000)) + 2;
+              // Mirror Pace dynamically matches the player's own live APM
+              const elapsedMin = Math.max(0.05, this.fpDirectorElapsedMs / 60000);
+              const playerLiveApm = Math.max(10, Math.min(240, Math.round(snap.stats.attack_sent / elapsedMin)));
+              const effectiveApm = dirStyle === "mirror" ? playerLiveApm : apm;
+              // Strict APM budget cap: never exceed (effectiveApm / 60) * elapsedSec (+2 starter grace)
+              const maxBudget = Math.floor((effectiveApm / 60) * (this.fpDirectorElapsedMs / 1000)) + 2;
               const avail = Math.max(0, maxBudget - this.fpDirectorSentLines);
 
               if (avail >= 1 && this.fpDirectorCooldownMs <= 0) {
@@ -6516,8 +6702,22 @@ class AltFTetraApp {
                 let sendMess = mess;
                 let perAtkClean = true;
 
-                if (headroom <= 6 && avail >= 2) {
-                  // Lethal kill-shot: clean spike to push player over the top!
+                if (dirStyle === "cheese") {
+                  // Cheesemonger: frequent high-messiness 1-3L staggered pressure
+                  sendLines = Math.min(avail, Math.max(1, Math.min(3, avail)));
+                  sendMess = Math.max(mess, 85);
+                  perAtkClean = false;
+                  this.fpDirectorCooldownMs = 950;
+                } else if (dirStyle === "bruiser") {
+                  // B2B Bruiser: banks big 6L+ clean bursts
+                  if (avail >= 6 || (headroom <= 5 && avail >= 4)) {
+                    sendLines = Math.min(avail, 8);
+                    sendMess = Math.min(mess, 15);
+                    perAtkClean = true;
+                    this.fpDirectorCooldownMs = 2200;
+                  }
+                } else if (headroom <= 6 && avail >= 2) {
+                  // Assassin / Mirror lethal kill-shot: clean spike to push player over the top!
                   sendLines = Math.min(avail, Math.max(3, Math.min(8, headroom + 2)));
                   sendMess = Math.min(mess, 10);
                   perAtkClean = true;
@@ -6539,6 +6739,7 @@ class AltFTetraApp {
                 if (sendLines > 0) {
                   this.fpDirectorSentLines += sendLines;
                   this.spawnFreePlayGarbage(sendLines, gType, sendMess, perAtkClean);
+                  this.pushFreePlayUndoSnapshot();
                 }
               }
             } else {
@@ -6548,6 +6749,7 @@ class AltFTetraApp {
               if (this.fpApmAccMs >= intervalMs) {
                 this.fpApmAccMs -= intervalMs;
                 this.spawnFreePlayGarbage(chunk, gType, mess, mode === "per_attack" || mode === "heavy_4");
+                this.pushFreePlayUndoSnapshot();
               }
             }
           }
@@ -6682,24 +6884,43 @@ class AltFTetraApp {
               : null;
 
           if (selectedBranch) {
-            const lockedEv = stepEvents.some((e) => e.type === "piece_locked");
-            if (lockedEv && this.openerPrevCells && this.openerPrevActiveName) {
+            const lockedEv = stepEvents.find((e) => e.type === "piece_locked") as
+              | { type: string; piece_idx?: number; x?: number; y?: number; rotation?: number }
+              | undefined;
+            if (!this.openerPrevCells) {
+              this.openerPrevCells = Array(snap.width * snap.height).fill(0);
+            }
+            if (lockedEv) {
+              const lockedPieceIdx = lockedEv.piece_idx;
+              const lockedName =
+                typeof lockedPieceIdx === "number"
+                  ? this.ruleset.pieces[lockedPieceIdx]?.name ?? this.openerPrevActiveName
+                  : this.openerPrevActiveName;
+              const pDef = typeof lockedPieceIdx === "number" ? this.ruleset.pieces[lockedPieceIdx] : undefined;
+              const offs = pDef?.orientations[lockedEv.rotation ?? 0] ?? pDef?.orientations[0];
+              const lockedAbsCells: [number, number][] | undefined =
+                offs && typeof lockedEv.x === "number" && typeof lockedEv.y === "number"
+                  ? offs.map((c) => [lockedEv.x! + c.x, lockedEv.y! + c.y])
+                  : undefined;
               const clearedInStep = stepEvents.reduce(
                 (acc, e) => acc + (e.type === "lines_cleared" ? (e.count ?? 0) : 0),
                 0
               );
-              const ok = checkOpenerPlacementMatch(
-                selectedBranch,
-                this.openerPrevActiveName,
-                this.openerPrevCells,
-                snap.cells,
-                snap.width,
-                snap.height,
-                clearedInStep
-              );
+              const ok = lockedName
+                ? checkOpenerPlacementMatch(
+                    selectedBranch,
+                    lockedName,
+                    this.openerPrevCells,
+                    snap.cells,
+                    snap.width,
+                    snap.height,
+                    clearedInStep,
+                    lockedAbsCells
+                  )
+                : true;
               if (!ok) {
-                // Misplace detected -> Cancel placement and restore exact pre-lock state immediately!
-                if (this.lockTickHistory.length > 1) {
+                // Misplace detected -> Cancel placement (including piece #1!) and restore exact pre-lock state!
+                if (this.lockTickHistory.length > 0) {
                   this.lockTickHistory.pop();
                 }
                 const prevTick = this.lockTickHistory[this.lockTickHistory.length - 1] ?? 0;
@@ -6710,8 +6931,8 @@ class AltFTetraApp {
                 this.openerPrevActiveName =
                   reverted.active !== null ? this.ruleset.pieces[reverted.active.piece_idx]?.name ?? "" : "";
                 this.showCallout("MISPLACED! RETRY");
-              } else {
-                this.openerPlacedInStage.add(this.openerPrevActiveName);
+              } else if (lockedName) {
+                this.openerPlacedInStage.add(lockedName);
                 this.openerPrevCells = snap.cells.slice();
                 if (this.openerPlacedInStage.size >= selectedBranch.targets.length) {
                   this.openerPlacedInStage.clear();
@@ -6723,8 +6944,6 @@ class AltFTetraApp {
                   }
                 }
               }
-            } else if (!this.openerPrevCells) {
-              this.openerPrevCells = snap.cells.slice();
             }
             const curActiveName =
               snap.active !== null ? this.ruleset.pieces[snap.active.piece_idx]?.name ?? "" : "";
@@ -6739,21 +6958,32 @@ class AltFTetraApp {
 
         let botGhostsPayload: BotGhostGuide[] | undefined = undefined;
         if (this.isFreePlay && this.fpBotGhostEnabled && snap.status === "playing" && snap.active) {
-          const cacheKey = `${this.fpBotGhostStyle}:${snap.stats.pieces_locked}:${snap.active.piece_idx}:${snap.hold_piece ?? -1}:${snap.next_queue.slice(0, 4).join(",")}`;
+          const depthSel = Number((document.getElementById("fp-bot-depth") as HTMLSelectElement)?.value || "0");
+          const cacheKey = `${this.fpBotGhostStyle}:${depthSel}:${snap.stats.pieces_locked}:${snap.active.piece_idx}:${snap.hold_piece ?? -1}:${snap.next_queue.slice(0, 4).join(",")}`;
           if (cacheKey !== this.fpBotGhostCacheKey) {
             this.fpBotGhostCacheKey = cacheKey;
-            const cand = findBestEngineMove(snap, this.ruleset, this.fpBotGhostStyle);
-            this.fpBotGhostCache = cand
-              ? {
-                  pieceIdx: cand.pieceIdx,
-                  x: cand.x,
-                  y: cand.y,
-                  rot: cand.rot,
-                  useHold: cand.useHold,
-                  styleLabel: this.fpBotGhostStyle,
-                  color: "#34d399",
-                }
-              : null;
+            const style = this.fpBotGhostStyle;
+            void botWorkerClient
+              .findBestMoveAsync(
+                snap,
+                this.ruleset,
+                style,
+                depthSel > 0 ? { maxDepth: depthSel, beamWidth: 6 } : undefined
+              )
+              .then((cand) => {
+                if (this.fpBotGhostCacheKey !== cacheKey) return;
+                this.fpBotGhostCache = cand
+                  ? {
+                      pieceIdx: cand.pieceIdx,
+                      x: cand.x,
+                      y: cand.y,
+                      rot: cand.rot,
+                      useHold: cand.useHold,
+                      styleLabel: style,
+                      color: "#34d399",
+                    }
+                  : null;
+              });
           }
           if (this.fpBotGhostCache) botGhostsPayload = [this.fpBotGhostCache];
         } else if (this.playbackMode) {
@@ -6819,6 +7049,18 @@ class AltFTetraApp {
               }
             }
             botGhostsPayload = this.replayBotGhostsCache;
+          }
+        }
+
+        // Left-side Top All-Spins / Top DS scanner auto-refresh & ghost overlay (Free Play & Replay)
+        if ((this.isFreePlay || this.playbackMode) && this.botScanMode && snap.status === "playing" && snap.active) {
+          const scanKey = `${this.botScanMode}:${snap.stats.pieces_locked}:${snap.active.piece_idx}:${snap.hold_piece ?? -1}:${snap.next_queue.slice(0, 3).join(",")}:${this.playbackIndex}`;
+          if (scanKey !== this.botScanCacheKey) {
+            this.botScanCacheKey = scanKey;
+            this.refreshBotScanPanel(snap);
+          }
+          if (this.botScanGhostPreview) {
+            botGhostsPayload = [...(botGhostsPayload ?? []), this.botScanGhostPreview];
           }
         }
 
@@ -6899,18 +7141,28 @@ class AltFTetraApp {
           }
         }
 
-        // Enforce Limited Queue & evaluate full multi-objective puzzles (No Holes, Quad, All-Spins) when queue finishes!
+        // Live Puzzle Win + Limited Queue Enforcement (never prematurely fails on skim clears!)
+        const livePuzzleRes =
+          this.activePuzzle && !this.playbackMode && !this.matchOutcomeHandled && snap.status === "playing"
+            ? evaluatePuzzleSuccess(this.activePuzzle, snap, this.puzzleDidQuad, true)
+            : null;
+        const limitedQueueExhausted = Boolean(
+          this.activePuzzle &&
+            this.activePuzzle.limitedQueue &&
+            this.activePuzzle.fixedQueue.length > 0 &&
+            snap.stats.pieces_locked >= this.activePuzzle.fixedQueue.length
+        );
         if (
           this.activePuzzle &&
           !this.playbackMode &&
-          this.activePuzzle.limitedQueue &&
-          this.activePuzzle.fixedQueue.length > 0 &&
           !this.matchOutcomeHandled &&
           snap.status === "playing" &&
-          snap.stats.pieces_locked >= this.activePuzzle.fixedQueue.length
+          (livePuzzleRes?.solved || limitedQueueExhausted)
         ) {
           this.matchOutcomeHandled = true;
-          const res = evaluatePuzzleSuccess(this.activePuzzle, snap, this.puzzleDidQuad);
+          const res = livePuzzleRes?.solved
+            ? livePuzzleRes
+            : evaluatePuzzleSuccess(this.activePuzzle, snap, this.puzzleDidQuad, true);
           if (res.solved) {
             this.showCallout(res.note);
             this.puzzleStats.totalSolved += 1;
@@ -7122,6 +7374,7 @@ class AltFTetraApp {
 
 export const app = new AltFTetraApp();
 const multiplayer = new MultiplayerController(app);
+app.onLocalEwPulse = (m, s) => multiplayer.sendEwPulse(m, s);
 app.onJoinQuickplayLive = () => multiplayer.joinQuickplayTower();
 app.onSendQuickplayChat = (text) => multiplayer.sendQuickplayChat(text);
 app.onGetLiveQuickplayPeers = () => multiplayer.getOnlineQuickplayPeerNames();
@@ -7320,20 +7573,8 @@ app.start().then(() => {
     const rs = app.getRuleset();
     const snap = JSON.parse(g.snapshot_json()) as RenderSnapshot;
     const belief = inferUnknownBagBelief(snap, rs);
-    const bw = recommendHumanBandwidthMove(snap, rs);
     const dual = evaluateDualBoardExpectimax(snap, snap, rs);
-    const resonance = solveGarbageWaveResonance(snap, rs);
-    const bluff = computeBluffStrategy(snap, rs);
-    const pareto = rankMovesByApmPerMs(snap, rs);
-    const motifs = discoverTopologicalMotifs(snap, rs);
-    const blindSpots = blindSpotTracker.getHeatmap(snap.width).filter((c) => c.isBlindSpot);
     const debrief = buildSocraticDebrief(snap, g.dag_meta_json());
-    let bfsList: unknown[] = [];
-    try {
-      bfsList = JSON.parse(g.bfs_reachable_placements_json(1024)) as unknown[];
-    } catch {
-      bfsList = [];
-    }
     const bitRows = new Uint32Array(snap.height + 4);
     for (let y = 0; y < snap.height; y++) {
       let mask = 0;
@@ -7342,50 +7583,33 @@ app.start().then(() => {
       }
       bitRows[y] = mask;
     }
-    const nnue = evaluateNnueBitboard(
-      bitRows,
-      snap.width,
-      snap.height,
-      snap.b2b_count,
-      snap.pending_garbage
-    );
+    const nnue = evaluateNnueBitboard(bitRows, snap.width, snap.height, snap.b2b_count, snap.pending_garbage);
 
     frontierUi.openCoachLabModal([
       {
-        title: "1. Adversarial Dual-Board Expectimax",
-        summary: `${dual.action} (Score ${dual.timingScore}): ${dual.reason}`,
-      },
-      {
-        title: "2. Unknown-Bag POMDP 7-Bag Inference",
-        summary: `P(I in 3)=${Math.round(belief.probIWithin3 * 100)}% · P(T in 3)=${Math.round(belief.probTWithin3 * 100)}%. ${belief.holdAdvice}`,
-      },
-      {
-        title: "3. Full-Physics Rust/WASM BFS Pathfinder",
-        summary: `Found ${bfsList.length} engine-exact reachable placements (exact kicks & topology) on current board.`,
-      },
-      {
-        title: "4. Counterfactual Regret-Tree Coach",
-        summary: analyzeCounterfactualRegret(snap, snap, rs).explanation,
-      },
-      {
-        title: "5. Cognitive-Bandwidth Human Coach",
-        summary: `${bw.maxComplexityLabel}${bw.move ? ` · Best human line: x=${bw.move.x + 1} rot=${bw.move.rot}` : ""}`,
-      },
-      {
-        title: "6. Zero-Training Style-Transfer Clone",
-        summary: "Fit an Inverse-RL clone profile from your most recent saved replay.",
-        actionLabel: "Fit Clone From Latest Replay",
-        onAction: async () => {
-          const reps = await listSavedReplays();
-          const r = reps[0] ?? { title: "Current Session", pps: 2.0, apm: 45, lines: 40, score: 12000 };
-          const clone = fitStyleTransferClone(r);
-          uiToast.show(`Clone "${clone.sourceTitle}": ${clone.baseProfile} @ ${clone.targetPps} PPS (Aggr ${clone.aggression})`, "ok");
+        title: "1. Top All-Spins & Downstack Ghost Scanner",
+        summary: "Off-thread Web Worker scans all reachable 1-piece & 2-piece All-Spin and Downstack combos with live ghost preview.",
+        actionLabel: "Open Free Play Scanner",
+        onAction: () => {
+          void app.launchSoloMode("free-play").then(() => {
+            document.getElementById("btn-fp-top-allspins")?.click();
+          });
         },
       },
       {
-        title: "7. Mistake-Cluster Curriculum Generator",
-        summary: "Scan your Replay Collection and synthesize targeted drills.",
-        actionLabel: "Launch Top Drill",
+        title: "2. Live Co-Pilot Training Wheels",
+        summary: `Mode: ${copilotController.mode.toUpperCase()} (Auto-Hold or Auto-Spin-Finish during solo play).`,
+        actionLabel: "Cycle Co-Pilot Mode",
+        onAction: () => {
+          const next = copilotController.cycleMode();
+          uiToast.show(`Co-Pilot Mode: ${next.toUpperCase()}`, "ok");
+          openBotCoachLab();
+        },
+      },
+      {
+        title: "3. Mistake-Cluster Drills & Proof Debrief",
+        summary: `${debrief.map((d) => d.title).join(" · ") || "Synthesize drills directly from your saved replays."}`,
+        actionLabel: "Launch Top Mistake Drill",
         onAction: async () => {
           const drills = await buildMistakeCurriculum(rs);
           if (drills[0]) {
@@ -7395,56 +7619,8 @@ app.start().then(() => {
         },
       },
       {
-        title: "8. Neural-Symbolic NNUE Evaluator",
-        summary: `Live quantized NNUE board intuition score: ${nnue} (blended with beam search).`,
-      },
-      {
-        title: "9. Topological Motif Discovery",
-        summary: motifs[0] ? `${motifs[0].name}: ${motifs[0].sequence} (~${motifs[0].avgAttack} ATK)` : "Stack pieces to mine live motifs.",
-      },
-      {
-        title: "10. Garbage-Wave Resonance Solver",
-        summary: `${resonance.mode}: ${resonance.explanation}`,
-      },
-      {
-        title: "11. Psychological Bluff & Bait Advisor",
-        summary: `${bluff.posture} (${bluff.bluffProbPct}%): ${bluff.rationale}`,
-      },
-      {
-        title: "12. Cognitive Blind-Spot Heatmap",
-        summary:
-          blindSpots.length > 0
-            ? `Slowest columns: ${blindSpots.map((b) => `Col ${b.col} (${b.avgMs}ms)`).join(", ")}`
-            : "Play ~10+ pieces to detect per-column hesitation blind spots.",
-      },
-      {
-        title: "13. Finesse-to-APM Pareto Optimizer",
-        summary: pareto[0]
-          ? `Top EV/sec: ${pareto[0].evPerSecond} (${pareto[0].keystrokes} keys · ~${pareto[0].estFingerMs}ms)`
-          : "No active piece.",
-      },
-      {
-        title: "14. Live Co-Pilot Training Wheels",
-        summary: `Current mode: ${copilotController.mode.toUpperCase()} (Auto-Hold or Auto-Spin-Finish during solo play).`,
-        actionLabel: "Cycle Co-Pilot Mode",
-        onAction: () => {
-          const next = copilotController.cycleMode();
-          uiToast.show(`Co-Pilot Mode: ${next.toUpperCase()}`, "ok");
-          openBotCoachLab();
-        },
-      },
-      {
-        title: "15. Evo-Tournament Bot Foundry",
-        summary: "Breed 16 mutated NNUE/heuristic genomes on the current ruleset.",
-        actionLabel: "Run 16-Bot Evo League",
-        onAction: () => {
-          const champ = runEvoTournamentFoundry(snap, rs);
-          uiToast.show(`Evo Champion (${champ.recommendedProfile}): fit=${champ.championFitness}, spinW=${champ.bestWeights.spinWeight}`, "ok");
-        },
-      },
-      {
-        title: "16. Socratic Proof-Grounded Debrief",
-        summary: debrief.map((d) => `• ${d.title}`).join(" | "),
+        title: "4. Dual-Board Expectimax, POMDP Bag & NNUE",
+        summary: `${dual.action} · P(I in 3)=${Math.round(belief.probIWithin3 * 100)}% · P(T in 3)=${Math.round(belief.probTWithin3 * 100)}% · NNUE=${nnue}`,
         actionLabel: `Jump to Proof Tick ${debrief[0]?.proofTick ?? 0}`,
         onAction: () => {
           const t = debrief[0]?.proofTick ?? 0;
@@ -7459,7 +7635,17 @@ app.start().then(() => {
     const cfg = await buildSoloModeConfig(modeId);
     proSettings.applyAutoProfileForRuleset(modeId);
     const cal = estimateClearRatePct(cfg.ruleset);
-    uiToast.show(`Launching ${cfg.label} (${cal.tier} · ~${cal.clearRatePct}% clear rate)`, "info");
+    const mech = cfg.ruleset.mechanics;
+    const tip = mech?.chrono_fork_enabled
+      ? "Tip: Full Spins earn Chrono Charges — use the bottom Tactical Bar to Fork or Ripple!"
+      : mech?.piece_economy
+        ? "Tip: Spend Credits in the bottom Tactical Bar to buy priority pieces or Short-Sell!"
+        : mech?.nexus_well
+          ? "Tip: Build solid 3×3 clusters to charge the 4×4 Nexus micro-well!"
+          : mech?.info_warfare
+            ? "Tip: Toggle EW in the bottom Tactical Bar to send Spoof/Scramble/Trojan pulses!"
+            : `${cal.tier} · ~${cal.clearRatePct}% clear rate`;
+    uiToast.show(`${cfg.label} — ${tip}`, "info");
     await app.launchSoloMode(modeId);
   };
   frontierUi.mount(
@@ -7535,14 +7721,13 @@ app.start().then(() => {
       },
       {
         id: "zero-copy-check",
-        label: "Inspect Zero-Copy WASM Board & WebGL2 Capability",
+        label: "Inspect Zero-Copy WASM Board Buffer",
         category: "ENGINE",
-        keywords: "wasm zero copy webgl2 renderer",
+        keywords: "wasm zero copy memory",
         run: () => {
           const g = (app as unknown as { game?: WasmGame }).game;
           const cells = g ? readBoardCellsZeroCopy(g, null) : new Uint16Array(0);
-          const glReady = typeof WebGL2BoardRenderer === "function";
-          uiToast.show(`Zero-Copy WASM cells: ${cells.length} u16 · WebGL2 Renderer: ${glReady ? "READY" : "OFF"}`, "info");
+          uiToast.show(`Zero-Copy WASM cells: ${cells.length} u16`, "info");
         },
       },
       {
@@ -7616,6 +7801,9 @@ app.start().then(() => {
         const g = (app as unknown as { game?: WasmGame }).game;
         if (!g) return;
         const atk = g.nexus_stamp_cell(mx, my);
+        if ((app as unknown as { inMultiplayerMatch?: boolean }).inMultiplayerMatch) {
+          multiplayer.sendSharedNexusStamp(mx, my);
+        }
         if (atk > 0) uiToast.show(`NEXUS DETONATION! +${atk} ATK`, "ok");
       },
       onDagCheckout: (tick) => {
@@ -7634,8 +7822,13 @@ app.start().then(() => {
         } else if (action === "chrono-collapse-main") {
           if (g.chrono_collapse(false)) uiToast.show("Kept Main Timeline", "info");
         } else if (action === "chrono-past-garb") {
-          const resim = Number(g.chrono_retroactive_garbage(BigInt(120), 2));
-          uiToast.show(`Past Ripple re-simulated ${resim} ticks!`, "warn");
+          if ((app as unknown as { inMultiplayerMatch?: boolean }).inMultiplayerMatch) {
+            multiplayer.sendChronoRipple(90, 2);
+            uiToast.show("Sent Chrono-Ripple (+2 past garbage) to opponent!", "warn");
+          } else {
+            const resim = Number(g.chrono_retroactive_garbage(BigInt(120), 2));
+            uiToast.show(`Past Ripple re-simulated ${resim} ticks!`, "warn");
+          }
         } else if (action.startsWith("econ-buy-")) {
           const rawIdx = action.slice("econ-buy-".length);
           const idx = rawIdx === "i" ? 0 : rawIdx === "t" ? 2 : Number(rawIdx);
@@ -7645,14 +7838,41 @@ app.start().then(() => {
           if (g.economy_short_sell()) uiToast.show("Short-Sold! +120 CR · 3×T in 8 locks", "warn");
         } else if (action === "ew-toggle") {
           const on = g.toggle_ew_mode();
-          if (on) g.receive_ew_pulse(1, 90);
           uiToast.show(`Electronic Warfare: ${on ? "ON" : "OFF"}`, "info");
         }
       },
     }
   );
-  // Initialize UI overhaul AFTER frontierUi.mount so draggable HUD strip exists!
+  // Initialize UI overhaul & 7σ Living Menu / Gallery / Sandbox / Workbench
   uiOverhaul.init((modeId) => void app.launchSoloMode(modeId));
+  menuRework.init({
+    onPostGameShortcut: (k) => {
+      if (k === "r") document.getElementById("btn-pg-again")?.click();
+      else if (k === "w") document.getElementById("btn-pg-save-replay")?.click();
+      else if (k === "z") {
+        try {
+          const a = app as unknown as {
+            game?: WasmGame;
+            rulesetJson?: string;
+            seedHex?: string;
+            recordedInputs?: number[];
+            currentScenario?: ScenarioConfig | null;
+          };
+          if (!a.game || !a.rulesetJson || !a.seedHex) return;
+          const u16 = new Uint16Array(a.recordedInputs ?? []);
+          const pk = localStorage.getItem("alt-f-tetra.pubkey") ?? "local-player";
+          const sc = a.currentScenario ? JSON.stringify(a.currentScenario) : "";
+          const repJson = encode_single_player_replay(a.rulesetJson, a.seedHex, pk, u16, a.game.state_hash(), sc);
+          const receipt = proveReplayZk(repJson, 120);
+          const ok = verifyZkReceipt(receipt);
+          uiToast.show(ok ? "ZK Execution Receipt PROVED & VERIFIED!" : "ZK Receipt verification failed", ok ? "ok" : "warn");
+        } catch (err) {
+          uiToast.show(`ZK prove error: ${String(err)}`, "warn");
+        }
+      }
+    },
+  });
+  document.getElementById("btn-menu-freeplay")?.addEventListener("click", () => void app.launchSoloMode("free-play"));
   document.getElementById("btn-menu-coach-lab")?.addEventListener("click", () => openBotCoachLab());
   document.getElementById("btn-menu-palette")?.addEventListener("click", () => frontierUi.toggleCommandPalette());
   document.getElementById("btn-menu-orbital")?.addEventListener("click", () => uiOverhaul.toggleOrbitalDrawer());

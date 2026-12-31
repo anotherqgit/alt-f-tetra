@@ -41,10 +41,22 @@
           </div>
 
           <div class="menu-grid">
-            <button class="menu-card" data-goto="modes">
-              <span class="menu-tag">SOLO</span>
+            <button class="menu-card menu-card-hero" data-goto="modes">
+              <span class="menu-tag">SOLO · 52 MODES</span>
               <h2>PLAY</h2>
-              <p>Sprint, Blitz, Cheese, 4-Wide, Free Play, or your own custom modes.</p>
+              <p>Sprint, Blitz, Cheese, 4-Wide, Tetra League S2, or custom modes.</p>
+            </button>
+
+            <button class="menu-card menu-card-hero" data-goto="multiplayer">
+              <span class="menu-tag">ONLINE &amp; BOTS</span>
+              <h2>MULTIPLAYER</h2>
+              <p>Casual 1v1 matchmaking, 7σ custom rooms, teams, or AI bots.</p>
+            </button>
+
+            <button class="menu-card menu-card-hero" id="btn-menu-freeplay">
+              <span class="menu-tag">0G SANDBOX</span>
+              <h2>FREE PLAY</h2>
+              <p>Instant 0G board painter, Top All-Spins/DS scanner, and AI Director.</p>
             </button>
 
             <button class="menu-card indev-card" data-goto="campaign">
@@ -59,12 +71,6 @@
               <span class="menu-tag">14 FLOORS · 22 MODS</span>
               <h2>QUICKPLAY</h2>
               <p>Climb ALT-TOWER with floor-scaled mods and custom floor music.</p>
-            </button>
-
-            <button class="menu-card" data-goto="multiplayer">
-              <span class="menu-tag">ONLINE &amp; BOTS</span>
-              <h2>MULTIPLAYER</h2>
-              <p>Casual 1v1 matchmaking, room codes, teams, or AI bots.</p>
             </button>
 
             <button class="menu-card" data-goto="training">
@@ -90,20 +96,15 @@
               <h2>REPLAYS</h2>
               <p>Watch saved games, multi-round versus sets, and 105 advanced stats.</p>
             </button>
-
-            <button class="menu-card" id="btn-menu-coach-lab">
-              <span class="menu-tag">16 AI &amp; COACH TOOLS</span>
-              <h2>BOT &amp; COACH LAB</h2>
-              <p>Rust BFS, POMDP 7-Bag, Co-Pilot, Blind-Spot Heatmap, Evo Foundry &amp; Debrief.</p>
-            </button>
           </div>
 
           <footer class="menu-footer">
             <span>Music by Kevin MacLeod (incompetech.com) · CC BY 4.0</span>
             <div class="btn-row" style="margin:0;flex-wrap:wrap">
-              <button class="btn btn-sm primary" id="btn-menu-palette">⌘K Command Palette</button>
-              <button class="btn btn-sm" id="btn-menu-orbital">⚙ Live Theme Drawer</button>
-              <button class="btn btn-sm" id="btn-about-game">About Game</button>
+              <button class="btn btn-sm" id="btn-menu-coach-lab">Bot &amp; Coach Lab</button>
+              <button class="btn btn-sm primary" id="btn-menu-palette">⌘K Palette</button>
+              <button class="btn btn-sm" id="btn-menu-orbital">⚙ Live Theme</button>
+              <button class="btn btn-sm" id="btn-about-game">About</button>
             </div>
           </footer>
           <!-- Mobile Menu Touch Navigation Bar (shown when mobile touch controls enabled) -->
@@ -120,6 +121,21 @@
           <div class="postgame-card" style="max-width:340px;text-align:center">
             <p style="margin:24px 0;font-size:15px">nothing here</p>
             <button class="btn btn-sm" id="btn-about-close">Close</button>
+          </div>
+        </div>
+        <!-- First-Start Welcome Popup -->
+        <div class="postgame-modal" id="welcome-modal">
+          <div class="postgame-card" style="max-width:380px;text-align:center">
+            <h2 style="margin:0 0 8px 0;font-size:26px;letter-spacing:0.06em">Hello</h2>
+            <p class="status-msg" style="margin:0 0 16px 0">Welcome to ALT-F-TETRA.</p>
+            <label class="field checkbox" style="justify-content:center;margin:0 0 18px 0">
+              <input type="checkbox" id="welcome-mute-music" />
+              <span>Mute Music</span>
+            </label>
+            <div class="btn-row" style="justify-content:center;gap:10px;flex-wrap:wrap">
+              <button id="btn-welcome-freeplay" class="btn primary">Jump Right In to Free Play</button>
+              <button id="btn-welcome-menu" class="btn">Main Menu</button>
+            </div>
           </div>
         </div>
       </section>
@@ -444,6 +460,16 @@
           <div class="turn-banner" id="turn-banner" style="display:none">YOUR TURN</div>
 
           <div class="play-row">
+            <!-- Left-side Bot Scanner Panel: Top All-Spins & Top Downstacks (Free Play & Replay) -->
+            <div class="freeplay-tools card bot-scan-left-panel" id="bot-scan-left-panel" style="display:none;width:242px;max-height:680px;overflow-y:auto">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <h3 id="bot-scan-title" style="margin:0;font-size:13px">Top All-Spins</h3>
+                <button id="btn-bot-scan-close" class="btn btn-sm" title="Hide list">✕</button>
+              </div>
+              <div class="mono-sm" id="bot-scan-subtitle" style="opacity:0.75;margin:2px 0 6px 0">Hover or click to preview ghost</div>
+              <div id="bot-scan-list" class="bot-scan-list"></div>
+            </div>
+
             <!-- Centered Board Stage (stats rendered cleanly inside canvas beside grid) -->
             <div class="board-stage" id="board-stage">
               <canvas id="game-canvas" width="560" height="680"></canvas>
@@ -460,13 +486,20 @@
                 <h3 style="margin:0">Free Play Sandbox</h3>
                 <span class="mono-sm" id="fp-bag-badge">Bag #1</span>
               </div>
-              <div class="btn-row" style="margin:2px 0">
+              <div class="btn-row" style="margin:2px 0;gap:3px;flex-wrap:wrap">
                 <button id="btn-fp-undo" class="btn btn-sm">Undo</button>
                 <button id="btn-fp-redo" class="btn btn-sm">Redo</button>
                 <button id="btn-fp-clear" class="btn btn-sm">Clear</button>
                 <button id="btn-fp-save-replay" class="btn btn-sm" title="Save Replay">Save</button>
               </div>
-              <div style="margin:6px 0;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.65);border:1px solid var(--border)">
+              <!-- Compact 4-Tab Free Play Switcher -->
+              <div class="fp-tab-bar" id="fp-tab-bar">
+                <button type="button" class="btn btn-sm primary" data-fp-tab="board">Board</button>
+                <button type="button" class="btn btn-sm" data-fp-tab="queue">Queue</button>
+                <button type="button" class="btn btn-sm" data-fp-tab="garbage">Garbage</button>
+                <button type="button" class="btn btn-sm" data-fp-tab="bot">Bot</button>
+              </div>
+              <div style="margin:6px 0;padding:6px 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border)">
                 <div class="btn-row" style="margin:0 0 4px 0;align-items:center">
                   <button id="btn-fp-autoplay" class="btn btn-sm" style="flex:1">Bot Autoplay: OFF</button>
                   <select id="fp-autoplay-style" style="font-size:10px;padding:3px;width:84px">
@@ -628,7 +661,7 @@
                 <summary>Garbage &amp; AI Director</summary>
                 <div class="fp-cat-body">
                   <label class="field" style="margin:0">
-                    <span>Garbage Type (All 28)</span>
+                    <span>Garbage Type (8 Iconic Types)</span>
                     <select id="fp-garbage-type" style="font-size:11px;padding:3px">
                       <option value="standard">Standard Garbage</option>
                       <option value="armored">Armored (2-Hit)</option>
@@ -638,26 +671,6 @@
                       <option value="spark">Spark (+1 Counter)</option>
                       <option value="stealth">Stealth (Hidden Hole)</option>
                       <option value="shift">Shift (Moving Hole)</option>
-                      <option value="special:1">Special #1: Sludge</option>
-                      <option value="special:2">Special #2: Magnet</option>
-                      <option value="special:3">Special #3: Volatile</option>
-                      <option value="special:4">Special #4: Mirror</option>
-                      <option value="special:5">Special #5: Cursed</option>
-                      <option value="special:6">Special #6: Sponge</option>
-                      <option value="special:7">Special #7: EMP</option>
-                      <option value="special:8">Special #8: Frostbite</option>
-                      <option value="special:9">Special #9: Overclock</option>
-                      <option value="special:10">Special #10: Glass</option>
-                      <option value="special:11">Special #11: Anchor</option>
-                      <option value="special:12">Special #12: Splitter</option>
-                      <option value="special:13">Special #13: Gold</option>
-                      <option value="special:14">Special #14: Void</option>
-                      <option value="special:15">Special #15: Mimic</option>
-                      <option value="special:16">Special #16: Prism</option>
-                      <option value="special:17">Special #17: Quake</option>
-                      <option value="special:18">Special #18: Leech</option>
-                      <option value="special:19">Special #19: Static</option>
-                      <option value="special:20">Special #20: Nova</option>
                     </select>
                   </label>
                   <div class="btn-row" style="margin:0;align-items:center">
@@ -732,6 +745,10 @@
                     <button id="btn-fp-bot-play-1" class="btn btn-sm" style="flex:1">Bot Play 1</button>
                     <button id="btn-fp-bot-play-5" class="btn btn-sm" style="flex:1">Bot Play 5</button>
                   </div>
+                  <div class="btn-row" style="margin:2px 0 0 0">
+                    <button id="btn-fp-top-allspins" class="btn btn-sm" style="flex:1" title="Scan all reachable All-Spin lines & show sorted ghost list on left">Show Top All-Spins</button>
+                    <button id="btn-fp-top-ds" class="btn btn-sm" style="flex:1" title="Scan all reachable Downstack lines & show sorted ghost list on left">Show Top DS</button>
+                  </div>
                   <label class="field checkbox" style="margin:0">
                     <input type="checkbox" id="fp-ai-critic-toggle" />
                     <span>Live Engine Coach</span>
@@ -778,6 +795,10 @@
                 <label class="field checkbox" style="margin:0;color:#4ade80"><input type="checkbox" id="rep-bot-bestbot" checked /><span>BestBot</span></label>
                 <label class="field checkbox" style="margin:0;color:#38bdf8"><input type="checkbox" id="rep-bot-infds" /><span>InfDS</span></label>
                 <label class="field checkbox" style="margin:0;color:#c084fc"><input type="checkbox" id="rep-bot-allspin" /><span>All-Spin</span></label>
+              </div>
+              <div class="btn-row" style="margin:4px 0;gap:4px">
+                <button id="btn-rep-top-allspins" class="btn btn-sm" style="flex:1">Show Top All-Spins</button>
+                <button id="btn-rep-top-ds" class="btn btn-sm" style="flex:1">Show Top DS</button>
               </div>
               <div class="cr-summary-row" id="rep-grade-counts">
                 <span class="cr-badge cr-brilliant">!! 0</span>
@@ -941,6 +962,7 @@
                   <button id="btn-pg-menu" class="btn">Main Menu</button>
                 </div>
               </div>
+              <div class="mono-sm pg-shortcut-hints">[R] Retry · [W] Save Replay · [Z] ZK Proof · [Esc] Close</div>
             </div>
           </div>
 
@@ -1266,10 +1288,35 @@
                   </label>
                 </div>
 
-                <h3 style="margin-top:10px">Per-Player Ruleset (Host Only)</h3>
-                <div class="btn-row" style="margin:4px 0 6px 0;align-items:center">
-                  <select id="mp-per-player-select" style="flex:1" disabled><option value="">Select Player...</option></select>
+                <h3 style="margin-top:10px">7σ Custom Room Topology &amp; Asymmetric Rules</h3>
+                <div class="form-grid" style="margin:4px 0 6px 0">
+                  <label class="field">
+                    <span>Room Topology</span>
+                    <select id="mp-vs-topology">
+                      <option value="standard">Standard Versus</option>
+                      <option value="raid_boss">Raid Boss (1 vs N)</option>
+                      <option value="koth">King of the Hill (Winner Stays)</option>
+                      <option value="bounty">Bounty Royale (3+ Players)</option>
+                      <option value="swiss">Multi-Table Swiss</option>
+                    </select>
+                  </label>
+                  <label class="field checkbox" style="align-self:end">
+                    <input type="checkbox" id="mp-bot-autofill" />
+                    <span>Hot-Swap Bot Auto-Fill</span>
+                  </label>
+                </div>
+                <div class="btn-row" style="margin:4px 0 6px 0;align-items:center;flex-wrap:wrap">
+                  <select id="mp-per-player-select" style="flex:1;min-width:140px" disabled><option value="">Select Player...</option></select>
                   <button id="btn-mp-set-player-ruleset" class="btn btn-sm" disabled>Assign Studio Ruleset</button>
+                  <button id="btn-mp-raid-preset" class="btn btn-sm" disabled title="Configure selected player as 14-wide Raid Boss with B2B Surge + Railgun">1vN Raid Boss</button>
+                  <button id="btn-mp-copy-dna" class="btn btn-sm" title="Copy Room Blueprint DNA share link (#room=...&dna=...)">Copy Room DNA</button>
+                </div>
+                <div class="btn-row" style="margin:4px 0 8px 0;align-items:center;flex-wrap:wrap">
+                  <label class="btn btn-sm file-btn" title="Drop a saved .altftreplay/.json to race as a live Ghost Rival">
+                    Add Ghost Replay Seat
+                    <input type="file" id="mp-ghost-replay-input" accept=".altftreplay,.json" hidden />
+                  </label>
+                  <button id="btn-mp-spectator-bid" class="btn btn-sm" title="Spectator Mutator Market: inject a synced mutator pulse">Mutator Market Bid</button>
                 </div>
 
                 <h3 style="margin-top:10px">AI Bots (Host)</h3>
@@ -1802,6 +1849,13 @@
             <span class="muted-hint">Saved automatically</span>
           </header>
 
+          <div class="btn-row cfg-tab-bar" id="cfg-tab-bar" style="margin:0 0 10px 0;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm primary" data-cfg-tab="all">All Settings</button>
+            <button type="button" class="btn btn-sm" data-cfg-tab="audio">Audio &amp; Packs</button>
+            <button type="button" class="btn btn-sm" data-cfg-tab="controls">Controls &amp; Handling</button>
+            <button type="button" class="btn btn-sm" data-cfg-tab="pro">Pro &amp; Diagnostics</button>
+          </div>
+
           <div class="editor-grid">
             <div class="card">
               <h3>Music (Kevin MacLeod · CC BY 4.0)</h3>
@@ -1873,18 +1927,77 @@
                 <span>Piece Colors</span>
                 <select id="opt-palette">
                   <option value="default">Standard</option>
-                  <option value="neon">Bright Neon</option>
+                  <option value="neon" selected>Bright Neon</option>
                   <option value="pastel">Soft Pastel</option>
                   <option value="colorblind">Colorblind Friendly (Patterns)</option>
                 </select>
               </label>
               <label class="field">
-                <span>Gameplay FX Mode</span>
+                <span>VFX Preset</span>
                 <select id="opt-fx-mode">
-                  <option value="arcade">Arcade FX (Particles, Trails &amp; Spring Physics)</option>
-                  <option value="minimal">Minimal Pro (0 Distractions)</option>
+                  <option value="arcade">Neon Arcade (Full VFX)</option>
+                  <option value="pro">Crisp Pro (Balanced)</option>
+                  <option value="tournament">Tournament 0ms (Minimal)</option>
                 </select>
               </label>
+              <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:6px;margin:4px 0 8px 0">
+                <label class="field" style="margin:0">
+                  <span>Drop Beam</span>
+                  <select id="vfx-drop-beam"><option value="off">Off</option><option value="clean">Clean</option><option value="neon">Neon</option></select>
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Spin Arc</span>
+                  <select id="vfx-spin-arc"><option value="off">Off</option><option value="subtle">Subtle</option><option value="full">Full</option></select>
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Clear Style</span>
+                  <select id="vfx-clear-style"><option value="flash">Flash</option><option value="slice">Laser Slice</option><option value="shatter">Shatter</option><option value="dissolve">Dissolve</option></select>
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Attack Arcs</span>
+                  <select id="vfx-attack-arcs"><option value="off">Off</option><option value="minimal">Minimal</option><option value="full">Full</option></select>
+                </label>
+                <label class="field" style="margin:0">
+                  <span>B2B Aura</span>
+                  <select id="vfx-b2b-aura"><option value="off">Off</option><option value="frame">Frame</option><option value="embers">Frame + Embers</option></select>
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Lock Flash</span>
+                  <select id="vfx-lock-flash"><option value="off">Off</option><option value="subtle">Subtle</option><option value="bright">Bright</option></select>
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Callouts</span>
+                  <select id="vfx-callouts"><option value="off">Off</option><option value="compact">Compact</option><option value="arcade">Arcade</option></select>
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Danger Cue</span>
+                  <select id="vfx-danger-cue"><option value="off">Off</option><option value="skyline">Skyline</option><option value="full">Full</option></select>
+                </label>
+                <label class="field" style="margin:0">
+                  <span>PC Sweep</span>
+                  <select id="vfx-pc-celebration"><option value="off">Off</option><option value="clean">Clean</option><option value="prism">Prism</option></select>
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Particles: <strong id="val-vfx-particles">100</strong></span>
+                  <input type="range" id="vfx-particle-cap" min="0" max="120" value="100" />
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Shake: <strong id="val-vfx-shake">85%</strong></span>
+                  <input type="range" id="vfx-shake-intensity" min="0" max="100" value="85" />
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Trail: <strong id="val-vfx-trail">85%</strong></span>
+                  <input type="range" id="vfx-trail-opacity" min="0" max="100" value="85" />
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Stat Decimals</span>
+                  <select id="opt-stat-precision"><option value="1">1 Digit</option><option value="2">2 Digits</option><option value="3" selected>3 Digits</option></select>
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Lock Timer Bar</span>
+                  <select id="opt-lock-bar-pos"><option value="under-board" selected>Under Board</option><option value="under-piece">Under Piece</option><option value="off">Off</option></select>
+                </label>
+              </div>
               <label class="field">
                 <span>Grid Opacity: <strong id="val-grid-opacity">100%</strong></span>
                 <input type="range" id="opt-grid-opacity" min="0" max="100" value="100" />
@@ -2013,10 +2126,6 @@
                   <option value="4">4x</option>
                 </select>
               </label>
-              <span class="mono-sm" style="margin-left:4px">Review Bots:</span>
-              <label class="field checkbox" style="margin:0;color:#4ade80"><input type="checkbox" id="menu-rep-bot-bestbot" checked /><span>BestBot</span></label>
-              <label class="field checkbox" style="margin:0;color:#38bdf8"><input type="checkbox" id="menu-rep-bot-infds" /><span>InfDS</span></label>
-              <label class="field checkbox" style="margin:0;color:#c084fc"><input type="checkbox" id="menu-rep-bot-allspin" /><span>All-Spin</span></label>
               <label class="field" id="replay-round-wrap" style="display:none;flex-direction:row;align-items:center;gap:6px;margin:0">
                 <span>Round</span>
                 <select id="replay-round-select"></select>

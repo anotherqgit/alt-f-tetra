@@ -151,7 +151,7 @@ export function evaluateSingleReplayMove(
   const searchDepth = isTactical && canCompare2Ply ? 2 : 1;
   const bestMove = findBestEngineMove(pseudoSnap, rs, "bestbot", {
     maxDepth: searchDepth,
-    beamWidth: isTactical ? 4 : 4,
+    beamWidth: 4,
     skipDeepSpins: true,
   });
 

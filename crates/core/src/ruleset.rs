@@ -206,6 +206,18 @@ pub struct MechanicsConfig {
     /// Bounty Hot-Zone row: glowing row shifts every N ticks; clearing it doubles attack & score.
     #[serde(default)]
     pub hot_zone_interval_ticks: u32,
+    /// Hypermodern Hot-Zone row: glowing row shifts deterministically every N locked pieces (instead of time).
+    #[serde(default)]
+    pub hot_zone_every_n_pieces: u32,
+    /// When > 0, clearing the Hot-Zone row adds this flat bonus attack instead of multiplying by 2x.
+    #[serde(default)]
+    pub hot_zone_flat_bonus: u32,
+    /// Surgical Downstack: clearing down to <= N rows grants a +2 Clean-Slate Cancel Shield against the next garbage batch.
+    #[serde(default)]
+    pub clean_board_shield_row: u8,
+    /// Tactical Tempo Meter: max charges earned by Full T-Spins / Quads; spends 1 charge to delay heavy (>=4L) incoming garbage by +60t.
+    #[serde(default)]
+    pub tempo_meter_max: u8,
     /// Finesse perfectionist: exceeding N moves/rotations on a piece queues +1 self-garbage.
     #[serde(default)]
     pub finesse_penalty_max_moves: u32,
@@ -505,6 +517,10 @@ impl Default for MechanicsConfig {
             reflect_spin_pct: 0,
             corrupt_queue_on_attack: false,
             hot_zone_interval_ticks: 0,
+            hot_zone_every_n_pieces: 0,
+            hot_zone_flat_bonus: 0,
+            clean_board_shield_row: 0,
+            tempo_meter_max: 0,
             finesse_penalty_max_moves: 0,
             bpm_auto_drop_ticks: 0,
             sculptor_target_rows: Vec::new(),
@@ -802,9 +818,12 @@ pub struct CombatConfig {
     pub attack_table: AttackTable,
     pub b2b_chaining: bool,
     pub combo_table: Vec<u32>,
-    /// TETR.IO Season 2 Combo Multiplier: when true, non-zero base clears scale by (4 + combo) / 4 in exact integer math.
+    /// Combo Multiplier: when true, non-zero base clears scale by (100 + pct * combo) / 100 in exact integer math.
     #[serde(default, skip_serializing_if = "is_false")]
     pub combo_multiplier: bool,
+    /// Per-combo step percentage when `combo_multiplier` is true (0 defaults to 25 = 0.25x; 20 = 0.20x).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub combo_multiplier_pct: u32,
     /// Integer percentage 0..=100 controlling how frequently garbage hole column changes between lines.
     pub garbage_messiness: u8,
     /// When true, all lines in a single attack clear share one clean hole column, and the hole

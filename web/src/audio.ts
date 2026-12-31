@@ -8,6 +8,7 @@ import type { SimEvent } from "./types";
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null;
+  private masterBus: DynamicsCompressorNode | null = null;
   private noiseBuf: AudioBuffer | null = null;
   public enabled = localStorage.getItem("alt-f-tetra.sfx") !== "off";
   public volume = (() => {
@@ -27,6 +28,15 @@ export class SoundEngine {
       if (Ctor) {
         try {
           this.ctx = new Ctor();
+          // Master limiter/compressor prevents distortion during rapid 5+ PPS chords & spikes
+          const comp = this.ctx.createDynamicsCompressor();
+          comp.threshold.value = -10;
+          comp.knee.value = 12;
+          comp.ratio.value = 6;
+          comp.attack.value = 0.003;
+          comp.release.value = 0.12;
+          comp.connect(this.ctx.destination);
+          this.masterBus = comp;
         } catch {
           return null;
         }
@@ -74,13 +84,14 @@ export class SoundEngine {
     gain.gain.linearRampToValueAtTime(peak, start + Math.min(0.006, duration * 0.2));
     gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
     osc.connect(gain);
+    const dest = this.masterBus ?? ctx.destination;
     if (pan !== 0 && typeof ctx.createStereoPanner === "function") {
       const panner = ctx.createStereoPanner();
       panner.pan.setValueAtTime(Math.max(-1, Math.min(1, pan)), start);
       gain.connect(panner);
-      panner.connect(ctx.destination);
+      panner.connect(dest);
     } else {
-      gain.connect(ctx.destination);
+      gain.connect(dest);
     }
     osc.start(start);
     osc.stop(start + duration + 0.015);
@@ -148,7 +159,7 @@ export class SoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.masterBus ?? ctx.destination);
     src.start(start);
     src.stop(start + duration + 0.015);
   }
@@ -185,8 +196,8 @@ export class SoundEngine {
     this.playFilteredNoise(1250, 1.8, 0.032, 0.34, "lowpass");
   }
 
-  /** Musical pentatonic chime scale ascending cleanly with combo + shimmering fifth on Quad/PC. */
-  private sfxClear(count: number, combo: number, perfectClear: boolean): void {
+  /** Musical pentatonic chime scale ascending cleanly with combo + B2B harmonic shimmer + Quad/PC chord. */
+  private sfxClear(count: number, combo: number, perfectClear: boolean, b2b = 0): void {
     // C major pentatonic ladder across 2+ octaves for pleasant, fatigue-free combo chimes
     const pentatonic = [
       261.63, 293.66, 329.63, 392.0, 440.0,
@@ -197,6 +208,12 @@ export class SoundEngine {
     this.playTone(root, 0.16, "triangle", 0.52);
     this.playTone(root * 1.5, 0.18, "sine", 0.32, undefined, 0.015);
     this.playFilteredNoise(3200, 2.0, 0.07, 0.16, "highpass");
+
+    if (b2b >= 2) {
+      // Shimmering B2B harmonic lift scaling with streak
+      const b2bPitch = root * Math.min(2.5, 1.25 + b2b * 0.08);
+      this.playTone(b2bPitch, 0.2, "sine", 0.26, b2bPitch * 1.12, 0.025);
+    }
 
     if (count >= 4) {
       // Rich Quad chord burst
@@ -251,10 +268,33 @@ export class SoundEngine {
             "clearline",
           ].filter(Boolean);
           if (!assetPacks.playAtlasSfx(atlasKeys, this.volume)) {
-            this.sfxClear(ev.count ?? 1, combo, Boolean(ev.perfect_clear));
+            this.sfxClear(ev.count ?? 1, combo, Boolean(ev.perfect_clear), ev.b2b ?? 0);
           }
           break;
         }
+        case "circuit_railgun":
+          this.playTone(980, 0.14, "sawtooth", 0.36, 220);
+          this.playFilteredNoise(3600, 3.5, 0.12, 0.28, "bandpass");
+          break;
+        case "cantilever_toppled":
+          this.playTone(135, 0.18, "triangle", 0.48, 52);
+          this.playFilteredNoise(500, 1.2, 0.15, 0.3, "lowpass");
+          break;
+        case "cross_column_cleared":
+          this.playTone(659.25, 0.15, "sine", 0.4, 987.77);
+          this.playTone(987.77, 0.18, "triangle", 0.32, 1318.5, 0.03);
+          break;
+        case "ew_pulse":
+          this.playFilteredNoise(1800, 5.0, 0.14, 0.26, "bandpass");
+          this.playTone(840, 0.09, "square", 0.18, 280);
+          break;
+        case "nexus_detonated":
+          this.playTone(95, 0.28, "sine", 0.65, 36);
+          this.playTone(523.25, 0.24, "triangle", 0.4, 1046.5, 0.03);
+          break;
+        case "vm_triggered":
+          this.playTone(1120, 0.055, "sine", 0.18, 1480);
+          break;
         case "garbage_queued":
           if ((ev.lines ?? 0) >= 3) this.playVersusSfx("garbage_warn");
           break;
