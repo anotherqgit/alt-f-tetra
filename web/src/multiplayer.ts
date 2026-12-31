@@ -131,6 +131,7 @@ export class MultiplayerController {
       card: HTMLElement;
       compact: boolean;
       momentum: number;
+      ruleset: Ruleset;
     }
   > = new Map();
   private perPlayerRulesets: Map<string, string> = new Map();
@@ -388,30 +389,37 @@ export class MultiplayerController {
 
     this.host.onLocalAttackSent = (lines) => {
       if (!this.roundActive || this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-      const scaled = Math.min(24, Math.floor((lines * this.myConfig.handicap_attack_pct) / 100));
-      if (scaled <= 0) return;
+      const rawLines = Math.min(24, Math.max(0, Math.floor(lines)));
+      if (rawLines <= 0) return;
       // Team Battles: if on a team, skip friendly-fire when only teammates remain & trigger Team-KO Revive on Quad/TSD (4+ atk)
       if (this.myConfig.team && this.myConfig.team !== "FFA") {
         const hasEnemy = Array.from(this.players.entries()).some(
           ([pk, cfg]) => pk !== this.identity.pubkeyHex && !cfg.spectator && cfg.team !== this.myConfig.team
         );
         if (!hasEnemy && this.players.size > 1) return;
-        if (scaled >= 4) {
+        if (rawLines >= 4) {
           this.sendWs({
             type: "room_chat",
             room_id: this.roomId,
             pubkey: this.identity.pubkeyHex,
             callsign: this.myConfig.callsign,
-            text: `[TEAM ${this.myConfig.team}] Big Clear (${scaled} ATK) — Team Shield / Revive Boost!`,
+            text: `[TEAM ${this.myConfig.team}] Big Clear (${rawLines} ATK) — Team Shield / Revive Boost!`,
           });
         }
       }
-      this.sendGamePacket({ type: "attack", lines: scaled });
+      // Over Server Relay, send raw lines so relay-server applies `handicap_attack_pct` authoritatively once.
+      // Only apply local handicap scaling when bypassing relay via 1v1 WebRTC P2P.
+      const usingP2P = Boolean(this.dc && this.dc.readyState === "open" && this.players.size <= 2);
+      const outLines = usingP2P
+        ? Math.min(24, Math.floor((rawLines * this.myConfig.handicap_attack_pct) / 100))
+        : rawLines;
+      if (outLines <= 0) return;
+      this.sendGamePacket({ type: "attack", lines: outLines });
       void gossipMesh.emitLocalEvent(
         this.identity.pubkeyHex,
         Math.floor(performance.now()),
         "attack",
-        { lines: scaled, room: this.roomId },
+        { lines: outLines, room: this.roomId },
         ""
       );
     };
@@ -735,7 +743,7 @@ export class MultiplayerController {
           return;
         }
         case "chess": {
-          const n = Math.max(0, Math.min(7, Number(arg) || 0));
+          const n = Math.max(0, Math.min(10, Number(arg) || 0));
           (document.getElementById("mp-vs-turn") as HTMLInputElement).value = String(n);
           document.getElementById("val-mp-turn")!.textContent = n === 0 ? "0" : `${n} pcs`;
           this.applyVersusRules();
@@ -831,18 +839,40 @@ export class MultiplayerController {
       const isMe = pk === this.identity.pubkeyHex;
       const isHost = pk === this.hostPubkey;
       const isManualTarget = this.myConfig.target_mode === "manual" && this.myConfig.manual_target_pubkey === pk;
-      const teamBadge = cfg.team && cfg.team !== "FFA" ? `<span class="badge">${cfg.team}</span>` : "";
-      const customRsBadge = this.perPlayerRulesets.has(pk) ? `<span class="badge badge-ok">CUSTOM RS</span>` : "";
-      row.innerHTML = `
-        <div>
-          <span class="roster-dot" style="background:${cfg.color_accent}"></span>
-          <strong>${cfg.callsign}</strong>${isMe ? " (You)" : ""}${isHost ? " ★ Host" : ""}${isManualTarget ? " 🎯" : ""}
-        </div>
-        <div style="display:flex;align-items:center;gap:6px">
-          ${teamBadge}${customRsBadge}
-          ${cfg.spectator ? `<span class="badge">SPEC</span>` : `<span class="badge">ATK ${cfg.handicap_attack_pct}%</span><span class="badge ${cfg.ready ? "badge-ok" : ""}">${cfg.ready ? "READY" : "WAITING"}</span>`}
-        </div>
-      `;
+      const leftDiv = document.createElement("div");
+      const dot = document.createElement("span");
+      dot.className = "roster-dot";
+      dot.style.background = /^#[0-9a-fA-F]{3,8}$/.test(cfg.color_accent) ? cfg.color_accent : "#ffffff";
+      const nameStrong = document.createElement("strong");
+      nameStrong.textContent = cfg.callsign;
+      leftDiv.append(
+        dot,
+        " ",
+        nameStrong,
+        isMe ? " (You)" : "",
+        isHost ? " ★ Host" : "",
+        isManualTarget ? " 🎯" : ""
+      );
+
+      const rightDiv = document.createElement("div");
+      rightDiv.style.display = "flex";
+      rightDiv.style.alignItems = "center";
+      rightDiv.style.gap = "6px";
+      const addBadge = (text: string, ok = false) => {
+        const b = document.createElement("span");
+        b.className = ok ? "badge badge-ok" : "badge";
+        b.textContent = text;
+        rightDiv.appendChild(b);
+      };
+      if (cfg.team && cfg.team !== "FFA") addBadge(cfg.team);
+      if (this.perPlayerRulesets.has(pk)) addBadge("CUSTOM RS", true);
+      if (cfg.spectator) {
+        addBadge("SPEC");
+      } else {
+        addBadge(`ATK ${cfg.handicap_attack_pct}%`);
+        addBadge(cfg.ready ? "READY" : "WAITING", cfg.ready);
+      }
+      row.append(leftDiv, rightDiv);
       if (!isMe && !cfg.spectator && this.players.size >= 3) {
         const tgtBtn = document.createElement("button");
         tgtBtn.className = `btn btn-sm${isManualTarget ? " primary" : ""}`;
@@ -854,7 +884,7 @@ export class MultiplayerController {
           if (sel) sel.value = "manual";
           this.syncMyConfigToServer();
         });
-        row.lastElementChild?.appendChild(tgtBtn);
+        rightDiv.appendChild(tgtBtn);
       }
       if (!isMe && this.isHost()) {
         const kickBtn = document.createElement("button");
@@ -862,10 +892,10 @@ export class MultiplayerController {
         kickBtn.textContent = "Kick";
         kickBtn.title = `Kick ${cfg.callsign} from room`;
         kickBtn.addEventListener("click", () => {
-          this.sendWs({ type: "kick_player", room_id: this.roomId, target_pubkey: pk });
-          this.log(`Kicked ${cfg.callsign}.`);
+          this.sendModCommand("kick", pk);
+          this.log(`Kick requested for ${cfg.callsign}.`);
         });
-        row.lastElementChild?.appendChild(kickBtn);
+        rightDiv.appendChild(kickBtn);
       }
       el.appendChild(row);
     }
@@ -1019,6 +1049,8 @@ export class MultiplayerController {
       }
     }
     this.opponentGames.clear();
+    this.perPlayerRulesets.clear();
+    this.setRoundsHistory = [];
     const gridEl = document.getElementById("opp-boards-grid");
     if (gridEl) gridEl.innerHTML = "";
     this.players.clear();
@@ -1029,6 +1061,10 @@ export class MultiplayerController {
     this.setDesyncBadge("sync: —", "idle");
     const waitBanner = document.getElementById("mp-waiting-banner");
     if (waitBanner) waitBanner.style.display = "none";
+    const wpEl = document.getElementById("mp-winprob-badge");
+    if (wpEl) wpEl.style.display = "none";
+    const retBtn = document.getElementById("btn-ingame-return-lobby");
+    if (retBtn) retBtn.style.display = "none";
     document.getElementById("mp-share-row")!.style.display = "none";
     document.getElementById("opp-ingame-wrap")!.style.display = "none";
     this.host.setMultiplayerMatchState(false, 0);
@@ -1142,12 +1178,17 @@ export class MultiplayerController {
           this.host.resetMatch(randomHex(32), msg.ruleset_json);
         }
         const other = peers.find((p) => p !== this.identity.pubkeyHex);
-        if (other) {
+        if (other && peers.length <= 2) {
           this.remotePubkey = other;
           void this.initiateWebRtcIfOfferer(other);
+        } else if (peers.length > 2) {
+          this.dc?.close();
+          this.pc?.close();
+          this.dc = null;
+          this.pc = null;
         }
 
-        // Casual 1v1 Matchmaking: automatically enforce FT5 + Standard Modern + Public Queue, no host controls, auto-start on 2 players!
+        // Casual 1v1 Matchmaking: automatically enforce FT5 + Standard Modern + Public Queue; only Host initiates commit!
         if (this.isCasualMatchmakingRoom()) {
           const shareRow = document.getElementById("mp-share-row");
           if (shareRow) shareRow.style.display = "none";
@@ -1174,11 +1215,13 @@ export class MultiplayerController {
             this.setStatus("In Casual 1v1 queue (FT5 · Standard Modern) — waiting for opponent...");
           } else if (peers.length >= 2 && !this.roundActive) {
             this.setStatus("Opponent found! Starting FT5 Standard Modern...");
-            window.setTimeout(() => {
-              if (!this.roundActive && this.ws?.readyState === WebSocket.OPEN) {
-                void this.startCommitReveal(true);
-              }
-            }, 600);
+            if (this.isHost()) {
+              window.setTimeout(() => {
+                if (!this.roundActive && this.ws?.readyState === WebSocket.OPEN) {
+                  void this.startCommitReveal(false);
+                }
+              }, 500);
+            }
           }
         }
         break;
@@ -1186,6 +1229,7 @@ export class MultiplayerController {
 
       case "room_rules_updated": {
         this.resetCommitState();
+        this.perPlayerRulesets.clear();
         this.turnBasedPieces = Number(msg.turn_based_pieces ?? 0);
         this.firstTo = Number(msg.first_to ?? 3);
         this.timeControlSecs = Number(msg.time_control_secs ?? 0);
@@ -1270,13 +1314,21 @@ export class MultiplayerController {
         this.players.set(pk, cfg);
         this.renderRoster();
         this.log(`${cfg.callsign} joined.`);
-        this.remotePubkey = pk;
-        void this.initiateWebRtcIfOfferer(pk);
-        if (this.isCasualMatchmakingRoom() && this.players.size >= 2 && !this.roundActive) {
+        if (this.players.size <= 2) {
+          this.remotePubkey = pk;
+          void this.initiateWebRtcIfOfferer(pk);
+        } else {
+          // 3+ players: cleanly fall back to Server Relay instead of tearing down/misrouting P2P
+          this.dc?.close();
+          this.pc?.close();
+          this.dc = null;
+          this.pc = null;
+        }
+        if (this.isCasualMatchmakingRoom() && this.players.size >= 2 && !this.roundActive && this.isHost()) {
           this.setStatus(`Matched with ${cfg.callsign}! Starting FT5 Standard Modern...`);
           window.setTimeout(() => {
             if (!this.roundActive && this.ws?.readyState === WebSocket.OPEN) {
-              void this.startCommitReveal(true);
+              void this.startCommitReveal(false);
             }
           }, 500);
         }
@@ -1284,6 +1336,7 @@ export class MultiplayerController {
       }
 
       case "player_config_updated": {
+        if (!this.roundActive) this.resetCommitState();
         this.players.set(String(msg.pubkey), msg.config as PlayerConfig);
         this.renderRoster();
         break;
@@ -1295,17 +1348,29 @@ export class MultiplayerController {
       }
 
       case "peer_left": {
-        this.resetCommitState();
+        if (!this.roundActive) this.resetCommitState();
         const pk = String(msg.pubkey);
         this.players.delete(pk);
+        const goneOpp = this.opponentGames.get(pk);
+        if (goneOpp) {
+          try {
+            goneOpp.game.free();
+          } catch {
+            // ignore
+          }
+          goneOpp.card.remove();
+          this.opponentGames.delete(pk);
+        }
         this.renderRoster();
         this.log("A player left the room.");
         if (this.remotePubkey === pk) {
           this.dc?.close();
           this.pc?.close();
+          this.dc = null;
+          this.pc = null;
           this.remotePubkey =
             Array.from(this.players.keys()).find((id) => id !== this.identity.pubkeyHex) ?? null;
-          if (this.remotePubkey) {
+          if (this.remotePubkey && this.players.size <= 2) {
             void this.initiateWebRtcIfOfferer(this.remotePubkey);
           }
         }
@@ -1417,6 +1482,7 @@ export class MultiplayerController {
             card,
             compact: !isSideBySide,
             momentum: 0,
+            ruleset: JSON.parse(peerRs) as Ruleset,
           });
         }
 
@@ -1484,7 +1550,19 @@ export class MultiplayerController {
           this.updateHostPermissions();
           const waitBanner = document.getElementById("mp-waiting-banner");
           if (waitBanner) waitBanner.style.display = "none";
+          const wpEl = document.getElementById("mp-winprob-badge");
+          if (wpEl) wpEl.style.display = "none";
+          const retBtn = document.getElementById("btn-ingame-return-lobby");
+          if (retBtn) retBtn.style.display = "none";
           document.getElementById("board-stage")!.style.display = "flex";
+          for (const opp of this.opponentGames.values()) {
+            try {
+              opp.game.free();
+            } catch {
+              // ignore
+            }
+          }
+          this.opponentGames.clear();
           this.host.setMultiplayerMatchState(false, 0);
           this.host.showCalloutText(iWon ? `VICTORY (FT${this.firstTo})!` : `${winnerName.toUpperCase()} WINS (FT${this.firstTo})`);
           this.log(iWon ? `You won the FT${this.firstTo} set!` : `${winnerName} won the FT${this.firstTo} set.`);
@@ -1537,6 +1615,10 @@ export class MultiplayerController {
       }
 
       case "error": {
+        if (!this.roundActive) {
+          this.pendingNonceHex = null;
+          this.revealSent = false;
+        }
         this.log(`Error: ${String(msg.message)}`);
         break;
       }
@@ -1552,17 +1634,18 @@ export class MultiplayerController {
   ): void {
     const entry = this.opponentGames.get(pubkey);
     if (!entry) return;
-    // Record remote player input & incoming garbage indexed by tick for out-of-order safety in `/savereplay`
+    // Record remote player input & incoming garbage indexed by 0-based tick to match local `myBuf`
     const safeTick = Math.max(0, Math.floor(tick));
+    const idx = Math.max(0, safeTick - 1);
     const peerBuf = this.activeRoundInputs.get(pubkey);
     if (peerBuf) {
-      while (peerBuf.length < safeTick) peerBuf.push(0);
-      peerBuf[safeTick] = bits;
+      while (peerBuf.length < idx) peerBuf.push(0);
+      peerBuf[idx] = bits;
       if (garbageQueued > 0) {
         const gMap = this.activeRoundGarbage.get(pubkey);
         if (gMap) {
-          if (!gMap[safeTick]) gMap[safeTick] = [];
-          gMap[safeTick].push({ amt: garbageQueued });
+          if (!gMap[idx]) gMap[idx] = [];
+          gMap[idx].push({ amt: garbageQueued });
         }
       }
     }
@@ -1628,11 +1711,12 @@ export class MultiplayerController {
       ctx: CanvasRenderingContext2D;
       card: HTMLElement;
       compact: boolean;
+      ruleset: Ruleset;
     }
   ): void {
     const snap = JSON.parse(entry.game.snapshot_json()) as RenderSnapshot;
     entry.card.classList.toggle("eliminated", snap.status === "topped_out");
-    renderGame(entry.ctx, snap, this.host.getRuleset(), entry.compact);
+    renderGame(entry.ctx, snap, entry.ruleset, entry.compact);
     if (pubkey === this.remotePubkey || this.opponentGames.size === 1) {
       const wpEl = document.getElementById("mp-winprob-badge");
       if (wpEl && this.roundActive) {
@@ -1718,17 +1802,30 @@ export class MultiplayerController {
 
   private attachDataChannel(channel: RTCDataChannel): void {
     this.dc = channel;
+    channel.binaryType = "arraybuffer";
     channel.onopen = () => this.setTransportBadge("P2P Direct", true);
     channel.onclose = () => this.setTransportBadge("Server Relay", true);
     channel.onmessage = (ev) => {
-      const packet = JSON.parse(String(ev.data)) as
-        | { type: "input"; tick: number; bits: number; state_hash?: string; garbage_queued?: number }
-        | { type: "attack"; lines: number };
-      if (packet.type === "input") {
-        const pk = this.remotePubkey ?? this.opponentGames.keys().next().value ?? "";
-        this.applyRemoteInput(pk, packet.tick, packet.bits, packet.state_hash, packet.garbage_queued ?? 0);
-      } else if (packet.type === "attack" && packet.lines > 0) {
-        this.host.queueIncomingGarbage(packet.lines);
+      if (ev.data instanceof ArrayBuffer) {
+        const frame = decodeBinaryInputFrame(new Uint8Array(ev.data));
+        if (frame) {
+          const pk = this.remotePubkey ?? this.opponentGames.keys().next().value ?? "";
+          this.applyRemoteInput(pk, frame.tick, frame.bits, undefined, 0);
+        }
+        return;
+      }
+      try {
+        const packet = JSON.parse(String(ev.data)) as
+          | { type: "input"; tick: number; bits: number; state_hash?: string; garbage_queued?: number }
+          | { type: "attack"; lines: number };
+        if (packet.type === "input") {
+          const pk = this.remotePubkey ?? this.opponentGames.keys().next().value ?? "";
+          this.applyRemoteInput(pk, packet.tick, packet.bits, packet.state_hash, packet.garbage_queued ?? 0);
+        } else if (packet.type === "attack" && packet.lines > 0) {
+          this.host.queueIncomingGarbage(packet.lines);
+        }
+      } catch {
+        // ignore malformed P2P packet
       }
     };
   }

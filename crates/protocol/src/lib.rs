@@ -142,6 +142,10 @@ impl CommitRevealSession {
     }
 
     pub fn record_commit(&mut self, pubkey: String, commit_hex: String) {
+        // Prevent seed grinding: once a peer has committed or any reveal has started, disallow overwriting commits
+        if self.commits.contains_key(&pubkey) || !self.reveals.is_empty() {
+            return;
+        }
         self.commits.insert(pubkey, commit_hex.to_lowercase());
     }
 

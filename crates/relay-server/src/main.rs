@@ -269,21 +269,29 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     if let (Some(rid), Some(pk)) = (&current_room, &current_pubkey) {
                         let tick = u32::from_le_bytes([bin[0], bin[1], bin[2], bin[3]]) as u64;
                         let input_bits = u16::from_le_bytes([bin[4], bin[5]]);
-                        let garbage_queued = bin[6] as u32;
-                        state.relayed_frames.fetch_add(1, Ordering::Relaxed);
+                        let garbage_queued = (bin[6] as u32).min(24);
                         let rooms = state.rooms.read().await;
                         if let Some(room) = rooms.get(rid) {
-                            room.broadcast(
-                                &ServerMessage::RelayInput {
-                                    room_id: rid.clone(),
-                                    pubkey: pk.clone(),
-                                    tick,
-                                    input_bits,
-                                    state_hash: None,
-                                    garbage_queued,
-                                },
-                                Some(pk.as_str()),
-                            );
+                            let valid = room.round_active
+                                && room
+                                    .peers
+                                    .get(pk)
+                                    .map(|p| p.alive && !p.config.spectator)
+                                    .unwrap_or(false);
+                            if valid {
+                                state.relayed_frames.fetch_add(1, Ordering::Relaxed);
+                                room.broadcast(
+                                    &ServerMessage::RelayInput {
+                                        room_id: rid.clone(),
+                                        pubkey: pk.clone(),
+                                        tick,
+                                        input_bits,
+                                        state_hash: None,
+                                        garbage_queued,
+                                    },
+                                    Some(pk.as_str()),
+                                );
+                            }
                         }
                     }
                 }
@@ -313,6 +321,18 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 signature_hex,
                 player_config,
             } => {
+                if room_id.is_empty() || room_id.len() > 64 {
+                    let _ = tx.try_send(ServerMessage::Error {
+                        message: String::from("Invalid room ID length."),
+                    });
+                    continue;
+                }
+                if ruleset_json.as_ref().map(|s| s.len()).unwrap_or(0) > 262_144 {
+                    let _ = tx.try_send(ServerMessage::Error {
+                        message: String::from("Ruleset JSON exceeds 256 KiB limit."),
+                    });
+                    continue;
+                }
                 if let Some(sig) = &signature_hex {
                     let payload = join_signing_payload(&room_id, &ruleset_hash);
                     if let Err(e) = verify_ed25519(&pubkey, &payload, sig) {
@@ -329,6 +349,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 }
 
                 let mut cfg = player_config.unwrap_or_default();
+                cfg.callsign = cfg.callsign.trim().chars().take(32).collect();
+                if cfg.callsign.is_empty() {
+                    cfg.callsign = String::from("Player");
+                }
                 cfg.handicap_attack_pct = cfg.handicap_attack_pct.clamp(50, 200);
                 cfg.handicap_garbage_delay_ticks = cfg.handicap_garbage_delay_ticks.min(180);
                 cfg.start_garbage_lines = cfg.start_garbage_lines.min(12);
@@ -339,6 +363,12 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         let _ = tx.try_send(ServerMessage::Kicked {
                             room_id,
                             reason: String::from("You are banned from this room."),
+                        });
+                        continue;
+                    }
+                    if existing.peers.contains_key(&pubkey) && signature_hex.is_none() {
+                        let _ = tx.try_send(ServerMessage::Error {
+                            message: String::from("Pubkey already active in room (signature required)."),
                         });
                         continue;
                     }
@@ -483,9 +513,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let clipped: String = trimmed.chars().take(240).collect();
                 let rooms = state.rooms.read().await;
                 if let Some(room) = rooms.get(&room_id) {
-                    if !room.peers.contains_key(&auth_pk) {
+                    let Some(peer) = room.peers.get(&auth_pk) else {
                         continue;
-                    }
+                    };
                     if room.muted.contains(&auth_pk) {
                         let _ = tx.try_send(ServerMessage::SystemNotice {
                             room_id,
@@ -493,11 +523,12 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         });
                         continue;
                     }
+                    let auth_callsign = peer.config.callsign.clone();
                     room.broadcast(
                         &ServerMessage::RoomChat {
                             room_id,
                             pubkey: auth_pk,
-                            callsign,
+                            callsign: auth_callsign,
                             text: clipped,
                         },
                         None,
@@ -505,11 +536,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 }
             }
 
-            ClientMessage::LeaveRoom { room_id } => {
-                if let Some(pk) = current_pubkey.take() {
-                    leave_room(&state, &room_id, &pk).await;
+            ClientMessage::LeaveRoom { room_id: _ } => {
+                if let (Some(rid), Some(pk)) = (current_room.take(), current_pubkey.take()) {
+                    leave_room(&state, &rid, &pk).await;
                 }
-                current_room = None;
             }
 
             ClientMessage::SeedCommit {
@@ -521,6 +551,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let Some(auth_pk) = current_pubkey.clone() else {
                     continue;
                 };
+                if current_room.as_deref() != Some(room_id.as_str()) {
+                    continue;
+                }
                 if let Some(sig) = &signature_hex {
                     let payload = commit_signing_payload(&room_id, &commit_hex);
                     if let Err(e) = verify_ed25519(&auth_pk, &payload, sig) {
@@ -580,6 +613,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let Some(auth_pk) = current_pubkey.clone() else {
                     continue;
                 };
+                if current_room.as_deref() != Some(room_id.as_str()) {
+                    continue;
+                }
                 if let Some(sig) = &signature_hex {
                     let payload = reveal_signing_payload(&room_id, &nonce_hex);
                     if let Err(e) = verify_ed25519(&auth_pk, &payload, sig) {
@@ -824,6 +860,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let Some(auth_pk) = current_pubkey.clone() else {
                     continue;
                 };
+                if current_room.as_deref() != Some(room_id.as_str()) || ruleset_json.len() > 262_144 {
+                    continue;
+                }
                 let mut rooms = state.rooms.write().await;
                 if let Some(room) = rooms.get_mut(&room_id) {
                     if room.host_pubkey != auth_pk {
@@ -874,6 +913,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let Some(auth_pk) = current_pubkey.clone() else {
                     continue;
                 };
+                if current_room.as_deref() != Some(room_id.as_str()) {
+                    continue;
+                }
                 let mut rooms = state.rooms.write().await;
                 if let Some(room) = rooms.get_mut(&room_id) {
                     if !room.round_active || room.turn_based_pieces == 0 {
@@ -920,6 +962,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 let Some(auth_pk) = current_pubkey.clone() else {
                     continue;
                 };
+                if current_room.as_deref() != Some(room_id.as_str()) {
+                    continue;
+                }
                 let mut rooms = state.rooms.write().await;
                 let Some(room) = rooms.get_mut(&room_id) else {
                     continue;
@@ -1049,6 +1094,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     "unban" => {
                         if let Some(q) = target.as_deref() {
                             let q_low = q.trim().to_lowercase();
+                            if q_low.is_empty() {
+                                continue;
+                            }
                             room.banned.retain(|pk| !pk.to_lowercase().starts_with(&q_low));
                             room.broadcast(
                                 &ServerMessage::SystemNotice {
@@ -1120,12 +1168,16 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                 }
                 let mut rooms = state.rooms.write().await;
                 if let Some(room) = rooms.get_mut(&room_id) {
-                    if !room.round_active || !room.peers.contains_key(&auth_pk) {
+                    if !room.round_active {
                         continue;
                     }
-                    if let Some(p) = room.peers.get_mut(&auth_pk) {
-                        p.alive = false;
+                    let Some(p) = room.peers.get_mut(&auth_pk) else {
+                        continue;
+                    };
+                    if !p.alive || p.config.spectator {
+                        continue;
                     }
+                    p.alive = false;
                     let mut alive_peers: Vec<(String, String)> = room
                         .peers
                         .iter()
@@ -1161,9 +1213,25 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     }
                     room.round_active = false;
                     room.turn_owner = None;
-                    let winner = alive_peers.into_iter().next().map(|(pk, _)| pk);
+                    let winner = alive_peers.first().map(|(pk, _)| pk.clone());
                     let mut match_winner = None;
-                    if let Some(ref w) = winner {
+                    if single_team_remains {
+                        let win_team = alive_peers[0].1.clone();
+                        let mut team_members: Vec<String> = room
+                            .peers
+                            .iter()
+                            .filter(|(_, p)| !p.config.spectator && p.config.team == win_team)
+                            .map(|(pk, _)| pk.clone())
+                            .collect();
+                        team_members.sort();
+                        for member_pk in team_members {
+                            let score = room.scores.entry(member_pk.clone()).or_insert(0);
+                            *score += 1;
+                            if *score >= room.first_to && match_winner.is_none() {
+                                match_winner = Some(member_pk);
+                            }
+                        }
+                    } else if let Some(ref w) = winner {
                         let score = room.scores.entry(w.clone()).or_insert(0);
                         *score += 1;
                         if *score >= room.first_to {
@@ -1240,9 +1308,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     );
                 }
             }
-            ClientMessage::MatchmakingCancel { pubkey } => {
-                let mut mm = state.matchmaking_queue.write().await;
-                mm.retain(|t| t.pubkey != pubkey);
+            ClientMessage::MatchmakingCancel { pubkey: _ } => {
+                if let Some(ref auth_pk) = current_pubkey {
+                    let mut mm = state.matchmaking_queue.write().await;
+                    mm.retain(|t| t.pubkey != *auth_pk);
+                }
             }
         }
     }
@@ -1274,42 +1344,84 @@ async fn leave_room(state: &Arc<AppState>, room_id: &str, pubkey: &str) {
             room.reset_commit();
         }
 
-        // Only trigger forfeit if an ALIVE non-spectator player left mid-round and <=1 alive remains!
+        // Only trigger forfeit/round-end if an ALIVE non-spectator player left mid-round!
         if was_active && was_alive_player {
-            let alive_remaining: Vec<String> = room
+            let mut alive_remaining: Vec<(String, String)> = room
                 .peers
                 .iter()
                 .filter(|(_, p)| p.alive && !p.config.spectator)
-                .map(|(pk, _)| pk.clone())
+                .map(|(pk, p)| (pk.clone(), p.config.team.clone()))
                 .collect();
-            if alive_remaining.len() <= 1 {
+            alive_remaining.sort_by(|a, b| a.0.cmp(&b.0));
+            let single_team_remains = alive_remaining.len() > 1
+                && alive_remaining[0].1 != "FFA"
+                && !alive_remaining[0].1.is_empty()
+                && alive_remaining.iter().all(|(_, t)| t == &alive_remaining[0].1);
+
+            if alive_remaining.len() <= 1 || single_team_remains {
                 room.round_active = false;
                 room.turn_owner = None;
                 room.reset_commit();
-                if let Some(winner_pk) = alive_remaining.into_iter().next() {
-                    room.scores.insert(winner_pk.clone(), room.first_to);
-                    let scores = room.scores.clone();
-                    let ft = room.first_to;
+                let winner = alive_remaining.first().map(|(pk, _)| pk.clone());
+                let mut match_winner = None;
+                let active_in_room = room
+                    .peers
+                    .values()
+                    .filter(|p| !p.config.spectator)
+                    .count();
+                if let Some(ref winner_pk) = winner {
+                    if active_in_room <= 1 {
+                        // 1v1 forfeit: award full FT set win
+                        room.scores.insert(winner_pk.clone(), room.first_to);
+                        match_winner = Some(winner_pk.clone());
+                    } else {
+                        // 3+ player lobby: award +1 round point (consistent with /kick)
+                        let score = room.scores.entry(winner_pk.clone()).or_insert(0);
+                        *score += 1;
+                        if *score >= room.first_to {
+                            match_winner = Some(winner_pk.clone());
+                        }
+                    }
                     room.broadcast(
                         &ServerMessage::SystemNotice {
                             room_id: room_id.to_string(),
-                            text: format!("{departed_name} disconnected — forfeit victory!"),
+                            text: format!("{departed_name} disconnected!"),
                         },
                         None,
                     );
-                    room.broadcast(
-                        &ServerMessage::RoundEnded {
-                            room_id: room_id.to_string(),
-                            loser_pubkey: pubkey.to_string(),
-                            winner_pubkey: Some(winner_pk.clone()),
-                            scores,
-                            first_to: ft,
-                            match_winner: Some(winner_pk),
-                        },
-                        None,
-                    );
+                }
+                let scores = room.scores.clone();
+                let ft = room.first_to;
+                room.broadcast(
+                    &ServerMessage::RoundEnded {
+                        room_id: room_id.to_string(),
+                        loser_pubkey: pubkey.to_string(),
+                        winner_pubkey: winner,
+                        scores,
+                        first_to: ft,
+                        match_winner: match_winner.clone(),
+                    },
+                    None,
+                );
+                if match_winner.is_some() {
                     room.scores.clear();
                 }
+            } else if room.turn_based_pieces > 0
+                && room.turn_owner.as_deref() == Some(pubkey)
+            {
+                // Advance turn in 3+ player Chess-Turn mode so remaining players don't soft-lock
+                let next_pk = alive_remaining[0].0.clone();
+                room.turn_owner = Some(next_pk.clone());
+                room.turn_seq = room.turn_seq.wrapping_add(1);
+                let seq = room.turn_seq;
+                room.broadcast(
+                    &ServerMessage::TurnChanged {
+                        room_id: room_id.to_string(),
+                        active_pubkey: next_pk,
+                        turn_seq: seq,
+                    },
+                    None,
+                );
             }
         }
 

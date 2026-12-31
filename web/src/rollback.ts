@@ -39,7 +39,8 @@ export class RollbackTimeline {
     bits: number,
     garbageQueued = 0
   ): { game: WasmGame; rolledBack: boolean; evJson: string } {
-    const safeTick = Math.max(0, Math.floor(tick));
+    // Sender reports 1-based `game.tick()` after stepping; normalize to 0-based step index
+    const safeTick = Math.max(0, Math.floor(tick) - 1);
     const prevBits = this.confirmedInputs.get(safeTick);
     const prevGarb = this.confirmedGarbage.get(safeTick) ?? 0;
     this.confirmedInputs.set(safeTick, bits);

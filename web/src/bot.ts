@@ -73,6 +73,7 @@ export class QuadBotClient {
   private turnSeq = 0;
   private planQueue: number[] = [];
   private copycatQueue: number[] = [];
+  private lastBoardHeight = 0;
   private disposed = false;
 
   constructor(
@@ -194,6 +195,12 @@ export class QuadBotClient {
         }
         if (typeof msg.turn_based_pieces === "number") {
           this.turnBasedPieces = msg.turn_based_pieces;
+        }
+        break;
+      }
+      case "host_changed": {
+        if (typeof msg.host_pubkey === "string") {
+          this.hostPubkey = msg.host_pubkey;
         }
         break;
       }
@@ -335,6 +342,9 @@ export class QuadBotClient {
           break;
         }
       }
+      this.lastBoardHeight = boardHeight;
+    } else {
+      boardHeight = this.lastBoardHeight;
     }
 
     this.sendWs({
