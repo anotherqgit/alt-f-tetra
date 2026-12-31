@@ -270,9 +270,9 @@ export function isHyperionUnlocked(map: CampaignProgressMap): boolean {
   return true;
 }
 
-export function isUnchartedExpanseUnlocked(map: CampaignProgressMap): boolean {
-  if (isCampaignUnlockAll()) return true;
-  return isPlanetConqueredAnyThreat(19, map);
+export function isUnchartedExpanseUnlocked(_map: CampaignProgressMap): boolean {
+  // Open anytime — no Hyperion Star defeat required!
+  return true;
 }
 
 export function isMissionUnlocked(mission: CampaignMission, map: CampaignProgressMap): boolean {
@@ -1174,7 +1174,7 @@ function buildThreatGalaxy(threat: ThreatTier): CampaignSector[] {
             ? Math.round(20 + progressRatio * 18)
             : Math.round(28 + progressRatio * 20);
 
-    const cheeseRows =
+    const rawCheeseRows =
       threat === 1
         ? Math.round(3 + progressRatio * 3)
         : threat === 2
@@ -1182,6 +1182,8 @@ function buildThreatGalaxy(threat: ThreatTier): CampaignSector[] {
           : threat === 3
             ? Math.round(9 + progressRatio * 6)
             : Math.round(12 + progressRatio * 6);
+    // Prevent instant top-out on compact-height worlds like Mercator (10x10)
+    const cheeseRows = Math.min(rawCheeseRows, Math.max(3, spec.boardHeight - 5));
 
     // Tight, non-sponge Boss HP with Biome Shield Bars & Margin Escalation!
     const bossHp = spec.isStar
@@ -1406,7 +1408,12 @@ function buildThreatGalaxy(threat: ThreatTier): CampaignSector[] {
           rs.win_condition = { type: "sprint_lines", target_lines: 4 };
         };
       } else if (nb.mode === "sculptor") {
-        const shape = SCULPTOR_SHAPES[(spec.planetNum + threat) % SCULPTOR_SHAPES.length];
+        const rawShape = SCULPTOR_SHAPES[(spec.planetNum + threat) % SCULPTOR_SHAPES.length];
+        const shape = rawShape.map((row) => {
+          if (row.length === spec.boardWidth) return row;
+          if (row.length > spec.boardWidth) return row.slice(0, spec.boardWidth);
+          return row + ".".repeat(spec.boardWidth - row.length);
+        });
         title = `${spec.planetName} · ${nb.name} (Sculptor)`;
         briefing = `Sculpt the glowing silhouette under ${spec.planetName} rules! ${nb.sabotageDesc ?? ""}`;
         twoStar = { label: threat === 1 ? "≤ 20 pcs" : "≤ 14 pcs", maxPieces: threat === 1 ? 20 : 14 };

@@ -262,15 +262,13 @@ export function buildClusterExpeditionAct(
   if (run.act === 1) {
     rs.name = `${cName} · Asc ${run.ascension} · Act I (${sector.planetName})`;
     rs.win_condition = { type: "sprint_lines", target_lines: 12 + Math.floor(run.ascension / 2) };
+    const bw = rs.board.width;
+    const makeRow = (hole: number) =>
+      Array.from({ length: bw }, (_, x) => (x === hole % bw ? "." : "#")).join("");
     return {
       ruleset: rs,
       scenario: {
-        initial_board: [
-          "####.#####",
-          "#######.##",
-          "##.#######",
-          "#####.####",
-        ],
+        initial_board: [makeRow(4), makeRow(7), makeRow(2), makeRow(5)],
       },
       label: `EXPEDITION ASC-${run.ascension} · ACT I: ${sector.planetName}`,
     };

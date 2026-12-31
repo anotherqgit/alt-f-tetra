@@ -9,7 +9,6 @@ import initWasm, {
 } from "./wasm/alt_f_tetra_core_wasm.js";
 import { SoundEngine } from "./audio";
 import {
-  CAMPAIGN_PACKS,
   CAMPAIGN_THREATS,
   THREAT_META,
   TOTAL_CANONICAL_WORLDS,
@@ -25,6 +24,7 @@ import {
   isPlanetConqueredOnThreat,
   isUnchartedExpanseUnlocked,
   loadCampaignProgress,
+  packToThreat,
   recordMissionClearRetroactive,
   saveCampaignProgress,
   setCampaignUnlockAll,
@@ -426,6 +426,9 @@ class AltFTetraApp {
   private activeTraining: TrainingPreset | null = null;
   private selectedPack: CampaignPackId = "easy";
   private selectedThreat: ThreatTier = 1;
+  private isCampaignRulesetActive = false;
+  private cleanBaseRulesetJson: string = JSON.stringify(BUILTIN_RULESETS["standard-modern"], null, 2);
+  public onCampaignTabShown?: () => void;
   private selectedSectorIdx = 0;
   private selectedMissionId = "A-1-1";
   private galaxy3d: Galaxy3DView | null = null;
@@ -1081,6 +1084,19 @@ class AltFTetraApp {
     this.activePuzzle = null;
     this.activeTraining = null;
     this.activeOpener = null;
+    this.expeditionPlanet = null;
+    this.expeditionAct = 0;
+    this.activeDysonRing = 0;
+    this.activeDecryptLore = null;
+    this.activeClusterExpedition = false;
+    this.activeSiegeFaction = null;
+    this.activeHybridKey = null;
+    this.activeVaultKey = null;
+    this.activeDnaContract = false;
+    this.activeExpanseHexKey = null;
+    this.isCampaignRulesetActive = false;
+    const bossP = document.getElementById("boss-panel");
+    if (bossP) bossP.style.display = "none";
     this.openerStageIdx = 0;
     this.openerPlacedInStage.clear();
     this.openerPrevCells = null;
@@ -1241,16 +1257,17 @@ class AltFTetraApp {
   }
 
   public getRulesetJson(): string {
-    return this.rulesetJson;
+    return this.isCampaignRulesetActive ? this.cleanBaseRulesetJson : this.rulesetJson;
   }
 
   public getRulesetHash(): string {
-    return this.rulesetHash;
+    return this.isCampaignRulesetActive ? hash_ruleset(this.cleanBaseRulesetJson) : this.rulesetHash;
   }
 
   public getStudioRulesetJson(): string {
     const ta = document.getElementById("ruleset-json") as HTMLTextAreaElement | null;
-    return ta?.value?.trim() ? ta.value : this.rulesetJson;
+    if (ta?.value?.trim()) return ta.value;
+    return this.cleanBaseRulesetJson;
   }
 
   public setMultiplayerMatchState(active: boolean, timeControlSecs: number): void {
@@ -1392,8 +1409,20 @@ class AltFTetraApp {
       }
     }
 
+    if (
+      (target === "multiplayer" || target === "studio" || target === "modes" || target === "quickplay") &&
+      this.isCampaignRulesetActive
+    ) {
+      this.isCampaignRulesetActive = false;
+      this.rulesetJson = this.cleanBaseRulesetJson;
+      this.ruleset = JSON.parse(this.cleanBaseRulesetJson) as Ruleset;
+      this.rulesetHash = hash_ruleset(this.rulesetJson);
+    }
     if (target === "campaign" || target === "menu") {
       this.renderCampaignTree();
+    }
+    if (target === "campaign") {
+      this.onCampaignTabShown?.();
     }
     this.galaxy3d?.setActive(target === "campaign");
   }
@@ -1410,7 +1439,10 @@ class AltFTetraApp {
       validate_ruleset(customRulesetJson);
       this.ruleset = JSON.parse(customRulesetJson) as Ruleset;
       this.rulesetJson = JSON.stringify(this.ruleset, null, 2);
-      this.syncRulesetEditorFromState();
+      if (!this.isCampaignRulesetActive && !mission) {
+        this.cleanBaseRulesetJson = this.rulesetJson;
+        this.syncRulesetEditorFromState();
+      }
     }
     this.playbackMode = false;
     this.seedHex = seedHex;
@@ -1724,6 +1756,7 @@ class AltFTetraApp {
     }
   ): void {
     this.clearAllModeFlags();
+    this.isCampaignRulesetActive = true;
     this.returnTab = "campaign";
     this.expeditionPlanet = opts?.expeditionPlanet ?? null;
     this.expeditionAct = opts?.expeditionAct ?? 0;
@@ -3396,6 +3429,7 @@ class AltFTetraApp {
     );
     const sc = buildMissionScenarioWithConquest(mission, this.campaignProgress);
     this.clearAllModeFlags();
+    this.isCampaignRulesetActive = true;
     this.returnTab = "campaign";
     this.selectedPack = mission.pack;
     this.selectedSectorIdx = Math.max(0, mission.sectorNum - 1);
@@ -3408,7 +3442,8 @@ class AltFTetraApp {
   }
 
   private findNextCampaignMission(current: CampaignMission): CampaignMission | null {
-    const sectors = CAMPAIGN_PACKS[current.pack];
+    const threat: ThreatTier = current.threatTier ?? packToThreat(current.pack);
+    const sectors = CAMPAIGN_THREATS[threat];
     const secIdx = current.sectorNum - 1;
     const sec = sectors[secIdx];
     if (!sec) return null;
@@ -7300,7 +7335,7 @@ class AltFTetraApp {
                 `Reached ${this.towerAltitude.toFixed(1)}m · Floor ${f.floor} (${f.name})`,
                 snap
               );
-            } else if (this.activeExpanseHexKey) {
+            } else if (this.activeExpanseHexKey && !this.inMultiplayerMatch) {
               const res = recordExpanseDefeat(this.activeExpanseHexKey);
               this.activeExpanseHexKey = null;
               if (res.scarred) {
@@ -7411,7 +7446,7 @@ class AltFTetraApp {
             } else {
               this.openPostGameModal("TRY AGAIN", res.note, snap);
             }
-          } else if (this.activeExpanseHexKey) {
+          } else if (this.activeExpanseHexKey && !this.inMultiplayerMatch) {
             const hexKey = this.activeExpanseHexKey;
             this.activeExpanseHexKey = null;
             const res = recordExpanseVictory(hexKey, snap.tick);
@@ -8101,6 +8136,13 @@ app.start().then(() => {
       )
       .join("");
   });
+  app.onCampaignTabShown = () => {
+    refreshMegaHub();
+    refreshExpansePanel();
+    if (inExpanseView) {
+      expanseView?.setActive(true);
+    }
+  };
   void inExpanseView;
 
   document.querySelectorAll<HTMLButtonElement>("[data-mega-reality]").forEach((btn) => {

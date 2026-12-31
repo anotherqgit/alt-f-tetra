@@ -348,7 +348,11 @@ export class Galaxy3DView {
       if (!pr) continue;
       const sec = this.sectors[i];
       const unlocked = isMissionUnlocked(sec.missions[0], this.progress);
-      const conquered = isPlanetConquered(this.pack, sec.number, this.progress);
+      const bossMission = sec.missions[sec.missions.length - 1];
+      const conquered = Boolean(
+        (bossMission && this.progress[bossMission.id]?.cleared) ||
+          isPlanetConquered(this.pack, sec.number, this.progress)
+      );
       const baseR = sec.isStar ? 36 : i === this.selectedIdx ? 22 : 15;
       const item: ProjectedPlanet = {
         idx: i,
