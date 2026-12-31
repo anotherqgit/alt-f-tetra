@@ -207,7 +207,7 @@ export class UIEngineController {
     if (!screen) return [];
     const nodes = Array.from(
       screen.querySelectorAll<HTMLElement>(
-        ".menu-card:not([disabled]), .mode-card:not([disabled]), button.btn:not([disabled])"
+        ".menu-card:not([disabled]), .mode-card:not([disabled]), button.btn:not([disabled]), button.fh-btn:not([disabled])"
       )
     );
     return nodes.filter((el) => el.offsetParent !== null);
@@ -225,7 +225,7 @@ export class UIEngineController {
   private installKeyboardNav(): void {
     window.addEventListener("keydown", (e) => {
       if (this.currentScreen.get() === "play") return;
-      if (document.querySelector(".postgame-modal.open")) return;
+      if (document.querySelector(".postgame-modal.open, .frontier-modal.open, #orbital-settings-drawer.open")) return;
       const tag = (e.target as HTMLElement | null)?.tagName ?? "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 

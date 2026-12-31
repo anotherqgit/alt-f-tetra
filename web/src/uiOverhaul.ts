@@ -84,6 +84,9 @@ export class UiOverhaulController {
       if ((e.ctrlKey || e.metaKey) && e.key === ",") {
         e.preventDefault();
         this.toggleOrbitalDrawer();
+      } else if (e.key === "Escape" && this.drawerEl?.classList.contains("open")) {
+        e.preventDefault();
+        this.toggleOrbitalDrawer(false);
       }
     });
   }
@@ -176,7 +179,8 @@ export class UiOverhaulController {
 
   public updateRulesetDiff(rs: Ruleset, inPlayTab: boolean): void {
     if (!this.diffBarEl) return;
-    this.diffBarEl.style.display = inPlayTab ? "flex" : "none";
+    const locked = document.body.classList.contains("tournament-locked");
+    this.diffBarEl.style.display = inPlayTab && !locked ? "flex" : "none";
     const pills = buildRulesetDiffPills(rs);
     const sig = pills.join("|");
     if (this.diffBarEl.dataset.sig !== sig) {
@@ -185,6 +189,13 @@ export class UiOverhaulController {
         pills.map((p) => `<span class="fh-pill">${p}</span>`).join("") +
         `<button type="button" class="fh-btn" id="btn-open-orbital" title="Live Orbital Drawer (Ctrl+,)">⚙ Live Theme</button>`;
       this.diffBarEl.querySelector("#btn-open-orbital")?.addEventListener("click", () => this.toggleOrbitalDrawer());
+    }
+  }
+
+  public setPlayContext(inPlayTab: boolean): void {
+    if (!this.diffBarEl) return;
+    if (!inPlayTab || document.body.classList.contains("tournament-locked")) {
+      this.diffBarEl.style.display = "none";
     }
   }
 
@@ -225,6 +236,15 @@ export class UiOverhaulController {
             <option value="hirajoshi">Hirajoshi</option>
           </select>
         </label>
+        <div class="orb-bot-inspector">
+          <div class="mono-sm" style="font-weight:700;margin-bottom:4px">Bot Profile Manifest</div>
+          ${Object.entries(BOT_PROFILE_MANIFEST)
+            .map(
+              ([k, p]) =>
+                `<div class="mono-sm" style="opacity:0.85;margin-bottom:2px"><strong>${p.label}</strong> (${k}): hole ${p.holePenalty}, spin ${p.spinWeight}, b2b ${p.b2bWeight}, ds ${p.downstackWeight}</div>`
+            )
+            .join("")}
+        </div>
         <button type="button" class="fh-btn" id="orb-reset-hud">Reset Draggable HUD Positions</button>
       </div>
     `;

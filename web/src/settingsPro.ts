@@ -49,6 +49,8 @@ const DEFAULT_PRO_SETTINGS: ProSettingsState = {
 export class ProSettingsController {
   public state: ProSettingsState;
   private lastKeyAccepted = new Map<string, number>();
+  private pendingImportedHandling: { das: number; arr: number; sdf: number; dcd: number } | null = null;
+  private onApplyHandlingCb: ((das: number, arr: number, sdf: number, dcd: number) => void) | null = null;
 
   constructor() {
     this.state = this.load();
@@ -82,10 +84,38 @@ export class ProSettingsController {
     frontierUi.setTunnelVision(this.state.tunnelVision && !this.state.tournamentLock);
     document.body.classList.toggle("tournament-locked", this.state.tournamentLock);
     document.body.classList.toggle("semantic-patterns-on", this.state.semanticPatterns);
+    const inPlay = document.getElementById("tab-play")?.classList.contains("active") ?? false;
     const hud = document.getElementById("frontier-hud-strip");
     if (hud) {
-      hud.style.display = this.state.tournamentLock ? "none" : "flex";
+      hud.style.display = this.state.tournamentLock || !inPlay ? "none" : "flex";
     }
+    if (this.state.tournamentLock) {
+      const diff = document.getElementById("ruleset-diff-bar");
+      if (diff) diff.style.display = "none";
+      document.getElementById("frontier-tactical-bar")?.classList.add("hidden");
+      document.getElementById("frontier-nexus-pip")?.classList.add("hidden");
+      document.getElementById("orbital-settings-drawer")?.classList.remove("open");
+    }
+    const dspChk = document.getElementById("opt-pro-dsp") as HTMLInputElement | null;
+    if (dspChk) dspChk.checked = this.state.psychoDsp;
+  }
+
+  public syncPsychoDsp(enabled: boolean): void {
+    this.state.psychoDsp = enabled;
+    this.save();
+  }
+
+  /** 2. Per-Ruleset Auto-Switching Handling Profile hook. */
+  public applyAutoProfileForRuleset(rulesetId: string): void {
+    if (!this.state.autoProfileSwitch || !this.onApplyHandlingCb) return;
+    const id = rulesetId.toLowerCase();
+    const key = id.includes("20g") || id.includes("master")
+      ? "master20g"
+      : id.includes("mobius") || id.includes("cylinder") || id.includes("torus")
+      ? "mobius"
+      : "standard";
+    const p = this.state.savedProfiles[key];
+    if (p) this.onApplyHandlingCb(p.das, p.arr, p.sdf, p.dcd);
   }
 
   /** 7. Anti-Chatter Software Debounce Guard (returns true if key event should pass). */
@@ -134,9 +164,15 @@ export class ProSettingsController {
     if (!location.hash.startsWith("#cfg=")) return;
     try {
       const json = decodeURIComponent(escape(atob(location.hash.slice(5))));
-      const parsed = JSON.parse(json) as { p?: Partial<ProSettingsState> };
+      const parsed = JSON.parse(json) as {
+        h?: { das: number; arr: number; sdf: number; dcd: number };
+        p?: Partial<ProSettingsState>;
+      };
       if (parsed.p) {
         this.state = { ...this.state, ...parsed.p };
+      }
+      if (parsed.h && typeof parsed.h.das === "number") {
+        this.pendingImportedHandling = parsed.h;
       }
     } catch {
       // ignore invalid hash
@@ -169,6 +205,12 @@ export class ProSettingsController {
 
   /** Mounts all 8 Pro Settings controls inside `#pro-settings-panel` in Settings screen. */
   public bindUi(onApplyHandling: (das: number, arr: number, sdf: number, dcd: number) => void): void {
+    this.onApplyHandlingCb = onApplyHandling;
+    if (this.pendingImportedHandling) {
+      const h = this.pendingImportedHandling;
+      this.pendingImportedHandling = null;
+      onApplyHandling(h.das, h.arr, h.sdf, h.dcd);
+    }
     const root = document.getElementById("pro-settings-panel");
     if (!root) return;
 
@@ -179,6 +221,7 @@ export class ProSettingsController {
     const dspChk = root.querySelector<HTMLInputElement>("#opt-pro-dsp");
     const hapChk = root.querySelector<HTMLInputElement>("#opt-pro-haptic");
     const tourChk = root.querySelector<HTMLInputElement>("#opt-pro-tournament");
+    const autoProfChk = root.querySelector<HTMLInputElement>("#opt-pro-auto-profile");
     const tunChk = root.querySelector<HTMLInputElement>("#opt-pro-tunnel");
     const profSel = root.querySelector<HTMLSelectElement>("#opt-pro-profile");
     const diagOut = root.querySelector<HTMLElement>("#pro-diag-output");
@@ -190,6 +233,7 @@ export class ProSettingsController {
     if (dspChk) dspChk.checked = this.state.psychoDsp;
     if (hapChk) hapChk.checked = this.state.hapticPulse;
     if (tourChk) tourChk.checked = this.state.tournamentLock;
+    if (autoProfChk) autoProfChk.checked = this.state.autoProfileSwitch;
     if (tunChk) tunChk.checked = this.state.tunnelVision;
 
     debSlider?.addEventListener("input", () => {
@@ -217,6 +261,10 @@ export class ProSettingsController {
       this.state.tournamentLock = tourChk.checked;
       this.save();
       uiToast.show(tourChk.checked ? "Tournament Lock ENABLED (clean client)" : "Tournament Lock disabled", "info");
+    });
+    autoProfChk?.addEventListener("change", () => {
+      this.state.autoProfileSwitch = autoProfChk.checked;
+      this.save();
     });
     tunChk?.addEventListener("change", () => {
       this.state.tunnelVision = tunChk.checked;

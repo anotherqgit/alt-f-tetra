@@ -146,7 +146,9 @@ export function evaluateSingleReplayMove(
     clearedCnt >= 2 ||
     wasSpin ||
     prevM.tSlotCount > 0;
-  const searchDepth = isTactical ? 2 : 1;
+  // Only use 2-ply lookahead when `afterSnap` can also be evaluated 1-ply forward (prevents false blunders on final/winning move!)
+  const canCompare2Ply = Boolean(afterSnap.active && afterSnap.status === "playing");
+  const searchDepth = isTactical && canCompare2Ply ? 2 : 1;
   const bestMove = findBestEngineMove(pseudoSnap, rs, "bestbot", {
     maxDepth: searchDepth,
     beamWidth: isTactical ? 4 : 4,

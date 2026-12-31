@@ -119,13 +119,20 @@ export class TouchControlsOverlay {
   public setScale(scale: number): void {
     this.settings.scale = Math.max(0.7, Math.min(1.6, scale));
     saveTouchSettings(this.settings);
-    this.render();
+    const btns = this.container.querySelectorAll<HTMLButtonElement>(".touch-btn");
+    btns.forEach((btn, idx) => {
+      const cfg = this.settings.layout[idx];
+      if (!cfg) return;
+      const sz = Math.round(cfg.sizePx * this.settings.scale);
+      btn.style.width = `${sz}px`;
+      btn.style.height = `${sz}px`;
+    });
   }
 
   public setOpacity(opacity: number): void {
     this.settings.opacity = Math.max(0.25, Math.min(1.0, opacity));
     saveTouchSettings(this.settings);
-    this.render();
+    this.container.style.opacity = String(this.settings.opacity);
   }
 
   public resetLayout(): void {

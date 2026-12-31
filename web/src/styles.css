@@ -1410,7 +1410,7 @@ summary {
 .postgame-modal {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 1100;
   background: rgba(6, 6, 7, 0.86);
   backdrop-filter: blur(8px);
   display: none;
@@ -1715,7 +1715,7 @@ summary {
 .warp-overlay {
   position: fixed;
   inset: 0;
-  z-index: 95;
+  z-index: 1050;
   display: none;
   flex-direction: column;
   align-items: center;
@@ -1906,6 +1906,7 @@ summary {
 .painter-grid {
   display: grid;
   grid-template-columns: repeat(10, 18px);
+  grid-template-rows: repeat(12, 18px);
   gap: 1px;
 }
 
@@ -1942,14 +1943,15 @@ summary {
 
 .menu-card:focus-visible,
 .mode-card:focus-visible,
-.btn:focus-visible {
-  outline: 2px solid #ffffff;
+.btn:focus-visible,
+.fh-btn:focus-visible {
+  outline: 2px solid var(--white);
   outline-offset: 2px;
 }
 
 .ui-toast-stack {
   position: fixed;
-  bottom: 18px;
+  top: 52px;
   right: 18px;
   z-index: 9999;
   display: flex;
@@ -2143,7 +2145,7 @@ summary {
 }
 
 .btn:hover:not(:disabled) {
-  border-color: rgba(255, 255, 255, 0.55);
+  border-color: var(--white);
   box-shadow: 0 2px 0 rgba(255, 255, 255, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.26);
 }
 
@@ -2189,7 +2191,7 @@ input[type="range"]::-webkit-slider-thumb {
 
 input[type="range"]::-webkit-slider-thumb:hover {
   transform: scale(1.18);
-  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.35);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.32);
 }
 
 input[type="range"]::-moz-range-thumb {
@@ -2294,13 +2296,13 @@ body.frontier-tunnel-vision .play-side-panel {
 .pro-settings-panel {
   padding: 10px;
   border-radius: 10px;
-  background: rgba(15, 23, 42, 0.55);
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
 }
 
 #game-canvas {
   box-shadow:
-    0 0 calc(16px + 28px * var(--diegetic-combo-heat)) hsla(var(--diegetic-b2b-hue), 85%, 58%, calc(0.18 + 0.35 * var(--diegetic-combo-heat))),
+    0 0 calc(16px + 28px * var(--diegetic-combo-heat) + 12px * var(--diegetic-lock-pulse)) hsla(var(--diegetic-b2b-hue), 85%, 58%, calc(0.18 + 0.35 * var(--diegetic-combo-heat) + 0.2 * var(--diegetic-lock-pulse))),
     inset 0 calc(-6px * var(--diegetic-garb-lens)) calc(18px * var(--diegetic-garb-lens)) rgba(239, 68, 68, calc(0.55 * var(--diegetic-garb-lens)));
 }
 
@@ -2313,39 +2315,42 @@ body.frontier-tunnel-vision .play-side-panel {
   align-items: center;
   gap: 6px;
   padding: 5px 8px;
-  border-radius: 999px;
-  background: rgba(12, 14, 22, 0.84);
-  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 8px;
+  background: rgba(17, 17, 19, 0.9);
+  border: 1px solid var(--border);
   backdrop-filter: blur(8px);
   font-family: var(--font-mono, monospace);
   font-size: 11px;
-  color: #e2e8f0;
+  color: var(--text);
 }
 
 .fh-pill {
   padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(30, 41, 59, 0.85);
-  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
 }
 
 .fh-btn {
-  padding: 3px 9px;
-  border-radius: 999px;
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  background: rgba(30, 41, 59, 0.9);
-  color: #f8fafc;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
   cursor: pointer;
   font-size: 11px;
+  font-weight: 600;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
 
 .fh-btn:hover {
-  border-color: #38bdf8;
+  border-color: var(--white);
 }
 
 .fh-btn.primary {
-  background: #0284c7;
-  border-color: #38bdf8;
+  background: var(--white);
+  border-color: var(--white);
+  color: var(--bg);
 }
 
 .frontier-nexus-pip {
@@ -2412,9 +2417,9 @@ body.frontier-tunnel-vision .play-side-panel {
   overflow: auto;
   padding: 16px;
   border-radius: 12px;
-  background: #0f172a;
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  color: #f1f5f9;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
 }
 
 .frontier-modal-head {
@@ -2428,9 +2433,9 @@ body.frontier-tunnel-vision .play-side-panel {
   width: 100%;
   padding: 10px 12px;
   border-radius: 8px;
-  border: 1px solid rgba(56, 189, 248, 0.45);
-  background: #020617;
-  color: #f8fafc;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
   font-size: 14px;
   margin-bottom: 10px;
 }
@@ -2447,16 +2452,16 @@ body.frontier-tunnel-vision .play-side-panel {
   gap: 10px;
   padding: 8px 10px;
   border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  background: rgba(30, 41, 59, 0.65);
-  color: #f1f5f9;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
   cursor: pointer;
   text-align: left;
 }
 
 .cmd-item:hover {
-  border-color: #38bdf8;
-  background: rgba(30, 41, 59, 0.95);
+  border-color: var(--white);
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .cmd-cat {
@@ -2464,8 +2469,8 @@ body.frontier-tunnel-vision .play-side-panel {
   font-size: 10px;
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(56, 189, 248, 0.2);
-  color: #7dd3fc;
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--white);
 }
 
 .dag-track {
@@ -2533,8 +2538,8 @@ body.frontier-tunnel-vision .play-side-panel {
   margin: 10px 0 12px 0;
   padding: 8px 10px;
   border-radius: 10px;
-  background: rgba(15, 23, 42, 0.72);
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: var(--surface);
+  border: 1px solid var(--border);
 }
 
 .solo-matrix-tags {
@@ -2553,13 +2558,13 @@ body.frontier-tunnel-vision .play-side-panel {
   align-items: center;
   gap: 5px;
   padding: 4px 8px;
-  border-radius: 999px;
-  background: rgba(12, 14, 22, 0.82);
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 8px;
+  background: rgba(17, 17, 19, 0.88);
+  border: 1px solid var(--border);
   backdrop-filter: blur(8px);
   font-family: var(--font-mono, monospace);
   font-size: 11px;
-  color: #e2e8f0;
+  color: var(--text);
 }
 
 .orbital-drawer {
@@ -2570,11 +2575,11 @@ body.frontier-tunnel-vision .play-side-panel {
   width: min(320px, 90vw);
   z-index: 1150;
   padding: 14px;
-  border-radius: 14px;
-  background: rgba(10, 14, 24, 0.92);
-  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
   backdrop-filter: blur(12px);
-  color: #f1f5f9;
+  color: var(--text);
   transform: translateX(115%);
   transition: transform 0.22s ease;
   overflow-y: auto;
@@ -2595,12 +2600,32 @@ body.frontier-tunnel-vision .play-side-panel {
   flex-direction: column;
   gap: 4px;
   font-size: 12px;
-  color: #cbd5e1;
+  color: var(--muted);
 }
 
-/* 4 Switchable Interface Archetypes */
+.orb-bot-inspector {
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+/* 4 Switchable Interface Archetypes (Consistent Across All Panels & Modals) */
+body[data-ui-archetype="orbital"] .card,
+body[data-ui-archetype="orbital"] .menu-card,
+body[data-ui-archetype="orbital"] .mode-card,
+body[data-ui-archetype="orbital"] .orbital-drawer,
+body[data-ui-archetype="orbital"] .frontier-modal-card {
+  backdrop-filter: blur(10px);
+}
+
 body[data-ui-archetype="obsidian"] .card,
-body[data-ui-archetype="obsidian"] .mode-card {
+body[data-ui-archetype="obsidian"] .menu-card,
+body[data-ui-archetype="obsidian"] .mode-card,
+body[data-ui-archetype="obsidian"] .orbital-drawer,
+body[data-ui-archetype="obsidian"] .frontier-modal-card,
+body[data-ui-archetype="obsidian"] .postgame-card,
+body[data-ui-archetype="obsidian"] .frontier-hud-strip {
   background: #090b10;
   border-color: rgba(255, 255, 255, 0.14);
   backdrop-filter: none;
@@ -2615,7 +2640,7 @@ body[data-ui-archetype="crt"]::after {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  z-index: 9999;
+  z-index: 800;
   background: repeating-linear-gradient(
     to bottom,
     rgba(0, 255, 170, 0.03) 0px,
@@ -2626,7 +2651,77 @@ body[data-ui-archetype="crt"]::after {
 }
 
 body[data-ui-archetype="tournament"] .card,
-body[data-ui-archetype="tournament"] .mode-card {
+body[data-ui-archetype="tournament"] .menu-card,
+body[data-ui-archetype="tournament"] .mode-card,
+body[data-ui-archetype="tournament"] .orbital-drawer,
+body[data-ui-archetype="tournament"] .frontier-modal-card,
+body[data-ui-archetype="tournament"] .postgame-card,
+body[data-ui-archetype="tournament"] .frontier-hud-strip {
   background: #000000;
   border: 1px solid #ffffff;
+}
+
+body.tournament-locked .frontier-hud-strip,
+body.tournament-locked .ruleset-diff-bar,
+body.tournament-locked .frontier-tactical-bar,
+body.tournament-locked .frontier-nexus-pip {
+  display: none !important;
+}
+
+/* Campaign Expansion Mega Hub & Previously Unstyled Helper Classes */
+.campaign-mega-hub {
+  margin-top: 8px;
+  padding: 10px 12px;
+}
+
+.mega-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.mega-box {
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.mega-box h4 {
+  margin: 0 0 6px 0;
+  font-size: 12px;
+  color: var(--white);
+}
+
+.mp-chat-col,
+.puzzle-creator-form,
+.slider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rs-studio-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.winprob-bar-wrap {
+  width: 100%;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.dag-branch {
+  font-weight: 700;
+  color: var(--white);
+}
+
+.ui-dialog-input {
+  width: 100%;
+  margin: 10px 0 12px 0;
 }

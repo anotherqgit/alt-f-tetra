@@ -1,6 +1,8 @@
 import { WasmGame, hash_ruleset } from "./wasm/alt_f_tetra_core_wasm.js";
+import { decodeBinaryInputFrame, encodeBinaryInputFrame } from "./binaryProto";
 import { BotSwarmManager, type BotStyle } from "./bot";
 import { eventBus } from "./eventBus";
+import { gossipMesh } from "./gossipMesh";
 import { hexToBytes, loadOrCreateIdentity, randomHex, sha256Hex, type BrowserIdentity } from "./identity";
 import { renderGame } from "./renderer";
 import { encodeAltftReplay } from "./replayCodec";
@@ -405,6 +407,13 @@ export class MultiplayerController {
         }
       }
       this.sendGamePacket({ type: "attack", lines: scaled });
+      void gossipMesh.emitLocalEvent(
+        this.identity.pubkeyHex,
+        Math.floor(performance.now()),
+        "attack",
+        { lines: scaled, room: this.roomId },
+        ""
+      );
     };
 
     this.host.onLocalTurnCompleted = () => {
@@ -950,7 +959,11 @@ export class MultiplayerController {
 
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
-      void this.handleServerMessage(JSON.parse(String(ev.data)));
+      try {
+        void this.handleServerMessage(JSON.parse(String(ev.data)));
+      } catch {
+        // ignore malformed websocket payload
+      }
     };
 
     ws.onerror = () => {
@@ -990,6 +1003,9 @@ export class MultiplayerController {
     this.pc?.close();
     this.pc = null;
     if (this.ws) {
+      if (this.ws.readyState === WebSocket.OPEN && this.roomId) {
+        this.sendWs({ type: "leave_room", room_id: this.roomId });
+      }
       this.ws.close();
       this.ws = null;
     }
@@ -1032,6 +1048,13 @@ export class MultiplayerController {
       | { type: "attack"; lines: number }
   ): void {
     if (this.dc && this.dc.readyState === "open" && this.players.size <= 2) {
+      if (packet.type === "input" && !packet.state_hash && !packet.garbage_queued) {
+        const bin = encodeBinaryInputFrame({ tick: packet.tick, bits: packet.bits, flags: 0 });
+        if (decodeBinaryInputFrame(bin)) {
+          this.dc.send(bin.buffer as ArrayBuffer);
+          return;
+        }
+      }
       this.dc.send(JSON.stringify(packet));
       return;
     }
@@ -1408,8 +1431,19 @@ export class MultiplayerController {
 
       case "turn_changed": {
         if (this.turnBasedPieces > 0) {
-          const isMine = String(msg.active_pubkey) === this.identity.pubkeyHex;
-          this.host.setChessTurnState(this.turnBasedPieces, isMine);
+          const activePk = String(msg.active_pubkey);
+          if (this.amSpectatingRound) {
+            this.host.setChessTurnState(0, false);
+            for (const [pk, ent] of this.opponentGames.entries()) {
+              ent.card.style.outline = pk === activePk ? "2px solid #38bdf8" : "";
+              ent.card.style.boxShadow = pk === activePk ? "0 0 18px rgba(56,189,248,0.45)" : "";
+            }
+            const name = this.players.get(activePk)?.callsign ?? activePk.slice(0, 8);
+            this.host.showCalloutText(`${name.toUpperCase()}'S TURN`);
+          } else {
+            const isMine = activePk === this.identity.pubkeyHex;
+            this.host.setChessTurnState(this.turnBasedPieces, isMine);
+          }
         }
         break;
       }

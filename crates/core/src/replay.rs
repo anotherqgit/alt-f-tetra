@@ -252,10 +252,15 @@ impl Replay {
                         .unwrap_or(InputFrame::EMPTY);
                     let events = states[p].step(frame);
                     for ev in events {
-                        if let SimEvent::LinesCleared { attack_sent, .. } = ev {
-                            if attack_sent > 0 {
-                                outgoing_attacks.push((p, attack_sent));
-                            }
+                        let atk = match ev {
+                            SimEvent::LinesCleared { attack_sent, .. }
+                            | SimEvent::CircuitRailgun { attack_sent, .. }
+                            | SimEvent::CrossColumnCleared { attack_sent, .. }
+                            | SimEvent::ArrangementCompleted { attack_sent, .. } => attack_sent,
+                            _ => 0,
+                        };
+                        if atk > 0 {
+                            outgoing_attacks.push((p, atk));
                         }
                     }
                 }

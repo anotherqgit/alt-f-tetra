@@ -253,41 +253,41 @@ export function verifyPuzzleBuildable(puzzle: PuzzleDef): PuzzleBuildabilityRepo
   if (puzzle.limitedQueue && puzzle.targetSpins && puzzle.fixedQueue.length < puzzle.targetSpins) {
     return { buildable: false, reason: "Queue shorter than required spins", verifiedSteps: 0 };
   }
-  // Verify queue can be reordered to solutionOrder via 1 Hold slot (if both present)
-  if (puzzle.solutionOrder && puzzle.solutionOrder.length > 0 && puzzle.fixedQueue.length >= puzzle.solutionOrder.length) {
-    const q = [...puzzle.fixedQueue];
-    let hold: string | null = null;
-    let qIdx = 0;
-    let ok = true;
-    for (const needed of puzzle.solutionOrder) {
-      if (qIdx < q.length && q[qIdx] === needed) {
-        qIdx++;
-      } else if (puzzle.allowHold && hold === needed) {
-        hold = qIdx < q.length ? q[qIdx++] : null;
-      } else if (puzzle.allowHold && hold === null && qIdx + 1 < q.length && q[qIdx + 1] === needed) {
-        hold = q[qIdx];
-        qIdx += 2;
-      } else if (puzzle.allowHold) {
-        // Check if needed is next after holding current
-        if (qIdx < q.length) {
-          const cur = q[qIdx++];
-          if (hold === null && qIdx < q.length && q[qIdx] === needed) {
-            hold = cur;
-            qIdx++;
-          } else {
-            ok = false;
-            break;
-          }
-        } else {
-          ok = false;
-          break;
-        }
-      } else {
-        ok = false;
-        break;
-      }
+  // Verify queue can be reordered to solutionOrder via 1 Hold slot (BFS over exact hold state)
+  if (puzzle.solutionOrder && puzzle.solutionOrder.length > 0) {
+    if (puzzle.fixedQueue.length < puzzle.solutionOrder.length) {
+      return { buildable: false, reason: "Queue shorter than solutionOrder", verifiedSteps: 0 };
     }
-    if (!ok) {
+    const q = puzzle.fixedQueue;
+    const target = puzzle.solutionOrder;
+    const visited = new Set<string>();
+    const dfs = (step: number, qIdx: number, hold: string | null): boolean => {
+      if (step >= target.length) return true;
+      const key = `${step}|${qIdx}|${hold ?? "_"}`;
+      if (visited.has(key)) return false;
+      visited.add(key);
+      const needed = target[step];
+      // Option 1: Place current front piece directly
+      if (qIdx < q.length && q[qIdx] === needed) {
+        if (dfs(step + 1, qIdx + 1, hold)) return true;
+      }
+      // Option 2: Hold current front piece (if Hold enabled)
+      if (puzzle.allowHold && qIdx < q.length) {
+        if (hold === null) {
+          if (qIdx + 1 < q.length && q[qIdx + 1] === needed) {
+            if (dfs(step + 1, qIdx + 2, q[qIdx])) return true;
+          }
+        } else if (hold === needed) {
+          if (dfs(step + 1, qIdx + 1, q[qIdx])) return true;
+        }
+      }
+      // Option 3: Use held piece when queue is exhausted
+      if (puzzle.allowHold && qIdx >= q.length && hold === needed) {
+        if (dfs(step + 1, qIdx, null)) return true;
+      }
+      return false;
+    };
+    if (!dfs(0, 0, null)) {
       return { buildable: false, reason: "Queue order not reachable with current Hold setting", verifiedSteps: 0 };
     }
   }
@@ -790,10 +790,11 @@ export function buildPuzzlePlayConfig(puzzle: PuzzleDef): {
     cascade_gravity: Boolean(puzzle.cascadeGravity),
     arrangement_mode: Boolean(puzzle.arrangementMode),
   };
+  const safeTargetLines = Math.max(1, puzzle.targetLines || 1);
   rs.win_condition =
     puzzle.category === "downstack" || puzzle.category === "bomb" || puzzle.category === "armored"
-      ? { type: "cheese_race", target_garbage_lines: puzzle.targetLines }
-      : { type: "sprint_lines", target_lines: puzzle.targetLines };
+      ? { type: "cheese_race", target_garbage_lines: safeTargetLines }
+      : { type: "sprint_lines", target_lines: safeTargetLines };
 
   return {
     ruleset: rs,

@@ -157,3 +157,14 @@ fn gameplay_2_3_4_5_6_7_8_all_deterministic() {
     assert_eq!(gs_nex.nexus_stamp_cell(3, 0), 4);
     assert_eq!(gs_nex.nexus_well.detonations, 1);
 }
+
+
+#[test]
+fn bot_bfs_full_physics_pathfinder_finds_exact_placements() {
+    use alt_f_tetra_core::bfs_reachable_placements;
+    let rs = standard_ruleset();
+    let gs = GameState::new(rs, [11u8; 32]).unwrap();
+    let placements = bfs_reachable_placements(&gs, 1024);
+    assert!(placements.len() >= 10);
+    assert!(placements.iter().all(|p| !p.input_path.is_empty()));
+}

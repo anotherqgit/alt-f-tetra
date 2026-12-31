@@ -90,21 +90,29 @@
               <h2>REPLAYS</h2>
               <p>Watch saved games, multi-round versus sets, and 105 advanced stats.</p>
             </button>
+
+            <button class="menu-card" id="btn-menu-coach-lab">
+              <span class="menu-tag">16 AI &amp; COACH TOOLS</span>
+              <h2>BOT &amp; COACH LAB</h2>
+              <p>Rust BFS, POMDP 7-Bag, Co-Pilot, Blind-Spot Heatmap, Evo Foundry &amp; Debrief.</p>
+            </button>
           </div>
 
           <footer class="menu-footer">
             <span>Music by Kevin MacLeod (incompetech.com) · CC BY 4.0</span>
-            <div class="btn-row" style="margin:0">
+            <div class="btn-row" style="margin:0;flex-wrap:wrap">
+              <button class="btn btn-sm primary" id="btn-menu-palette">⌘K Command Palette</button>
+              <button class="btn btn-sm" id="btn-menu-orbital">⚙ Live Theme Drawer</button>
               <button class="btn btn-sm" id="btn-about-game">About Game</button>
             </div>
           </footer>
           <!-- Mobile Menu Touch Navigation Bar (shown when mobile touch controls enabled) -->
           <nav class="menu-touch-nav" id="menu-touch-nav" style="display:none">
-            <button class="btn btn-sm" data-goto="modes">Play</button>
+            <button class="btn btn-sm" data-goto="modes">Solo / Play</button>
             <button class="btn btn-sm" data-goto="campaign">Campaign</button>
-            <button class="btn btn-sm" data-goto="quickplay">Tower</button>
-            <button class="btn btn-sm" data-goto="multiplayer">MP</button>
-            <button class="btn btn-sm" data-goto="training">Puzzles</button>
+            <button class="btn btn-sm" data-goto="quickplay">Quickplay</button>
+            <button class="btn btn-sm" data-goto="multiplayer">Multiplayer</button>
+            <button class="btn btn-sm" data-goto="training">Training</button>
             <button class="btn btn-sm" data-goto="config">Settings</button>
           </nav>
         </div>
@@ -457,6 +465,21 @@
                 <button id="btn-fp-redo" class="btn btn-sm">Redo</button>
                 <button id="btn-fp-clear" class="btn btn-sm">Clear</button>
                 <button id="btn-fp-save-replay" class="btn btn-sm" title="Save Replay">Save</button>
+              </div>
+              <div style="margin:6px 0;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.65);border:1px solid var(--border)">
+                <div class="btn-row" style="margin:0 0 4px 0;align-items:center">
+                  <button id="btn-fp-autoplay" class="btn btn-sm" style="flex:1">Bot Autoplay: OFF</button>
+                  <select id="fp-autoplay-style" style="font-size:10px;padding:3px;width:84px">
+                    <option value="bestbot">BestBot</option>
+                    <option value="infds">InfDS</option>
+                    <option value="allspin">All-Spin</option>
+                    <option value="quad">Quad</option>
+                  </select>
+                </div>
+                <label class="field" style="margin:0;font-size:11px">
+                  <span>Autoplay Speed: <strong id="val-fp-autoplay-pps">2.5 PPS</strong></span>
+                  <input type="range" id="fp-autoplay-pps" min="5" max="100" value="25" />
+                </label>
               </div>
 
               <!-- 1. BOARD, PAINT & SAVE STATES -->
@@ -933,7 +956,7 @@
       </section>
 
       <!-- 4. CONQUERING PLANETS CAMPAIGN (3 Galaxies: Easy A-Rank, Normal S+/SS, Expert X/X+ + Hyperion Star) -->
-      <section class="screen" id="tab-campaign">
+      <section class="screen screen-scroll" id="tab-campaign">
         <div class="screen-shell">
           <header class="screen-header">
             <button class="btn btn-sm" data-goto="menu">← Menu</button>
@@ -944,7 +967,7 @@
               <button class="btn btn-sm" id="btn-pack-expert" title="X: Grandmaster (~3.0–4.5+ PPS)">X</button>
               <button class="btn btn-sm" id="btn-camp-unlock-all" title="Unlock all campaign worlds & regions">Unlock All</button>
               <button class="btn btn-sm primary" id="btn-camp-next-unconquered" title="Jump directly to the next unconquered region">Next Unconquered →</button>
-              <span class="pill" id="campaign-total-stars">0 / 101 Worlds · ★ 0</span>
+              <span class="pill" id="campaign-total-stars">0 / 300 Worlds · ★ 0</span>
             </div>
           </header>
 
@@ -997,11 +1020,59 @@
               <p class="status-msg" id="cd-brief"></p>
               <div class="mono-sm" id="cd-stars" style="margin-top:4px"></div>
             </div>
-            <div class="btn-row" style="margin:0;gap:6px">
+            <div class="btn-row" style="margin:0;gap:6px;flex-wrap:wrap">
+              <button class="btn btn-sm" id="btn-cd-expedition" title="3-Act Planetary Landing Expedition">3-Act Expedition</button>
               <button class="btn btn-sm" id="btn-cd-practice" title="Practice this mission at 0.75x speed with no fail rule">Practice (0.75×)</button>
               <button class="btn primary" id="btn-cd-start">Deploy</button>
             </div>
           </div>
+
+          <!-- Campaign Mega-Update Hub: Fractured Realities, Rival Factions, VM Relics, Echo Nemesis, Supply Drops, Signal Decryption & Dyson Sphere -->
+          <details class="card campaign-mega-hub" id="campaign-mega-hub" open>
+            <summary style="cursor:pointer;font-weight:700;display:flex;justify-content:space-between;align-items:center">
+              <span>Galactic Command · Realities, Factions, VM Relics &amp; Hyperion Dyson Sphere</span>
+              <span class="mono-sm" id="mega-reality-badge">REALITY: NEWTONIAN</span>
+            </summary>
+            <div class="mega-hub-grid">
+              <div class="mega-box">
+                <h4>1. Fractured Timeline Realities</h4>
+                <div class="btn-row" style="margin:4px 0;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm primary" data-mega-reality="newtonian">Newtonian Sector</button>
+                  <button type="button" class="btn btn-sm" data-mega-reality="rift">Non-Euclidean Rift</button>
+                  <button type="button" class="btn btn-sm" data-mega-reality="singularity">Entropy Singularity</button>
+                </div>
+                <div class="btn-row" style="margin:6px 0 0 0;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm" id="btn-mega-harvest">Harvest Selected World (+Relic Power)</button>
+                  <span class="mono-sm" id="mega-harvest-status">0 harvested</span>
+                </div>
+              </div>
+
+              <div class="mega-box">
+                <h4>2. Living Rival AI Factions</h4>
+                <div id="mega-factions-list" class="mono-sm" style="display:flex;flex-direction:column;gap:4px"></div>
+              </div>
+
+              <div class="mega-box">
+                <h4>3. Campaign VM Relic Deck (Max 3)</h4>
+                <div id="mega-relics-list" style="display:flex;flex-wrap:wrap;gap:5px"></div>
+              </div>
+
+              <div class="mega-box">
+                <h4>4. Special Operations &amp; Endgame</h4>
+                <div class="btn-row" style="margin:4px 0;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm primary" id="btn-mega-nemesis">Echo Nemesis Boss</button>
+                  <button type="button" class="btn btn-sm" id="btn-mega-decrypt">Decrypt Signal Puzzle</button>
+                  <button type="button" class="btn btn-sm primary" id="btn-mega-dyson">Dyson Sphere Ring #<span id="mega-dyson-ring">1</span></button>
+                </div>
+                <div class="btn-row" style="margin:6px 0 0 0;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm" id="btn-mega-send-drop">Send Supply Drop</button>
+                  <input id="mega-drop-input" placeholder="Paste DROP-... code" style="flex:1;min-width:120px;padding:3px 6px;font-size:11px" />
+                  <button type="button" class="btn btn-sm" id="btn-mega-claim-drop">Claim</button>
+                </div>
+                <p class="status-msg mono-sm" id="mega-lore-status" style="margin:6px 0 0 0">Lore Decrypted: 0 / 5</p>
+              </div>
+            </div>
+          </details>
         </div>
       </section>
 
@@ -1184,7 +1255,7 @@
                       <option value="manual">Manual (Click Player)</option>
                     </select>
                   </label>
-                  <label class="field"><span>Rollback Delay (frames)</span><input type="number" id="mp-rollback-delay" min="0" max="4" value="2" /></label>
+                  <label class="field"><span>Rollback Delay (frames): <strong id="val-mp-rollback">2f</strong></span><input type="number" id="mp-rollback-delay" min="0" max="4" value="2" /></label>
                   <label class="field checkbox">
                     <input type="checkbox" id="mp-cfg-spectator" />
                     <span>Spectator Mode</span>
@@ -1745,6 +1816,16 @@
                   <span>Music Volume</span>
                   <input type="range" id="bgm-vol" min="0" max="100" value="35" />
                 </label>
+                <label class="field" style="margin:8px 0 0 0">
+                  <span>Default Music Frequency</span>
+                  <select id="bgm-frequency">
+                    <option value="disable">Disable</option>
+                    <option value="less_frequent">Less Frequent</option>
+                    <option value="regular" selected>Regular</option>
+                    <option value="frequent">Frequent</option>
+                    <option value="very_frequent">Very Frequent</option>
+                  </select>
+                </label>
                 <p class="status-msg" style="margin:6px 0 0 0">Set each song's play frequency directly in the list below.</p>
               </div>
               <div id="music-playlist" class="stack-list" style="margin-top:10px"></div>
@@ -1880,6 +1961,7 @@
                 <label class="field checkbox"><input type="checkbox" id="opt-pro-haptic" checked /><span>Gamepad Haptic Pulse on Spin / Clear / Garbage</span></label>
                 <label class="field checkbox"><input type="checkbox" id="opt-pro-semantic" /><span>Colorblind Semantic Shape-Pattern Overlays</span></label>
                 <label class="field checkbox"><input type="checkbox" id="opt-pro-tunnel" checked /><span>Adaptive Tunnel-Vision Stress UI (High Stack Focus)</span></label>
+                <label class="field checkbox"><input type="checkbox" id="opt-pro-auto-profile" /><span>Auto-Switch Handling Profile Per Ruleset</span></label>
                 <label class="field checkbox"><input type="checkbox" id="opt-pro-tournament" /><span>Tournament Lock (Hide Experimental HUD Overlays)</span></label>
                 <div class="btn-row" style="margin:8px 0 4px 0;flex-wrap:wrap">
                   <button type="button" class="btn btn-sm" id="btn-pro-diag">Run Latency &amp; GPU Diagnostics</button>
@@ -1922,6 +2004,7 @@
             </div>
             <div class="btn-row" style="margin-top: 12px;flex-wrap:wrap;align-items:center">
               <button id="btn-replay-watch" class="btn primary" disabled>Watch Replay</button>
+              <button id="btn-replay-zk-prove" class="btn btn-sm" disabled title="Generate & verify cryptographic ZK Execution Receipt for loaded replay">Prove &amp; Verify ZK Receipt</button>
               <label class="field" style="display:inline-flex;flex-direction:row;align-items:center;gap:6px;margin:0">
                 <span>Speed</span>
                 <select id="replay-speed">

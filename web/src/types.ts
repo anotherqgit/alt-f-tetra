@@ -292,6 +292,11 @@ export interface SimEvent {
   target_x?: number;
   target_y?: number;
   target_rot?: number;
+  islands?: number;
+  mode?: number;
+  strength?: number;
+  bonus_attack?: number;
+  fuel_used?: number;
 }
 
 export interface StarCriteria {

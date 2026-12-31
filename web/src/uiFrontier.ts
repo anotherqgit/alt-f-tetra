@@ -88,12 +88,14 @@ export class FrontierUiController {
   private tacticalBarEl: HTMLDivElement | null = null;
   private dagEl: HTMLDivElement | null = null;
   private vmModalEl: HTMLDivElement | null = null;
+  private coachLabEl: HTMLDivElement | null = null;
   private lastOddsTick = -999;
   private lastOdds: MonteCarloOdds | null = null;
   private tunnelVisionEnabled = true;
   private onNexusStamp: ((mx: number, my: number) => void) | null = null;
   private onDagCheckout: ((tick: number) => void) | null = null;
   private onTacticalAction: ((action: string) => void) | null = null;
+  private onOpenCoachLab: (() => void) | null = null;
 
   public mount(
     actions: CommandPaletteAction[],
@@ -101,12 +103,14 @@ export class FrontierUiController {
       onNexusStamp?: (mx: number, my: number) => void;
       onDagCheckout?: (tick: number) => void;
       onTacticalAction?: (action: string) => void;
+      onOpenCoachLab?: () => void;
     }
   ): void {
     this.actions = actions;
     this.onNexusStamp = hooks?.onNexusStamp ?? null;
     this.onDagCheckout = hooks?.onDagCheckout ?? null;
     this.onTacticalAction = hooks?.onTacticalAction ?? null;
+    this.onOpenCoachLab = hooks?.onOpenCoachLab ?? null;
     this.ensureHudStrip();
     this.ensureCommandPalette();
     this.ensureNexusPip();
@@ -116,10 +120,34 @@ export class FrontierUiController {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         this.toggleCommandPalette();
-      } else if (e.key === "Escape" && this.paletteEl?.classList.contains("open")) {
-        this.closeCommandPalette();
+      } else if (e.key === "Escape") {
+        if (this.paletteEl?.classList.contains("open")) {
+          e.preventDefault();
+          this.closeCommandPalette();
+        } else if (this.dagEl?.classList.contains("open")) {
+          e.preventDefault();
+          this.dagEl.classList.remove("open");
+        } else if (this.vmModalEl?.classList.contains("open")) {
+          e.preventDefault();
+          this.vmModalEl.classList.remove("open");
+        } else if (this.coachLabEl?.classList.contains("open")) {
+          e.preventDefault();
+          this.coachLabEl.classList.remove("open");
+        }
       }
     });
+  }
+
+  public setPlayContext(inPlayTab: boolean): void {
+    const locked = document.body.classList.contains("tournament-locked");
+    if (this.hudStripEl) {
+      this.hudStripEl.style.display = inPlayTab && !locked ? "flex" : "none";
+    }
+    if (!inPlayTab || locked) {
+      this.tacticalBarEl?.classList.add("hidden");
+      this.nexusPipEl?.classList.add("hidden");
+      document.body.classList.remove("frontier-tunnel-vision");
+    }
   }
 
   public registerAction(action: CommandPaletteAction): void {
@@ -200,11 +228,13 @@ export class FrontierUiController {
       );
     }
     if (snap.piece_economy && snap.piece_economy.prices.length > 0 && (snap.piece_economy.credits > 0 || snap.piece_economy.short_contracts.length > 0)) {
-      btns.push(
-        `<button type="button" class="fh-btn" data-tac="econ-buy-i">Buy I (${snap.piece_economy.prices[0] ?? 100})</button>`,
-        `<button type="button" class="fh-btn" data-tac="econ-buy-t">Buy T (${snap.piece_economy.prices[2] ?? 100})</button>`,
-        `<button type="button" class="fh-btn primary" data-tac="econ-short">Short-Sell (+120)</button>`
-      );
+      const pieceNames = ["I", "O", "T", "S", "Z", "J", "L"];
+      for (let i = 0; i < Math.min(7, snap.piece_economy.prices.length); i++) {
+        btns.push(
+          `<button type="button" class="fh-btn" data-tac="econ-buy-${i}">Buy ${pieceNames[i]} (${snap.piece_economy.prices[i] ?? 100})</button>`
+        );
+      }
+      btns.push(`<button type="button" class="fh-btn primary" data-tac="econ-short">Short-Sell (+120)</button>`);
     }
     if (infoWarfareEnabled || snap.ew_mode_active || (snap.ew_spoof_ticks ?? 0) > 0 || (snap.ew_scramble_ticks ?? 0) > 0) {
       btns.push(
@@ -231,14 +261,17 @@ export class FrontierUiController {
     const el = document.createElement("div");
     el.id = "frontier-hud-strip";
     el.className = "frontier-hud-strip";
+    el.style.display = "none";
     el.innerHTML = `
       <span class="fh-pill" id="fh-odds">ODDS: --</span>
       <span class="fh-pill" id="fh-parity">PARITY: 0</span>
       <span class="fh-pill" id="fh-dna">DNA: --</span>
+      <button type="button" class="fh-btn" id="fh-lab-btn" title="Open Bot & Coach Lab (All 16 AI Tools)">Coach Lab</button>
       <button type="button" class="fh-btn" id="fh-cmd-btn" title="Open Command Palette (Ctrl+K)">⌘K Palette</button>
     `;
     document.body.appendChild(el);
     el.querySelector("#fh-cmd-btn")?.addEventListener("click", () => this.toggleCommandPalette());
+    el.querySelector("#fh-lab-btn")?.addEventListener("click", () => this.onOpenCoachLab?.());
     this.hudStripEl = el;
   }
 
@@ -313,6 +346,9 @@ export class FrontierUiController {
     if (!this.dagEl) {
       this.dagEl = document.createElement("div");
       this.dagEl.className = "frontier-modal";
+      this.dagEl.addEventListener("click", (e) => {
+        if (e.target === this.dagEl) this.dagEl?.classList.remove("open");
+      });
       document.body.appendChild(this.dagEl);
     }
     const recent = nodes.slice(-24);
@@ -354,6 +390,9 @@ export class FrontierUiController {
     if (!this.vmModalEl) {
       this.vmModalEl = document.createElement("div");
       this.vmModalEl.className = "frontier-modal";
+      this.vmModalEl.addEventListener("click", (e) => {
+        if (e.target === this.vmModalEl) this.vmModalEl?.classList.remove("open");
+      });
       document.body.appendChild(this.vmModalEl);
     }
     this.vmModalEl.innerHTML = `
@@ -398,7 +437,7 @@ export class FrontierUiController {
         <pre id="vm-preview" class="vm-code-preview"></pre>
         <div class="frontier-modal-actions">
           <span id="vm-fuel-badge" class="fh-pill">FUEL: 6 / 64</span>
-          <button type="button" class="fh-btn primary" id="vm-compile-apply">Compile & Copy Program JSON</button>
+          <button type="button" class="fh-btn primary" id="vm-compile-apply">Compile &amp; Apply to Active Ruleset</button>
         </div>
       </div>
     `;
@@ -442,6 +481,55 @@ export class FrontierUiController {
       this.vmModalEl?.classList.remove("open");
     });
     this.vmModalEl.classList.add("open");
+  }
+
+  /** Interactive Bot & Coach Lab Modal surfacing all 16 Bot & Coach Engine tools. */
+  public openCoachLabModal(
+    sections: Array<{ title: string; summary: string; actionLabel?: string; onAction?: () => void }>
+  ): void {
+    if (!this.coachLabEl) {
+      this.coachLabEl = document.createElement("div");
+      this.coachLabEl.className = "frontier-modal";
+      this.coachLabEl.addEventListener("click", (e) => {
+        if (e.target === this.coachLabEl) this.coachLabEl?.classList.remove("open");
+      });
+      document.body.appendChild(this.coachLabEl);
+    }
+    this.coachLabEl.innerHTML = `
+      <div class="frontier-modal-card" style="width:min(760px,95vw)">
+        <div class="frontier-modal-head">
+          <h3>Bot &amp; Coach Engine Lab (16 Live AI Tools)</h3>
+          <button type="button" class="fh-btn" id="lab-close">Close</button>
+        </div>
+        <div class="mega-hub-grid" id="lab-sections-grid"></div>
+      </div>
+    `;
+    this.coachLabEl.querySelector("#lab-close")?.addEventListener("click", () => {
+      this.coachLabEl?.classList.remove("open");
+    });
+    const grid = this.coachLabEl.querySelector("#lab-sections-grid")!;
+    for (const sec of sections) {
+      const box = document.createElement("div");
+      box.className = "mega-box";
+      const h4 = document.createElement("h4");
+      h4.textContent = sec.title;
+      const p = document.createElement("p");
+      p.className = "mono-sm";
+      p.style.margin = "0 0 6px 0";
+      p.style.lineHeight = "1.4";
+      p.textContent = sec.summary;
+      box.append(h4, p);
+      if (sec.actionLabel && sec.onAction) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "fh-btn primary";
+        btn.textContent = sec.actionLabel;
+        btn.onclick = () => sec.onAction?.();
+        box.appendChild(btn);
+      }
+      grid.appendChild(box);
+    }
+    this.coachLabEl.classList.add("open");
   }
 
   // 6. Command-Palette OS (Ctrl+K / Cmd+K)

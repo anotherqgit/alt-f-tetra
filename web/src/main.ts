@@ -34,7 +34,7 @@ import { MultiplayerController } from "./multiplayer";
 import { musicPlayer, type MusicFrequency } from "./music";
 import { assetPacks } from "./packs";
 import { decodeFumen } from "./fumen";
-import { evaluateMoveWithEngineCoach, findBestEngineMove, type EngineBotProfile } from "./botEngine";
+import { buildBotInputSequence, evaluateMoveWithEngineCoach, findBestEngineMove, type EngineBotProfile } from "./botEngine";
 import { gameplayFx, type FxMode } from "./fxEngine";
 import {
   OPENER_DEFS,
@@ -58,7 +58,11 @@ import {
 } from "./replayStore";
 import { pickRandomSplash } from "./splashes";
 import { TouchControlsOverlay } from "./touchControls";
-import { UIEngineController, uiToast } from "./uiEngine";
+import { UIEngineController, uiPrompt, uiToast } from "./uiEngine";
+import { botWorkerClient } from "./botWorkerClient";
+import { generatePuzzleAsync } from "./simWorker";
+import { readBoardCellsZeroCopy } from "./wasmZeroCopy";
+import { WebGL2BoardRenderer } from "./webglRenderer";
 import { webGpuSim } from "./webgpuSim";
 import { gossipMesh } from "./gossipMesh";
 import { psychoAudio } from "./psychoAudio";
@@ -67,6 +71,40 @@ import { frontierUi } from "./uiFrontier";
 import { proSettings } from "./settingsPro";
 import { BOT_PROFILE_MANIFEST, uiOverhaul } from "./uiOverhaul";
 import { gpuSdfBoard } from "./gpuBoardEngine";
+import {
+  analyzeCounterfactualRegret,
+  buildMistakeCurriculum,
+  evaluateDualBoardExpectimax,
+  evaluateNnueBitboard,
+  fitStyleTransferClone,
+  inferUnknownBagBelief,
+  recommendHumanBandwidthMove,
+} from "./botFrontier";
+import {
+  blindSpotTracker,
+  buildSocraticDebrief,
+  computeBluffStrategy,
+  copilotController,
+  discoverTopologicalMotifs,
+  rankMovesByApmPerMs,
+  runEvoTournamentFoundry,
+  solveGarbageWaveResonance,
+} from "./botCoachUltra";
+import {
+  applyMegaCampaignModifiers,
+  buildDysonSphereRing,
+  buildEchoNemesisEncounter,
+  buildExpeditionActConfig,
+  buildSignalDecryptionMission,
+  CAMPAIGN_RELICS,
+  computeRivalFactions,
+  decodeSupplyDropCode,
+  encodeSupplyDropCode,
+  loadCampaignMegaState,
+  LORE_FRAGMENTS,
+  saveCampaignMegaState,
+  type RealityId,
+} from "./campaignMega";
 import {
   adaptSentinelToDna,
   applyBossPhaseTopology,
@@ -96,6 +134,13 @@ import {
   uiOverhaul,
   gpuSdfBoard,
   BOT_PROFILE_MANIFEST,
+  evaluateDualBoardExpectimax,
+  inferUnknownBagBelief,
+  analyzeCounterfactualRegret,
+  recommendHumanBandwidthMove,
+  fitStyleTransferClone,
+  buildMistakeCurriculum,
+  evaluateNnueBitboard,
   synthesizeConstraintPuzzle,
   evolveDarwinianRuleset,
   proveReplayZk,
@@ -115,6 +160,7 @@ void webGpuSim.init();
 window.addEventListener("keydown", () => kinematicsTracker.recordKeyInput(), { passive: true });
 import {
   buildPuzzlePlayConfig,
+  DEFAULT_PUZZLE_GEN_OPTIONS,
   dailyPuzzleSeedNum,
   decodePuzzleShareCode,
   encodePuzzleShareCode,
@@ -332,6 +378,11 @@ class AltFTetraApp {
   private fpTimeScale = 1.0;
   private fpInvisPeekUntil = 0;
   private fpMetronomePps = 0;
+  private fpAutoplayEnabled = false;
+  private fpAutoplayStyle: EngineBotProfile = "bestbot";
+  private fpAutoplayPps = 2.5;
+  private fpAutoplayQueue: number[] = [];
+  private fpAutoplayCooldown = 0;
   private fpMetronomeAccMs = 0;
   private fpLastInputBits = 0;
   private fpEvHistory: number[] = [];
@@ -878,11 +929,11 @@ class AltFTetraApp {
     });
 
     document.getElementById("btn-mp-import-ruleset")?.addEventListener("click", async () => {
-      const raw = window.prompt("Paste a Ruleset Share Link (#rsz=...) or raw Ruleset JSON:");
+      const raw = await uiPrompt("Paste a Ruleset Share Link (#rsz=...) or raw Ruleset JSON:");
       if (!raw?.trim()) return;
       const jsonStr = await parseRulesetLinkOrJson(raw.trim());
       if (!jsonStr) {
-        window.alert("Could not parse ruleset link or JSON.");
+        uiToast.show("Could not parse ruleset link or JSON.", "warn");
         return;
       }
       const parsed = JSON.parse(jsonStr) as Ruleset;
@@ -1192,6 +1243,8 @@ class AltFTetraApp {
     this.activeTab = target;
     this.uiEngine?.recordNavigation(target);
     this.touchControls?.setVisibleForPlay(target === "play");
+    frontierUi.setPlayContext(target === "play");
+    uiOverhaul.setPlayContext(target === "play");
     this.escHoldStart = null;
     this.towerResetHoldStart = null;
     if (target === "menu") {
@@ -1204,9 +1257,9 @@ class AltFTetraApp {
       s.classList.toggle("active", s.id === `tab-${target}`);
     });
 
-    // Keep shareable URL hash in sync (without clobbering #rsz= ruleset links)
+    // Keep shareable URL hash in sync (without clobbering #rsz=/#cfg= links or history.state)
     const curHash = window.location.hash || "";
-    if (!curHash.startsWith("#rs=") && !curHash.startsWith("#rsz=")) {
+    if (!curHash.startsWith("#rs=") && !curHash.startsWith("#rsz=") && !curHash.startsWith("#cfg=")) {
       const nextHash =
         target === "play" && this.isFreePlay
           ? "#free-play"
@@ -1216,7 +1269,11 @@ class AltFTetraApp {
               ? `#${target}`
               : curHash;
       if (nextHash !== curHash) {
-        window.history.replaceState(null, "", nextHash || window.location.pathname + window.location.search);
+        window.history.replaceState(
+          window.history.state,
+          "",
+          nextHash || window.location.pathname + window.location.search
+        );
       }
     }
 
@@ -1332,6 +1389,8 @@ class AltFTetraApp {
     this.fpBotGhostCacheKey = "";
     this.fpUndoStack = [];
     this.fpRedoStack = [];
+    this.fpAutoplayQueue = [];
+    this.fpAutoplayCooldown = 0;
     if (this.isFreePlay) {
       if (this.fpFrozenQueue && this.fpFrozenQueue.length > 0) {
         this.game.set_queue_json(JSON.stringify(this.fpFrozenQueue));
@@ -1545,6 +1604,29 @@ class AltFTetraApp {
         this.switchTab(el.dataset.goto!);
       });
     });
+  }
+
+  private expeditionPlanet: string | null = null;
+  private expeditionAct: 0 | 1 | 2 | 3 = 0;
+  private activeDysonRing = 0;
+  private activeDecryptLore: string | null = null;
+
+  public startCustomCampaignScenario(
+    ruleset: Ruleset,
+    scenario: ScenarioConfig | null,
+    label: string,
+    opts?: { expeditionPlanet?: string; expeditionAct?: 1 | 2 | 3; dysonRing?: number; decryptLore?: string }
+  ): void {
+    this.clearAllModeFlags();
+    this.returnTab = "campaign";
+    this.expeditionPlanet = opts?.expeditionPlanet ?? null;
+    this.expeditionAct = opts?.expeditionAct ?? 0;
+    this.activeDysonRing = opts?.dysonRing ?? 0;
+    this.activeDecryptLore = opts?.decryptLore ?? null;
+    this.setChessTurnState(0, true);
+    this.resetMatch(randomSeedHex(), JSON.stringify(ruleset, null, 2), scenario, null, null, null);
+    this.switchTab("play");
+    this.showCallout(label);
   }
 
   public async launchSoloMode(modeId: SoloModeId): Promise<void> {
@@ -1956,6 +2038,27 @@ class AltFTetraApp {
       const lbl = document.getElementById("val-fp-metro");
       if (lbl) lbl.textContent = this.fpMetronomePps > 0 ? `${this.fpMetronomePps.toFixed(1)} PPS` : "Off";
     });
+    document.getElementById("btn-fp-autoplay")?.addEventListener("click", () => {
+      this.fpAutoplayEnabled = !this.fpAutoplayEnabled;
+      this.fpAutoplayQueue = [];
+      this.fpAutoplayCooldown = 0;
+      const btn = document.getElementById("btn-fp-autoplay");
+      if (btn) {
+        btn.textContent = `Bot Autoplay: ${this.fpAutoplayEnabled ? "ON" : "OFF"}`;
+        btn.classList.toggle("primary", this.fpAutoplayEnabled);
+      }
+      this.showCallout(this.fpAutoplayEnabled ? `AUTOPLAY: ${this.fpAutoplayStyle.toUpperCase()}` : "AUTOPLAY OFF");
+    });
+    document.getElementById("fp-autoplay-style")?.addEventListener("change", (e) => {
+      this.fpAutoplayStyle = ((e.target as HTMLSelectElement).value as EngineBotProfile) || "bestbot";
+      this.fpAutoplayQueue = [];
+    });
+    document.getElementById("fp-autoplay-pps")?.addEventListener("input", (e) => {
+      const raw = Number((e.target as HTMLInputElement).value) || 25;
+      this.fpAutoplayPps = Math.max(0.5, raw / 10);
+      const lbl = document.getElementById("val-fp-autoplay-pps");
+      if (lbl) lbl.textContent = `${this.fpAutoplayPps.toFixed(1)} PPS`;
+    });
     document.getElementById("btn-fp-invis-peek")?.addEventListener("click", () => {
       this.fpInvisPeekUntil = performance.now() + 650;
     });
@@ -2246,14 +2349,14 @@ class AltFTetraApp {
     if (chosenBag === "n-bag") {
       rs.randomizer = { type: "n-bag", n: randInt(1, 3) };
     } else if (chosenBag === "history_reroll") {
-      rs.randomizer = { type: "history_reroll", history_len: 4, max_rerolls: 4 };
+      rs.randomizer = { type: "history_reroll", history_len: 4, rerolls: 4 } as Ruleset["randomizer"];
     } else {
       rs.randomizer = { type: chosenBag } as Ruleset["randomizer"];
     }
 
     const kicks = [
       "srs", "srs_plus", "altrs", "ars", "srs_x", "asc", "dtet", "tgm3_ars",
-      "nintendo", "sega", "cultris2", "guideline_180", "tengen", "akira",
+      "nintendo", "sega", "cultris2", "guideline180", "tengen", "akira",
       "quantum_kick", "gravity_snap",
     ] as const;
     rs.rotation.kick_table = { type: pick([...kicks]) };
@@ -3125,7 +3228,7 @@ class AltFTetraApp {
   }
 
   private launchCampaignMission(mission: CampaignMission): void {
-    const rs = buildMissionRuleset(mission);
+    const rs = applyMegaCampaignModifiers(buildMissionRuleset(mission), loadCampaignMegaState());
     const sc = buildMissionScenarioWithConquest(mission, this.campaignProgress);
     this.clearAllModeFlags();
     this.returnTab = "campaign";
@@ -3539,13 +3642,33 @@ class AltFTetraApp {
     });
   }
 
+  private lastSocdDir: "left" | "right" = "right";
+
   private sampleRawInput(): RawInputState {
     const isDown = (action: KeyAction) =>
       this.keybinds[action].some((code) => this.pressedKeys.has(code)) ||
       Boolean(this.touchInput[action as keyof RawInputState]);
+    let left = isDown("left");
+    let right = isDown("right");
+    if (left && !right) this.lastSocdDir = "left";
+    else if (right && !left) this.lastSocdDir = "right";
+    else if (left && right) {
+      const socd = proSettings.state.socdMode;
+      if (socd === "neutral") {
+        left = false;
+        right = false;
+      } else if (socd === "first") {
+        left = this.lastSocdDir === "left";
+        right = this.lastSocdDir === "right";
+      } else {
+        // last-input-priority: favor opposite of the earlier-held direction
+        left = this.lastSocdDir === "right";
+        right = this.lastSocdDir === "left";
+      }
+    }
     return {
-      left: isDown("left"),
-      right: isDown("right"),
+      left,
+      right,
       soft_drop: isDown("soft_drop"),
       hard_drop: isDown("hard_drop"),
       rotate_cw: isDown("rotate_cw"),
@@ -4730,6 +4853,21 @@ class AltFTetraApp {
     const fileInput = document.getElementById("replay-file-input") as HTMLInputElement;
     const report = document.getElementById("replay-report")!;
     const watchBtn = document.getElementById("btn-replay-watch") as HTMLButtonElement;
+    const zkBtn = document.getElementById("btn-replay-zk-prove") as HTMLButtonElement | null;
+    zkBtn?.addEventListener("click", () => {
+      if (!this.loadedReplay) {
+        uiToast.show("Load a replay first to generate a ZK Execution Receipt.", "info");
+        return;
+      }
+      try {
+        const receipt = proveReplayZk(JSON.stringify(this.loadedReplay), 120);
+        const ok = verifyZkReceipt(receipt);
+        report.textContent += `\n\n[ZK RECEIPT ${ok ? "VERIFIED" : "INVALID"}] ${receipt.slice(0, 180)}...`;
+        uiToast.show(ok ? "ZK Execution Receipt proved & cryptographically verified!" : "ZK Receipt verification failed", ok ? "ok" : "warn");
+      } catch (err) {
+        uiToast.show(`ZK prove error: ${String(err)}`, "warn");
+      }
+    });
     const speedSel = document.getElementById("replay-speed") as HTMLSelectElement;
     const roundWrap = document.getElementById("replay-round-wrap");
     const roundSel = document.getElementById("replay-round-select") as HTMLSelectElement | null;
@@ -4868,6 +5006,7 @@ class AltFTetraApp {
         `\nPlayers (${r.players.length}): ${r.players.map((p) => p.callsign).join(", ")} · Length: ${pl.inputs.length} frames` +
         (pl.garbageByTick ? ` · Incoming Garbage Events: ${Object.keys(pl.garbageByTick).length}` : "");
       watchBtn.disabled = false;
+      if (zkBtn) zkBtn.disabled = false;
       renderAdvStats();
     };
 
@@ -5074,11 +5213,13 @@ class AltFTetraApp {
             (res.error ? `Reason: ${res.error}\n` : "") +
             JSON.stringify(res.player_stats, null, 2);
           watchBtn.disabled = false;
+          if (zkBtn) zkBtn.disabled = false;
           renderAdvStats();
         }
       } catch (err) {
         report.textContent = `Could not read replay: ${String(err)}`;
         watchBtn.disabled = true;
+        if (zkBtn) zkBtn.disabled = true;
       }
     };
 
@@ -5891,9 +6032,35 @@ class AltFTetraApp {
     let bits = 0;
     if (this.playbackMode && this.loadedReplay) {
       return this.stepSingleReplayFrame(false);
+    } else if (this.isFreePlay && this.fpAutoplayEnabled && !this.inMultiplayerMatch) {
+      if (this.fpAutoplayQueue.length === 0) {
+        if (this.fpAutoplayCooldown > 0) {
+          this.fpAutoplayCooldown--;
+        } else {
+          const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+          if (snap.active) {
+            const chosen = findBestEngineMove(snap, this.ruleset, this.fpAutoplayStyle);
+            if (chosen) {
+              this.fpAutoplayQueue = buildBotInputSequence(snap, this.ruleset, chosen);
+              const hz = Math.max(30, this.ruleset.tick_rate_hz || 60);
+              const ticksPerPiece = Math.max(1, Math.round(hz / Math.max(0.5, this.fpAutoplayPps)));
+              this.fpAutoplayCooldown = Math.max(0, ticksPerPiece - this.fpAutoplayQueue.length);
+            }
+          }
+        }
+      }
+      bits = this.fpAutoplayQueue.length > 0 ? this.fpAutoplayQueue.shift()! : 0;
+      this.fpLastInputBits = bits;
+      this.justSpawned = false;
+      this.recordedInputs.push(bits);
     } else {
       const raw = this.sampleRawInput();
       bits = this.translator.translate(JSON.stringify(raw), this.justSpawned);
+      // Co-Pilot Shared-Agency Training Wheels (Auto-Hold / Auto-Spin-Finish)
+      if (!this.inMultiplayerMatch && copilotController.mode !== "off") {
+        const cpSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+        bits |= copilotController.assistTick(cpSnap, this.ruleset);
+      }
       this.fpLastInputBits = bits;
       if (this.isFreePlay && (bits & (1 << 10))) {
         const noHold = (document.getElementById("fp-rule-nohold") as HTMLInputElement)?.checked ?? false;
@@ -5948,6 +6115,8 @@ class AltFTetraApp {
     for (const ev of events) {
       if (ev.type === "piece_locked") {
         kinematicsTracker.recordPieceLock();
+        const lockX = (ev as unknown as { x?: number }).x;
+        if (typeof lockX === "number") blindSpotTracker.recordColumnLock(lockX);
         proSettings.triggerHaptic(0.18, 22);
         this.translator.on_piece_lock();
         this.justSpawned = true;
@@ -5989,11 +6158,35 @@ class AltFTetraApp {
         }
       } else if (ev.type === "garbage_canceled") {
         if (this.isTowerRun && !this.playbackMode && (ev.lines ?? 0) >= 2 && this.towerFloor >= 3) {
+          const prevAlt = this.towerAltitude;
           this.towerAltitude += 6; // 50% climb speed nerf applied cleanly
           this.towerHype = Math.min(100, this.towerHype + 15);
+          const overtaken = checkSlipstreamOvertake(prevAlt, this.towerAltitude);
+          if (overtaken) {
+            this.towerAltitude += 4;
+            uiToast.show(`SLIPSTREAM OVERTAKE: Passed ${overtaken.callsign} (+4m bonus)!`, "ok");
+          }
+          const warpOffer = buildWarpGateOffer(this.towerFloor, loadTowerTech().shards);
+          if (warpOffer && Math.floor(prevAlt / 50) < Math.floor(this.towerAltitude / 50)) {
+            uiToast.show(`Warp Gate Available: ${warpOffer.modName} (${warpOffer.stakeShards} shards)`, "info");
+          }
           this.showCallout("GUARDIAN COUNTER! +6m");
           this.updateTowerHud();
         }
+      } else if (ev.type === "circuit_railgun") {
+        this.showCallout(`RAILGUN! +${ev.attack_sent ?? 3} ATK`);
+      } else if (ev.type === "cantilever_toppled") {
+        this.showCallout(`CANTILEVER TOPPLE ×${ev.islands ?? 1}!`);
+      } else if (ev.type === "cross_column_cleared") {
+        this.showCallout(`CROSS-COLUMN CLEAR +${ev.attack_sent ?? 3} ATK!`);
+      } else if (ev.type === "ew_pulse") {
+        const modeNames = ["", "SPOOF", "SCRAMBLE", "TROJAN"];
+        const m = Number(ev.mode ?? 1);
+        this.showCallout(`EW PULSE: ${modeNames[m] ?? "JAM"}!`);
+      } else if (ev.type === "vm_triggered") {
+        if ((ev.bonus_attack ?? 0) > 0) this.showCallout(`VM +${ev.bonus_attack} ATK`);
+      } else if (ev.type === "nexus_detonated") {
+        this.showCallout(`NEXUS DETONATION +${ev.bonus_attack ?? 6} ATK!`);
       } else if (ev.type === "boss_attack") {
         this.showCallout(`WAVE +${ev.lines ?? 0}`);
       } else if (ev.type === "boss_defeated") {
@@ -6023,6 +6216,21 @@ class AltFTetraApp {
         };
         this.showCallout(`FINESSE: ${seq.join(" → ")}`);
       } else if (ev.type === "lines_cleared") {
+        if (this.isFreePlay) {
+          const noSkim = (document.getElementById("fp-rule-noskim") as HTMLInputElement | null)?.checked ?? false;
+          const keepB2b = (document.getElementById("fp-rule-keepb2b") as HTMLInputElement | null)?.checked ?? false;
+          const isSpecial = (ev.count ?? 0) >= 4 || (ev.spin && ev.spin !== "none") || Boolean(ev.perfect_clear);
+          if (noSkim && !isSpecial) {
+            this.showCallout("DRILL FAULT: NO SKIM!");
+          }
+          if (keepB2b && (ev.b2b ?? 0) === 0 && !isSpecial) {
+            this.showCallout("DRILL FAULT: B2B BROKEN!");
+          }
+          const dirStyle = (document.getElementById("fp-director-style") as HTMLSelectElement | null)?.value;
+          if (dirStyle && dirStyle !== "none" && dirStyle !== "off") {
+            void botWorkerClient.findBestMoveAsync(JSON.parse(this.game.snapshot_json()) as RenderSnapshot, this.ruleset);
+          }
+        }
         if (!this.reducedMotion) {
           gameplayFx.onLineClear(120, 40, 280, 560, ev.count ?? 1, ev.attack_sent ?? 0);
           if (ev.spin && ev.spin !== "none") gameplayFx.onSpin(260, 460);
@@ -6854,6 +7062,31 @@ class AltFTetraApp {
             } else {
               this.openPostGameModal("TRY AGAIN", res.note, snap);
             }
+          } else if (this.expeditionPlanet && this.expeditionAct > 0 && this.expeditionAct < 3) {
+            const nextAct = (this.expeditionAct + 1) as 2 | 3;
+            const cfg = buildExpeditionActConfig(this.expeditionPlanet, nextAct, loadCampaignMegaState());
+            this.startCustomCampaignScenario(cfg.ruleset, cfg.scenario, cfg.label, {
+              expeditionPlanet: this.expeditionPlanet,
+              expeditionAct: nextAct,
+            });
+          } else if (this.activeDysonRing > 0) {
+            const st = loadCampaignMegaState();
+            st.dysonRing = Math.max(st.dysonRing, this.activeDysonRing + 1);
+            st.dysonBestHash = snap.state_hash;
+            saveCampaignMegaState(st);
+            const ringEl = document.getElementById("mega-dyson-ring");
+            if (ringEl) ringEl.textContent = String(st.dysonRing);
+            this.activeDysonRing = 0;
+            this.showCallout(`DYSON RING CONQUERED! NEXT: #${st.dysonRing}`);
+            this.openPostGameModal("DYSON RING CONQUERED", `Unlocked Hyperion Ring #${st.dysonRing}`, snap);
+          } else if (this.activeDecryptLore) {
+            const st = loadCampaignMegaState();
+            st.decryptedLoreCount = Math.min(LORE_FRAGMENTS.length, st.decryptedLoreCount + 1);
+            saveCampaignMegaState(st);
+            const lore = this.activeDecryptLore;
+            this.activeDecryptLore = null;
+            this.showCallout("SIGNAL DECRYPTED!");
+            this.openPostGameModal("SIGNAL DECRYPTED", lore, snap);
           } else if (this.isGridRun && this.gridRunWave < 10) {
             this.openGridRunDraft();
           } else {
@@ -6943,10 +7176,288 @@ app.start().then(() => {
     }
   };
   refreshGalacticBanners();
-  uiOverhaul.init((modeId) => void app.launchSoloMode(modeId));
+
+  // Wire all 8 Campaign Expansion Mega-Update controls in #campaign-mega-hub
+  const refreshMegaHub = () => {
+    const st = loadCampaignMegaState();
+    const prog = loadCampaignProgress();
+    const conqueredCount = Object.keys(prog).filter((k) => prog[k]?.cleared).length;
+
+    const rBadge = document.getElementById("mega-reality-badge");
+    if (rBadge) rBadge.textContent = `REALITY: ${st.activeReality.toUpperCase()}`;
+    document.querySelectorAll<HTMLButtonElement>("[data-mega-reality]").forEach((b) => {
+      b.classList.toggle("primary", b.dataset.megaReality === st.activeReality);
+    });
+
+    const hStat = document.getElementById("mega-harvest-status");
+    if (hStat) hStat.textContent = `${st.harvestedWorlds.length} harvested`;
+
+    const facEl = document.getElementById("mega-factions-list");
+    if (facEl) {
+      const factions = computeRivalFactions(conqueredCount);
+      facEl.innerHTML = factions
+        .map((f) => `<div><strong>${f.name}</strong> (${f.controlledNodes} worlds) · Siege: ${f.siegeTarget}</div>`)
+        .join("");
+    }
+
+    const relEl = document.getElementById("mega-relics-list");
+    if (relEl) {
+      relEl.innerHTML = "";
+      for (const r of CAMPAIGN_RELICS) {
+        const active = st.equippedRelics.includes(r.id);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `btn btn-sm ${active ? "primary" : ""}`;
+        btn.title = r.desc;
+        btn.textContent = `${active ? "✓ " : ""}${r.name}`;
+        btn.addEventListener("click", () => {
+          const cur = loadCampaignMegaState();
+          if (cur.equippedRelics.includes(r.id)) {
+            cur.equippedRelics = cur.equippedRelics.filter((id) => id !== r.id);
+          } else {
+            if (cur.equippedRelics.length >= 3) cur.equippedRelics.shift();
+            cur.equippedRelics.push(r.id);
+          }
+          saveCampaignMegaState(cur);
+          refreshMegaHub();
+          uiToast.show(`Relic Deck: ${cur.equippedRelics.length}/3 equipped`, "info");
+        });
+        relEl.appendChild(btn);
+      }
+    }
+
+    const ringEl = document.getElementById("mega-dyson-ring");
+    if (ringEl) ringEl.textContent = String(st.dysonRing);
+    const loreEl = document.getElementById("mega-lore-status");
+    if (loreEl) {
+      loreEl.textContent =
+        st.decryptedLoreCount > 0
+          ? `Lore Decrypted: ${st.decryptedLoreCount}/${LORE_FRAGMENTS.length} · Latest: ${LORE_FRAGMENTS[(st.decryptedLoreCount - 1) % LORE_FRAGMENTS.length]}`
+          : `Lore Decrypted: 0 / ${LORE_FRAGMENTS.length}`;
+    }
+  };
+  refreshMegaHub();
+
+  document.querySelectorAll<HTMLButtonElement>("[data-mega-reality]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const st = loadCampaignMegaState();
+      st.activeReality = (btn.dataset.megaReality as RealityId) || "newtonian";
+      saveCampaignMegaState(st);
+      refreshMegaHub();
+      uiToast.show(`Shifted timeline to ${st.activeReality.toUpperCase()} Reality`, "info");
+    });
+  });
+
+  document.getElementById("btn-mega-harvest")?.addEventListener("click", () => {
+    const pName = document.getElementById("cd-planet-name")?.textContent?.trim() || "TERRA-I";
+    const st = loadCampaignMegaState();
+    if (!st.harvestedWorlds.includes(pName)) {
+      st.harvestedWorlds.push(pName);
+      saveCampaignMegaState(st);
+      refreshMegaHub();
+      uiToast.show(`Harvested ${pName}! Sister world mutated in Rift Reality.`, "warn");
+    } else {
+      uiToast.show(`${pName} already harvested.`, "info");
+    }
+  });
+
+  document.getElementById("btn-cd-expedition")?.addEventListener("click", () => {
+    const pName = document.getElementById("cd-planet-name")?.textContent?.trim() || "TERRA-I";
+    const cfg = buildExpeditionActConfig(pName, 1, loadCampaignMegaState());
+    app.startCustomCampaignScenario(cfg.ruleset, cfg.scenario, cfg.label, {
+      expeditionPlanet: pName,
+      expeditionAct: 1,
+    });
+  });
+
+  document.getElementById("btn-mega-nemesis")?.addEventListener("click", () => {
+    const enc = buildEchoNemesisEncounter(loadCampaignMegaState());
+    app.startCustomCampaignScenario(enc.ruleset, enc.scenario, enc.label);
+  });
+
+  document.getElementById("btn-mega-decrypt")?.addEventListener("click", () => {
+    const st = loadCampaignMegaState();
+    const dec = buildSignalDecryptionMission(st.decryptedLoreCount);
+    app.startCustomCampaignScenario(dec.ruleset, dec.scenario, `SIGNAL DECRYPTION #${st.decryptedLoreCount + 1}`, {
+      decryptLore: dec.loreText,
+    });
+  });
+
+  document.getElementById("btn-mega-dyson")?.addEventListener("click", () => {
+    const st = loadCampaignMegaState();
+    const ringCfg = buildDysonSphereRing(st.dysonRing, st);
+    uiToast.show(`Ring #${st.dysonRing} · ${ringCfg.tierInfo.tier} (~${ringCfg.tierInfo.clearRatePct}% clear)`, "info");
+    app.startCustomCampaignScenario(ringCfg.ruleset, null, ringCfg.label, { dysonRing: st.dysonRing });
+  });
+
+  document.getElementById("btn-mega-send-drop")?.addEventListener("click", () => {
+    const code = encodeSupplyDropCode("Commander", 1);
+    void navigator.clipboard?.writeText(code).catch(() => {});
+    const inp = document.getElementById("mega-drop-input") as HTMLInputElement | null;
+    if (inp) inp.value = code;
+    uiToast.show("Orbital Supply Drop code generated & copied!", "ok");
+  });
+
+  document.getElementById("btn-mega-claim-drop")?.addEventListener("click", () => {
+    const inp = document.getElementById("mega-drop-input") as HTMLInputElement | null;
+    const decoded = decodeSupplyDropCode(inp?.value ?? "");
+    if (!decoded) {
+      uiToast.show("Invalid Supply Drop code.", "warn");
+      return;
+    }
+    const st = loadCampaignMegaState();
+    st.activeSupplyBoost = true;
+    saveCampaignMegaState(st);
+    uiToast.show(`Claimed Supply Drop from ${decoded.from} (+${decoded.b2b} B2B & Vampire Heal active!)`, "ok");
+  });
+
+  const openBotCoachLab = () => {
+    const g = (app as unknown as { game?: WasmGame }).game;
+    if (!g) {
+      uiToast.show("Game engine initializing — try again in a second.", "info");
+      return;
+    }
+    const rs = app.getRuleset();
+    const snap = JSON.parse(g.snapshot_json()) as RenderSnapshot;
+    const belief = inferUnknownBagBelief(snap, rs);
+    const bw = recommendHumanBandwidthMove(snap, rs);
+    const dual = evaluateDualBoardExpectimax(snap, snap, rs);
+    const resonance = solveGarbageWaveResonance(snap, rs);
+    const bluff = computeBluffStrategy(snap, rs);
+    const pareto = rankMovesByApmPerMs(snap, rs);
+    const motifs = discoverTopologicalMotifs(snap, rs);
+    const blindSpots = blindSpotTracker.getHeatmap(snap.width).filter((c) => c.isBlindSpot);
+    const debrief = buildSocraticDebrief(snap, g.dag_meta_json());
+    let bfsList: unknown[] = [];
+    try {
+      bfsList = JSON.parse(g.bfs_reachable_placements_json(1024)) as unknown[];
+    } catch {
+      bfsList = [];
+    }
+    const bitRows = new Uint32Array(snap.height + 4);
+    for (let y = 0; y < snap.height; y++) {
+      let mask = 0;
+      for (let x = 0; x < snap.width; x++) {
+        if ((snap.cells[y * snap.width + x] ?? 0) !== 0) mask |= 1 << x;
+      }
+      bitRows[y] = mask;
+    }
+    const nnue = evaluateNnueBitboard(
+      bitRows,
+      snap.width,
+      snap.height,
+      snap.b2b_count,
+      snap.pending_garbage
+    );
+
+    frontierUi.openCoachLabModal([
+      {
+        title: "1. Adversarial Dual-Board Expectimax",
+        summary: `${dual.action} (Score ${dual.timingScore}): ${dual.reason}`,
+      },
+      {
+        title: "2. Unknown-Bag POMDP 7-Bag Inference",
+        summary: `P(I in 3)=${Math.round(belief.probIWithin3 * 100)}% · P(T in 3)=${Math.round(belief.probTWithin3 * 100)}%. ${belief.holdAdvice}`,
+      },
+      {
+        title: "3. Full-Physics Rust/WASM BFS Pathfinder",
+        summary: `Found ${bfsList.length} engine-exact reachable placements (exact kicks & topology) on current board.`,
+      },
+      {
+        title: "4. Counterfactual Regret-Tree Coach",
+        summary: analyzeCounterfactualRegret(snap, snap, rs).explanation,
+      },
+      {
+        title: "5. Cognitive-Bandwidth Human Coach",
+        summary: `${bw.maxComplexityLabel}${bw.move ? ` · Best human line: x=${bw.move.x + 1} rot=${bw.move.rot}` : ""}`,
+      },
+      {
+        title: "6. Zero-Training Style-Transfer Clone",
+        summary: "Fit an Inverse-RL clone profile from your most recent saved replay.",
+        actionLabel: "Fit Clone From Latest Replay",
+        onAction: async () => {
+          const reps = await listSavedReplays();
+          const r = reps[0] ?? { title: "Current Session", pps: 2.0, apm: 45, lines: 40, score: 12000 };
+          const clone = fitStyleTransferClone(r);
+          uiToast.show(`Clone "${clone.sourceTitle}": ${clone.baseProfile} @ ${clone.targetPps} PPS (Aggr ${clone.aggression})`, "ok");
+        },
+      },
+      {
+        title: "7. Mistake-Cluster Curriculum Generator",
+        summary: "Scan your Replay Collection and synthesize targeted drills.",
+        actionLabel: "Launch Top Drill",
+        onAction: async () => {
+          const drills = await buildMistakeCurriculum(rs);
+          if (drills[0]) {
+            app.startCustomCampaignScenario(rs, drills[0].synthesized.scenario, `DRILL: ${drills[0].motif}`);
+            uiToast.show(drills[0].advice, "ok");
+          }
+        },
+      },
+      {
+        title: "8. Neural-Symbolic NNUE Evaluator",
+        summary: `Live quantized NNUE board intuition score: ${nnue} (blended with beam search).`,
+      },
+      {
+        title: "9. Topological Motif Discovery",
+        summary: motifs[0] ? `${motifs[0].name}: ${motifs[0].sequence} (~${motifs[0].avgAttack} ATK)` : "Stack pieces to mine live motifs.",
+      },
+      {
+        title: "10. Garbage-Wave Resonance Solver",
+        summary: `${resonance.mode}: ${resonance.explanation}`,
+      },
+      {
+        title: "11. Psychological Bluff & Bait Advisor",
+        summary: `${bluff.posture} (${bluff.bluffProbPct}%): ${bluff.rationale}`,
+      },
+      {
+        title: "12. Cognitive Blind-Spot Heatmap",
+        summary:
+          blindSpots.length > 0
+            ? `Slowest columns: ${blindSpots.map((b) => `Col ${b.col} (${b.avgMs}ms)`).join(", ")}`
+            : "Play ~10+ pieces to detect per-column hesitation blind spots.",
+      },
+      {
+        title: "13. Finesse-to-APM Pareto Optimizer",
+        summary: pareto[0]
+          ? `Top EV/sec: ${pareto[0].evPerSecond} (${pareto[0].keystrokes} keys · ~${pareto[0].estFingerMs}ms)`
+          : "No active piece.",
+      },
+      {
+        title: "14. Live Co-Pilot Training Wheels",
+        summary: `Current mode: ${copilotController.mode.toUpperCase()} (Auto-Hold or Auto-Spin-Finish during solo play).`,
+        actionLabel: "Cycle Co-Pilot Mode",
+        onAction: () => {
+          const next = copilotController.cycleMode();
+          uiToast.show(`Co-Pilot Mode: ${next.toUpperCase()}`, "ok");
+          openBotCoachLab();
+        },
+      },
+      {
+        title: "15. Evo-Tournament Bot Foundry",
+        summary: "Breed 16 mutated NNUE/heuristic genomes on the current ruleset.",
+        actionLabel: "Run 16-Bot Evo League",
+        onAction: () => {
+          const champ = runEvoTournamentFoundry(snap, rs);
+          uiToast.show(`Evo Champion (${champ.recommendedProfile}): fit=${champ.championFitness}, spinW=${champ.bestWeights.spinWeight}`, "ok");
+        },
+      },
+      {
+        title: "16. Socratic Proof-Grounded Debrief",
+        summary: debrief.map((d) => `• ${d.title}`).join(" | "),
+        actionLabel: `Jump to Proof Tick ${debrief[0]?.proofTick ?? 0}`,
+        onAction: () => {
+          const t = debrief[0]?.proofTick ?? 0;
+          const restored = Number(g.rollback_to_tick(BigInt(t)));
+          if (restored >= 0) uiToast.show(`Jumped to proof tick ${restored}!`, "ok");
+        },
+      },
+    ]);
+  };
 
   const launchMode = async (modeId: Parameters<typeof buildSoloModeConfig>[0]) => {
     const cfg = await buildSoloModeConfig(modeId);
+    proSettings.applyAutoProfileForRuleset(modeId);
     const cal = estimateClearRatePct(cfg.ruleset);
     uiToast.show(`Launching ${cfg.label} (${cal.tier} · ~${cal.clearRatePct}% clear rate)`, "info");
     await app.launchSoloMode(modeId);
@@ -6965,7 +7476,19 @@ app.start().then(() => {
         label: "Open Mechanics VM Visual Node Compiler",
         category: "ENGINE",
         keywords: "vm node graph script compiler",
-        run: () => frontierUi.openVmNodeCompiler(() => uiToast.show("VM Program JSON copied to clipboard!", "ok")),
+        run: () =>
+          frontierUi.openVmNodeCompiler((progJson) => {
+            try {
+              const prog = JSON.parse(progJson);
+              const rs = structuredClone(app.getRuleset());
+              const existing = Array.isArray(rs.mechanics?.vm_programs) ? rs.mechanics.vm_programs : [];
+              rs.mechanics = { ...(rs.mechanics ?? {}), vm_programs: [...existing, prog] };
+              app.startCustomCampaignScenario(rs, null, `VM: ${prog.name ?? "Custom"}`);
+              uiToast.show("VM Program compiled, copied & applied to live game!", "ok");
+            } catch {
+              uiToast.show("VM Program JSON copied to clipboard!", "ok");
+            }
+          }),
       },
       {
         id: "dag-scrubber",
@@ -6989,7 +7512,38 @@ app.start().then(() => {
         label: "Toggle Psychoacoustic Procedural DSP Audio",
         category: "AUDIO",
         keywords: "audio dsp synth psychoacoustic",
-        run: () => uiToast.show(`Psychoacoustic DSP: ${psychoAudio.toggle() ? "ON" : "OFF"}`, "info"),
+        run: () => {
+          const next = !proSettings.state.psychoDsp;
+          proSettings.syncPsychoDsp(next);
+          uiToast.show(`Psychoacoustic DSP: ${next ? "ON" : "OFF"}`, "info");
+        },
+      },
+      {
+        id: "async-puzzle-gen",
+        label: "Generate Async Procedural Puzzle (Worker)",
+        category: "PUZZLE",
+        keywords: "puzzle generator async worker",
+        run: async () => {
+          const p = await generatePuzzleAsync({
+            ...DEFAULT_PUZZLE_GEN_OPTIONS,
+            seedNum: Date.now() & 0xffff,
+          });
+          const cfg = buildPuzzlePlayConfig(p);
+          app.startCustomCampaignScenario(cfg.ruleset, cfg.scenario, `PUZZLE: ${p.title}`);
+          uiToast.show(`Generated "${p.title}" asynchronously!`, "ok");
+        },
+      },
+      {
+        id: "zero-copy-check",
+        label: "Inspect Zero-Copy WASM Board & WebGL2 Capability",
+        category: "ENGINE",
+        keywords: "wasm zero copy webgl2 renderer",
+        run: () => {
+          const g = (app as unknown as { game?: WasmGame }).game;
+          const cells = g ? readBoardCellsZeroCopy(g, null) : new Uint16Array(0);
+          const glReady = typeof WebGL2BoardRenderer === "function";
+          uiToast.show(`Zero-Copy WASM cells: ${cells.length} u16 · WebGL2 Renderer: ${glReady ? "READY" : "OFF"}`, "info");
+        },
       },
       {
         id: "chronicle",
@@ -7001,8 +7555,63 @@ app.start().then(() => {
           uiToast.show(`Galactic Chronicle: ${entries.length} verified conquests recorded`, "info");
         },
       },
+      {
+        id: "bot-coach-lab",
+        label: "Open Bot & Coach Lab (All 16 AI Tools)",
+        category: "COACH",
+        keywords: "coach bot lab bfs pomdp copilot evo motif bluff debrief",
+        run: () => openBotCoachLab(),
+      },
+      {
+        id: "toggle-copilot",
+        label: "Cycle Live Co-Pilot Mode (Off / Auto-Hold / Auto-Spin)",
+        category: "COACH",
+        keywords: "copilot auto hold spin assist training",
+        run: () => {
+          const next = copilotController.cycleMode();
+          uiToast.show(`Co-Pilot Mode: ${next.toUpperCase()}`, "ok");
+        },
+      },
+      {
+        id: "coach-curriculum",
+        label: "Generate Mistake-Cluster Training Curriculum",
+        category: "COACH",
+        keywords: "coach curriculum drills mistakes puzzle",
+        run: async () => {
+          const drills = await buildMistakeCurriculum(app.getRuleset());
+          if (drills[0]) {
+            uiToast.show(`Curriculum Ready: ${drills[0].motif} — ${drills[0].advice}`, "ok");
+          }
+        },
+      },
+      {
+        id: "coach-bag-belief",
+        label: "Inspect POMDP 7-Bag Belief & Hold Advice",
+        category: "COACH",
+        keywords: "bag belief pomdp hold probability",
+        run: () => {
+          const g = (app as unknown as { game?: WasmGame }).game;
+          if (!g) return;
+          const snap = JSON.parse(g.snapshot_json()) as RenderSnapshot;
+          const belief = inferUnknownBagBelief(snap, app.getRuleset());
+          uiToast.show(belief.holdAdvice, "info");
+        },
+      },
+      {
+        id: "bot-rust-bfs",
+        label: "Run Full-Physics Rust BFS Pathfinder on Current Board",
+        category: "BOT",
+        keywords: "bfs pathfinder rust kicks mobius",
+        run: () => {
+          const g = (app as unknown as { game?: WasmGame }).game;
+          if (!g) return;
+          const list = JSON.parse(g.bfs_reachable_placements_json(1024)) as unknown[];
+          uiToast.show(`Rust Full-Physics BFS: ${list.length} exact reachable placements`, "ok");
+        },
+      },
     ],
     {
+      onOpenCoachLab: () => openBotCoachLab(),
       onNexusStamp: (mx, my) => {
         const g = (app as unknown as { game?: WasmGame }).game;
         if (!g) return;
@@ -7027,16 +7636,24 @@ app.start().then(() => {
         } else if (action === "chrono-past-garb") {
           const resim = Number(g.chrono_retroactive_garbage(BigInt(120), 2));
           uiToast.show(`Past Ripple re-simulated ${resim} ticks!`, "warn");
-        } else if (action === "econ-buy-i") {
-          uiToast.show(g.economy_buy_piece(0) ? "Bought I-Piece!" : "Insufficient Credits", "ok");
-        } else if (action === "econ-buy-t") {
-          uiToast.show(g.economy_buy_piece(2) ? "Bought T-Piece!" : "Insufficient Credits", "ok");
+        } else if (action.startsWith("econ-buy-")) {
+          const rawIdx = action.slice("econ-buy-".length);
+          const idx = rawIdx === "i" ? 0 : rawIdx === "t" ? 2 : Number(rawIdx);
+          const names = ["I", "O", "T", "S", "Z", "J", "L"];
+          uiToast.show(g.economy_buy_piece(idx) ? `Bought ${names[idx] ?? idx}-Piece!` : "Insufficient Credits", "ok");
         } else if (action === "econ-short") {
           if (g.economy_short_sell()) uiToast.show("Short-Sold! +120 CR · 3×T in 8 locks", "warn");
         } else if (action === "ew-toggle") {
-          uiToast.show(`Electronic Warfare: ${g.toggle_ew_mode() ? "ON" : "OFF"}`, "info");
+          const on = g.toggle_ew_mode();
+          if (on) g.receive_ew_pulse(1, 90);
+          uiToast.show(`Electronic Warfare: ${on ? "ON" : "OFF"}`, "info");
         }
       },
     }
   );
+  // Initialize UI overhaul AFTER frontierUi.mount so draggable HUD strip exists!
+  uiOverhaul.init((modeId) => void app.launchSoloMode(modeId));
+  document.getElementById("btn-menu-coach-lab")?.addEventListener("click", () => openBotCoachLab());
+  document.getElementById("btn-menu-palette")?.addEventListener("click", () => frontierUi.toggleCommandPalette());
+  document.getElementById("btn-menu-orbital")?.addEventListener("click", () => uiOverhaul.toggleOrbitalDrawer());
 });

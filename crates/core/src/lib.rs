@@ -4,6 +4,7 @@
 extern crate alloc;
 
 pub mod board;
+pub mod bot_bfs;
 pub mod engine;
 pub mod fixed;
 pub mod genome;
@@ -20,6 +21,7 @@ pub mod state_dag;
 pub mod zk_receipt;
 
 pub use board::{Board, Cell};
+pub use bot_bfs::{bfs_reachable_placements, BfsPlacement};
 pub use engine::{
     ActivePiece, GameState, GameStats, MatchStatus, NexusWellState, PendingGarbage,
     PieceEconomyState, SimEvent, SpinKind,

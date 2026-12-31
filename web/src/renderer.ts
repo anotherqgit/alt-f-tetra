@@ -1,5 +1,6 @@
 import { assetPacks } from "./packs";
 import { gameplayFx } from "./fxEngine";
+import { gpuSdfBoard } from "./gpuBoardEngine";
 import { REVERSE_PIECE_SHAPES, type SolutionStep } from "./reversePuzzleEngine";
 import type { PaletteId, PieceDef, RenderSnapshot, Ruleset } from "./types";
 
@@ -29,27 +30,43 @@ function drawBevelCell(
   alpha = 1,
   patternIdx = -1
 ): void {
+  const mat = gpuSdfBoard.theme.material;
+  const connected = gpuSdfBoard.theme.connectedAutotile;
   ctx.save();
   ctx.globalAlpha = alpha;
 
-  // 1. Strong outer galactic dark frame for crisp piece separation
-  ctx.fillStyle = "#05060a";
-  ctx.fillRect(px, py, size, size);
+  // 1. Outer frame (tighter when connected-mino autotiling is enabled)
+  if (!connected) {
+    ctx.fillStyle = mat === "obsidian" ? "#030407" : "#05060a";
+    ctx.fillRect(px, py, size, size);
+  }
 
-  const inset = size >= 18 ? 1.5 : 1;
+  const inset = connected ? 0.5 : size >= 18 ? 1.5 : 1;
   const inner = Math.max(2, size - inset * 2);
 
-  // 2. Deep cosmic gradient fill (luminous upper-left core fading into rich nebula depth)
-  const grad = ctx.createLinearGradient(px + inset, py + inset, px + size - inset, py + size - inset);
-  grad.addColorStop(0, "#ffffff");
-  grad.addColorStop(0.16, fill);
-  grad.addColorStop(0.78, fill);
-  grad.addColorStop(1, "#090b12");
-  ctx.fillStyle = grad;
-  ctx.fillRect(px + inset, py + inset, inner, inner);
+  // 2. Material-driven fill (glass | neon | obsidian | matte)
+  if (mat === "matte") {
+    ctx.fillStyle = fill;
+    ctx.fillRect(px + inset, py + inset, inner, inner);
+  } else if (mat === "obsidian") {
+    const grad = ctx.createLinearGradient(px + inset, py + inset, px + size - inset, py + size - inset);
+    grad.addColorStop(0, fill);
+    grad.addColorStop(0.38, "#141824");
+    grad.addColorStop(1, "#07090f");
+    ctx.fillStyle = grad;
+    ctx.fillRect(px + inset, py + inset, inner, inner);
+  } else {
+    const grad = ctx.createLinearGradient(px + inset, py + inset, px + size - inset, py + size - inset);
+    grad.addColorStop(0, mat === "neon" ? "#ffffff" : "#ffffff");
+    grad.addColorStop(mat === "neon" ? 0.28 : 0.16, fill);
+    grad.addColorStop(0.78, fill);
+    grad.addColorStop(1, mat === "neon" ? fill : "#090b12");
+    ctx.fillStyle = grad;
+    ctx.fillRect(px + inset, py + inset, inner, inner);
+  }
 
-  // 3. Inner cosmic crystalline core + subtle starlight shimmer
-  if (size >= 14) {
+  // 3. Inner crystalline core / neon bloom
+  if (size >= 14 && mat !== "matte") {
     const corePad = Math.max(3, Math.floor(size * 0.22));
     const coreSize = Math.max(2, size - corePad * 2);
     const coreGrad = ctx.createRadialGradient(
@@ -60,30 +77,42 @@ function drawBevelCell(
       py + size * 0.5,
       coreSize * 0.85
     );
-    coreGrad.addColorStop(0, "rgba(255, 255, 255, 0.42)");
+    coreGrad.addColorStop(0, mat === "neon" ? "rgba(255, 255, 255, 0.72)" : "rgba(255, 255, 255, 0.42)");
     coreGrad.addColorStop(0.55, "rgba(255, 255, 255, 0.08)");
     coreGrad.addColorStop(1, "rgba(0, 0, 0, 0.28)");
     ctx.fillStyle = coreGrad;
     ctx.fillRect(px + corePad, py + corePad, coreSize, coreSize);
 
-    // Subtle pinpoint starlight glint
-    ctx.fillStyle = "rgba(255, 255, 255, 0.78)";
+    ctx.fillStyle = mat === "neon" ? "rgba(255, 255, 255, 0.92)" : "rgba(255, 255, 255, 0.78)";
     ctx.fillRect(px + corePad + 1, py + corePad + 1, Math.max(1.5, size * 0.09), Math.max(1.5, size * 0.09));
   }
 
-  // 4. Strong luminous inner rim outline (stronger border, cosmic glass edge)
-  ctx.strokeStyle = alpha < 0.5 ? fill : "rgba(255, 255, 255, 0.58)";
+  // 4. Rim outline
+  ctx.strokeStyle =
+    alpha < 0.5
+      ? fill
+      : mat === "neon"
+        ? "rgba(255, 255, 255, 0.85)"
+        : mat === "matte"
+          ? "rgba(255, 255, 255, 0.22)"
+          : "rgba(255, 255, 255, 0.58)";
   ctx.lineWidth = size >= 20 ? 1.5 : 1;
   ctx.strokeRect(px + inset + 0.5, py + inset + 0.5, inner - 1, inner - 1);
 
-  // Subtle geometric overlay in colorblind palette for shape/color clarity
-  if (patternIdx >= 0 && alpha > 0.5 && size >= 14) {
-    ctx.strokeStyle = "rgba(0,0,0,0.5)";
+  // Semantic shape-pattern overlay (enabled by colorblind palette OR Pro Settings Semantic Patterns)
+  const effectivePat =
+    patternIdx >= 0
+      ? patternIdx
+      : typeof document !== "undefined" && document.body.classList.contains("semantic-patterns-on")
+        ? Math.abs(fill.split("").reduce((a, c) => a + c.charCodeAt(0), 0)) % 4
+        : -1;
+  if (effectivePat >= 0 && alpha > 0.5 && size >= 14) {
+    ctx.strokeStyle = "rgba(0,0,0,0.55)";
     ctx.lineWidth = 1.5;
     const midX = px + size / 2;
     const midY = py + size / 2;
     const r = size * 0.2;
-    switch (patternIdx % 4) {
+    switch (effectivePat % 4) {
       case 0:
         ctx.beginPath();
         ctx.arc(midX, midY, r, 0, Math.PI * 2);

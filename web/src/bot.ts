@@ -1,17 +1,8 @@
 import { WasmGame } from "./wasm/alt_f_tetra_core_wasm.js";
-import { findBestEngineMove } from "./botEngine";
+import { buildBotInputSequence, findBestEngineMove } from "./botEngine";
 import { hexToBytes, randomHex, sha256Hex } from "./identity";
 import type { PlayerConfig } from "./multiplayer";
 import type { RenderSnapshot, Ruleset, SimEvent } from "./types";
-
-const INPUT_MOVE_LEFT = 1 << 0;
-const INPUT_MOVE_RIGHT = 1 << 1;
-const INPUT_SONIC_DROP = 1 << 5;
-const INPUT_HARD_DROP = 1 << 6;
-const INPUT_ROTATE_CW = 1 << 7;
-const INPUT_ROTATE_CCW = 1 << 8;
-const INPUT_ROTATE_180 = 1 << 9;
-const INPUT_HOLD = 1 << 10;
 
 interface BotIdentity {
   pubkeyHex: string;
@@ -130,7 +121,11 @@ export class QuadBotClient {
     };
 
     ws.onmessage = (ev) => {
-      void this.handleMessage(JSON.parse(String(ev.data)));
+      try {
+        void this.handleMessage(JSON.parse(String(ev.data)));
+      } catch {
+        // ignore malformed websocket frame
+      }
     };
     ws.onclose = () => {
       this.stopLoop();
@@ -143,6 +138,11 @@ export class QuadBotClient {
     if (this.ws) {
       this.ws.close();
       this.ws = null;
+    }
+    try {
+      this.game?.free();
+    } catch {
+      // ignore
     }
     this.game = null;
   }
@@ -239,6 +239,11 @@ export class QuadBotClient {
           const rs = JSON.parse(matchRulesetJson) as Ruleset;
           rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
           matchRulesetJson = JSON.stringify(rs, null, 2);
+        }
+        try {
+          this.game?.free();
+        } catch {
+          // ignore
         }
         this.game = new WasmGame(matchRulesetJson, seedHex);
         this.roundActive = true;
@@ -422,69 +427,7 @@ export class QuadBotClient {
       }
     }
 
-    const seq: number[] = [];
-    if (chosen.useHold) seq.push(INPUT_HOLD);
-    const chosenPiece = this.ruleset.pieces[chosen.pieceIdx];
-    const startX = chosen.useHold
-      ? Math.floor(snap.width / 2) - 1 + (chosenPiece?.spawn_offset.x ?? 0)
-      : active.x;
-    const startRot = chosen.useHold ? 0 : active.rotation;
-
-    const entry = chosen.entry;
-    if (entry && entry.action !== "drop") {
-      // Physical soft-drop + tuck / SRS+ spin-kick sequence!
-      const preRotDiff = (entry.preRot - startRot + 4) % 4;
-      if (preRotDiff === 1) seq.push(INPUT_ROTATE_CW);
-      else if (preRotDiff === 2) {
-        if (this.ruleset.rotation.allow_180) seq.push(INPUT_ROTATE_180);
-        else seq.push(INPUT_ROTATE_CW, INPUT_ROTATE_CW);
-      } else if (preRotDiff === 3) seq.push(INPUT_ROTATE_CCW);
-
-      const preDx = entry.preX - startX;
-      const preStep = preDx < 0 ? INPUT_MOVE_LEFT : INPUT_MOVE_RIGHT;
-      for (let i = 0; i < Math.abs(preDx); i++) {
-        seq.push(preStep);
-      }
-      // Instant Sonic Soft-Drop straight to the landing floor / overhang pocket (1 tick!)
-      seq.push(INPUT_SONIC_DROP);
-      // Optional pre-slide under overhang before executing a spin kick
-      if (entry.preSlideDir && entry.preSlides) {
-        const psBit = entry.preSlideDir < 0 ? INPUT_MOVE_LEFT : INPUT_MOVE_RIGHT;
-        for (let i = 0; i < entry.preSlides; i++) seq.push(psBit);
-        seq.push(INPUT_SONIC_DROP);
-      }
-      // Execute the final tuck slide or SRS+ spin kick!
-      if (entry.action === "slide_left") {
-        for (let i = 0; i < (entry.slides ?? 1); i++) seq.push(INPUT_MOVE_LEFT);
-        seq.push(INPUT_SONIC_DROP);
-      } else if (entry.action === "slide_right") {
-        for (let i = 0; i < (entry.slides ?? 1); i++) seq.push(INPUT_MOVE_RIGHT);
-        seq.push(INPUT_SONIC_DROP);
-      } else if (entry.action === "rot_cw") {
-        seq.push(INPUT_ROTATE_CW);
-      } else if (entry.action === "rot_ccw") {
-        seq.push(INPUT_ROTATE_CCW);
-      } else if (entry.action === "rot_180") {
-        if (this.ruleset.rotation.allow_180) seq.push(INPUT_ROTATE_180);
-        else seq.push(INPUT_ROTATE_CW, INPUT_ROTATE_CW);
-      }
-      seq.push(INPUT_HARD_DROP);
-    } else {
-      const rotDiff = (chosen.rot - startRot + 4) % 4;
-      if (rotDiff === 1) seq.push(INPUT_ROTATE_CW);
-      else if (rotDiff === 2) {
-        if (this.ruleset.rotation.allow_180) seq.push(INPUT_ROTATE_180);
-        else seq.push(INPUT_ROTATE_CW, INPUT_ROTATE_CW);
-      } else if (rotDiff === 3) seq.push(INPUT_ROTATE_CCW);
-
-      const dx = chosen.x - startX;
-      const stepBit = dx < 0 ? INPUT_MOVE_LEFT : INPUT_MOVE_RIGHT;
-      for (let i = 0; i < Math.abs(dx); i++) {
-        seq.push(stepBit);
-      }
-      seq.push(INPUT_HARD_DROP);
-    }
-    this.planQueue = seq;
+    this.planQueue = buildBotInputSequence(snap, this.ruleset, chosen);
   }
 }
 

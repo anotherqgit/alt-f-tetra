@@ -1,9 +1,9 @@
 use alt_f_tetra_core::{
-    breed_rulesets, prove_replay, synthesize_puzzle, verify_receipt_integrity, ActivePiece,
-    BoardTopology, Cell, GameState, GameStats, HandlingConfig, InputFrame, InputTranslator,
-    MatchStatus, NexusWellState, PieceEconomyState, PlayerReplay, PuzzleSynthesisSpec,
-    RawInputState, Replay, Ruleset, ScenarioConfig, StateDag, ZkExecutionReceipt,
-    REPLAY_SCHEMA_VERSION,
+    bfs_reachable_placements, breed_rulesets, prove_replay, synthesize_puzzle,
+    verify_receipt_integrity, ActivePiece, BoardTopology, Cell, GameState, GameStats,
+    HandlingConfig, InputFrame, InputTranslator, MatchStatus, NexusWellState, PieceEconomyState,
+    PlayerReplay, PuzzleSynthesisSpec, RawInputState, Replay, Ruleset, ScenarioConfig, StateDag,
+    ZkExecutionReceipt, REPLAY_SCHEMA_VERSION,
 };
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -146,6 +146,10 @@ impl WasmGame {
         let parent = self.dag.active_head;
         let new_id = self.dag.commit(parent, 0, input_bits, g, self.state.clone());
         self.dag.active_head = new_id;
+        // Advance parallel Chrono-Fork timeline whenever a fork is active
+        if self.dag.fork_head.is_some() {
+            let _ = self.dag.step_fork(input_bits, g);
+        }
         serde_json::to_string(&events)
             .map_err(|e| JsValue::from_str(&format!("serialize events: {e}")))
     }
@@ -233,6 +237,13 @@ impl WasmGame {
     /// 7σ Gameplay #8: Stamp a cell into the 4×4 Nexus micro-well; returns bonus attack if cleared.
     pub fn nexus_stamp_cell(&mut self, mx: usize, my: usize) -> u32 {
         self.state.nexus_stamp_cell(mx, my)
+    }
+
+    /// Full-Physics Rust State-Graph BFS Pathfinder (exact kicks, Möbius seam flips, custom topologies).
+    pub fn bfs_reachable_placements_json(&self, max_nodes: usize) -> Result<String, JsValue> {
+        let placements = bfs_reachable_placements(&self.state, max_nodes);
+        serde_json::to_string(&placements)
+            .map_err(|e| JsValue::from_str(&format!("serialize bfs placements: {e}")))
     }
 
     pub fn queue_garbage_at(&mut self, lines: u32, hole_col: usize) -> Result<String, JsValue> {

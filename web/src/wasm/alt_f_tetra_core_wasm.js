@@ -638,6 +638,29 @@ export class WasmGame {
         return BigInt.asUintN(64, ret);
     }
     /**
+     * Full-Physics Rust State-Graph BFS Pathfinder (exact kicks, Möbius seam flips, custom topologies).
+     * @param {number} max_nodes
+     * @returns {string}
+     */
+    bfs_reachable_placements_json(max_nodes) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.wasmgame_bfs_reachable_placements_json(this.__wbg_ptr, max_nodes);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * @param {string} ruleset_json
      * @param {string} seed_hex
      */

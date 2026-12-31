@@ -88,6 +88,10 @@ export class WasmGame {
    * 7σ Gameplay #1: Retroactively injects `lines` of garbage `ticks_ago` in the past and re-simulates forward!
    */
   chrono_retroactive_garbage(ticks_ago: bigint, lines: number): bigint;
+  /**
+   * Full-Physics Rust State-Graph BFS Pathfinder (exact kicks, Möbius seam flips, custom topologies).
+   */
+  bfs_reachable_placements_json(max_nodes: number): string;
   constructor(ruleset_json: string, seed_hex: string);
   step(input_bits: number): string;
   tick(): bigint;
@@ -118,6 +122,7 @@ export interface InitOutput {
   readonly validate_ruleset: (a: number, b: number) => [number, number, number, number];
   readonly verify_replay: (a: number, b: number) => [number, number, number, number];
   readonly verify_zk_receipt_json: (a: number, b: number) => [number, number, number];
+  readonly wasmgame_bfs_reachable_placements_json: (a: number, b: number) => [number, number, number, number];
   readonly wasmgame_cells_ptr: (a: number) => number;
   readonly wasmgame_chrono_collapse: (a: number, b: number) => number;
   readonly wasmgame_chrono_fork: (a: number) => number;

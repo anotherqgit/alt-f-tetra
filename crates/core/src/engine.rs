@@ -622,6 +622,22 @@ impl GameState {
             delay_ticks: delay,
             hole_col: None,
         });
+        if !self.ruleset.mechanics.vm_programs.is_empty() {
+            let mut vm_events = Vec::new();
+            let piece_idx = self.active.as_ref().map(|a| a.piece_idx).unwrap_or(0);
+            let vm_atk = self.run_mechanics_vm(
+                VmTrigger::OnGarbageReceived,
+                effective_lines,
+                piece_idx,
+                &mut vm_events,
+            );
+            if vm_atk > 0 {
+                let (canceled, remaining) = self.cancel_pending_garbage(vm_atk);
+                self.stats.garbage_canceled =
+                    self.stats.garbage_canceled.saturating_add(canceled as u64);
+                self.stats.attack_sent = self.stats.attack_sent.saturating_add(remaining as u64);
+            }
+        }
         Some(SimEvent::GarbageQueued {
             lines: effective_lines,
             delay_ticks: delay,
@@ -684,6 +700,39 @@ impl GameState {
         // Gravity freeze timer
         if self.gravity_freeze_ticks > 0 {
             self.gravity_freeze_ticks -= 1;
+        }
+        // Electronic Warfare scramble/spoof tick decay
+        if self.ew_spoof_ticks > 0 {
+            self.ew_spoof_ticks = self.ew_spoof_ticks.saturating_sub(1);
+        }
+        let mut input = input;
+        if self.ew_scramble_ticks > 0 {
+            self.ew_scramble_ticks = self.ew_scramble_ticks.saturating_sub(1);
+            // Swap left (bit 0) and right (bit 1) movement inputs while scrambled
+            let bits = input.bits();
+            let left = (bits & 1) != 0;
+            let right = (bits & 2) != 0;
+            let mut swapped = bits & !3;
+            if left {
+                swapped |= 2;
+            }
+            if right {
+                swapped |= 1;
+            }
+            input = InputFrame::new(swapped);
+        }
+        if !self.ruleset.mechanics.vm_programs.is_empty() {
+            let piece_idx = self.active.as_ref().map(|a| a.piece_idx).unwrap_or(0);
+            let vm_tick_atk = self.run_mechanics_vm(VmTrigger::OnTick, 0, piece_idx, &mut events);
+            if vm_tick_atk > 0 {
+                let (canceled, remaining) = self.cancel_pending_garbage(vm_tick_atk);
+                if canceled > 0 {
+                    self.stats.garbage_canceled =
+                        self.stats.garbage_canceled.saturating_add(canceled as u64);
+                    events.push(SimEvent::GarbageCanceled { lines: canceled });
+                }
+                self.stats.attack_sent = self.stats.attack_sent.saturating_add(remaining as u64);
+            }
         }
         if !self.ruleset.mechanics.campaign_mods.is_empty() {
             self.apply_campaign_mod_tick(&mut events);
@@ -1312,6 +1361,18 @@ impl GameState {
             held_piece_idx: held_idx,
             spawned_piece_idx: to_spawn,
         });
+        if !self.ruleset.mechanics.vm_programs.is_empty() {
+            let vm_hold_atk = self.run_mechanics_vm(VmTrigger::OnHold, 0, held_idx, events);
+            if vm_hold_atk > 0 {
+                let (canceled, remaining) = self.cancel_pending_garbage(vm_hold_atk);
+                if canceled > 0 {
+                    self.stats.garbage_canceled =
+                        self.stats.garbage_canceled.saturating_add(canceled as u64);
+                    events.push(SimEvent::GarbageCanceled { lines: canceled });
+                }
+                self.stats.attack_sent = self.stats.attack_sent.saturating_add(remaining as u64);
+            }
+        }
         self.spawn_piece(to_spawn, events);
         if self.has_cmod(142) {
             self.try_rotate(RotationDir::Cw, events);
@@ -1851,13 +1912,18 @@ impl GameState {
 
         // 7σ Post-Lock Mechanics: Circuit Railgun, CrossWell Columns, Cantilever Fracture,
         // Nexus 3×3 Cluster Charge, Piece Economy Market Tick, & Mechanics VM OnPieceLock!
-        if self.ew_spoof_ticks > 0 {
-            self.ew_spoof_ticks = self.ew_spoof_ticks.saturating_sub(1);
+        if self.ew_trojan_active {
+            self.ew_trojan_active = false;
+            self.pending_garbage.push_back(PendingGarbage {
+                lines: 1,
+                delay_ticks: 0,
+                hole_col: None,
+            });
+            events.push(SimEvent::GarbageQueued {
+                lines: 1,
+                delay_ticks: 0,
+            });
         }
-        if self.ew_scramble_ticks > 0 {
-            self.ew_scramble_ticks = self.ew_scramble_ticks.saturating_sub(1);
-        }
-        self.ew_trojan_active = false;
 
         if self.ruleset.mechanics.circuit_stacker {
             let path = self.board.run_circuit_railgun();
@@ -1888,6 +1954,7 @@ impl GameState {
 
         if self.ruleset.mechanics.nexus_well && self.board.has_solid_3x3_cluster().is_some() {
             self.nexus_well.charge = self.nexus_well.charge.saturating_add(1).min(5);
+            self.nexus_well.active_dive = self.nexus_well.charge > 0;
         }
 
         if self.ruleset.mechanics.piece_economy {
@@ -1895,7 +1962,16 @@ impl GameState {
         }
 
         if !self.ruleset.mechanics.vm_programs.is_empty() {
-            self.run_mechanics_vm(VmTrigger::OnPieceLock, 0, active.piece_idx, events);
+            let vm_lock_atk = self.run_mechanics_vm(VmTrigger::OnPieceLock, 0, active.piece_idx, events);
+            if vm_lock_atk > 0 {
+                let (canceled, remaining) = self.cancel_pending_garbage(vm_lock_atk);
+                if canceled > 0 {
+                    self.stats.garbage_canceled =
+                        self.stats.garbage_canceled.saturating_add(canceled as u64);
+                    events.push(SimEvent::GarbageCanceled { lines: canceled });
+                }
+                self.stats.attack_sent = self.stats.attack_sent.saturating_add(remaining as u64);
+            }
         }
 
         let mut spin = if active.last_action_was_rotation {
@@ -2228,7 +2304,16 @@ impl GameState {
             if self.ruleset.mechanics.chrono_fork_enabled
                 && (matches!(spin, SpinKind::Full) || perfect_clear)
             {
-                self.chrono_charges = self.chrono_charges.saturating_add(1).min(3);
+                let max_c = self.ruleset.mechanics.frontier_tuning.chrono_max_charges.max(1);
+                self.chrono_charges = self.chrono_charges.saturating_add(1).min(max_c);
+            }
+
+            // Torus topology vertical wrap-clearing bonus
+            if self.ruleset.mechanics.topology == BoardTopology::Torus
+                && (cleared_rows.contains(&0) || count >= 2)
+            {
+                raw_attack = raw_attack.saturating_add(1);
+                self.stats.score = self.stats.score.saturating_add(250);
             }
 
             // 7σ Gameplay #4: Cantilever Physics — unsupported overhang islands topple 90° after clears!
@@ -2330,7 +2415,15 @@ impl GameState {
                 } else {
                     0
                 };
-                remaining.saturating_add(reflected)
+                let overkill_bonus = if self.ruleset.mechanics.overkill_carry_pct > 0
+                    && canceled > 0
+                    && remaining > 0
+                {
+                    (remaining * (self.ruleset.mechanics.overkill_carry_pct as u32)) / 100
+                } else {
+                    0
+                };
+                remaining.saturating_add(reflected).saturating_add(overkill_bonus)
             } else {
                 raw_attack
             };
@@ -3774,7 +3867,8 @@ impl GameState {
             self.stats.score = self.stats.score.saturating_add(effects.bonus_score);
         }
         if effects.bonus_charge > 0 {
-            self.chrono_charges = self.chrono_charges.saturating_add(effects.bonus_charge).min(3);
+            let max_c = self.ruleset.mechanics.frontier_tuning.chrono_max_charges.max(1);
+            self.chrono_charges = self.chrono_charges.saturating_add(effects.bonus_charge).min(max_c);
             self.charge_meter = self.charge_meter.saturating_add(effects.bonus_charge);
         }
         if effects.shift_hot_zone && self.board.height > 2 {
@@ -3897,6 +3991,7 @@ impl GameState {
         }
         if micro_cleared > 0 {
             self.nexus_well.charge = self.nexus_well.charge.saturating_sub(1);
+            self.nexus_well.active_dive = self.nexus_well.charge > 0;
             self.nexus_well.detonations = self.nexus_well.detonations.saturating_add(1);
             for _ in 0..micro_cleared {
                 let _ = self.board.clear_row_laser(0);
@@ -3905,6 +4000,7 @@ impl GameState {
             self.stats.attack_sent = self.stats.attack_sent.saturating_add(bonus_atk as u64);
             return bonus_atk;
         }
+        self.nexus_well.active_dive = self.nexus_well.charge > 0;
         0
     }
 }

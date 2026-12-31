@@ -583,7 +583,10 @@ export function generateReachablePlacements(
 ): EngineMoveCandidate[] {
   const candidates: EngineMoveCandidate[] = [];
   const seen = new Set<number>();
-  const numRots = piece.name === "O" ? 1 : Math.min(4, piece.orientations.length);
+  const numRots =
+    ruleset?.mechanics?.rotation_disabled || piece.name === "O"
+      ? 1
+      : Math.min(4, piece.orientations.length);
   const deepSpinSearch = !skipDeepSpins && (profile === "allspin" || profile === "bestbot" || profile === "xgboost");
   const maxH = h + 4;
 
@@ -657,25 +660,27 @@ export function generateReachablePlacements(
     }
   };
 
-  const spawnX = Math.floor(w / 2) - 2;
+  const spawnX = Math.floor(w / 2) - 1 + (piece.spawn_offset?.x ?? -1);
   for (let rot = 0; rot < numRots; rot++) {
     const offsets = piece.orientations[rot];
     if (!offsets) continue;
-    // Sweep left and right from spawnX at buffer row `y = h` so bot never teleports across a high spire wall!
+    // Sweep left and right from exact spawnX at buffer row `y = h` (or `h + 1` if `h` is blocked)
+    // stopping on first collision so bot NEVER teleports through high spires!
     const reachableXs: number[] = [];
-    if (canPlaceBB(grid, offsets, spawnX, h, w, maxH)) {
+    const sweepY = canPlaceBB(grid, offsets, spawnX, h, w, maxH)
+      ? h
+      : canPlaceBB(grid, offsets, spawnX, h + 1, w, maxH)
+        ? h + 1
+        : -1;
+    if (sweepY >= 0) {
       reachableXs.push(spawnX);
       for (let lx = spawnX - 1; lx >= -2; lx--) {
-        if (!canPlaceBB(grid, offsets, lx, h, w, maxH)) break;
+        if (!canPlaceBB(grid, offsets, lx, sweepY, w, maxH)) break;
         reachableXs.push(lx);
       }
       for (let rx = spawnX + 1; rx < w + 2; rx++) {
-        if (!canPlaceBB(grid, offsets, rx, h, w, maxH)) break;
+        if (!canPlaceBB(grid, offsets, rx, sweepY, w, maxH)) break;
         reachableXs.push(rx);
-      }
-    } else {
-      for (let x = -2; x < w + 2; x++) {
-        if (canPlaceBB(grid, offsets, x, h + 1, w, maxH)) reachableXs.push(x);
       }
     }
     for (let xi = 0; xi < reachableXs.length; xi++) {
@@ -726,14 +731,15 @@ export function generateReachablePlacements(
             if (!seen.has(tkey)) {
               seen.add(tkey);
               const { next, cleared } = cloneAndLockBB(grid, offsets, tx, ty, w, h);
-              const ev = evaluateBoardEngineSplit(next, w, h, cleared, imm || hasOverhang, profile, b2bCount, pendingGarbage, comboCount, ruleset, piece.name);
+              // Plain lateral slide tucks do NOT end on a rotation, so they are NOT Spins!
+              const ev = evaluateBoardEngineSplit(next, w, h, cleared, false, profile, b2bCount, pendingGarbage, comboCount, ruleset, piece.name);
               candidates.push({
                 useHold,
                 pieceIdx,
                 x: tx,
                 y: ty,
                 rot,
-                isTuckOrSpin: imm || hasOverhang,
+                isTuckOrSpin: false,
                 clearedLines: cleared,
                 score: ev.total,
                 transientScore: ev.transientScore,
@@ -875,7 +881,8 @@ export function findBestEngineMove(
     const kept: BeamNode[] = [];
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i];
-      const hVal = hashBitboard(n.grid, h, n.holdIdx);
+      // Include queueOffset in transposition key so paths with different hold-consumed queue depths never collide
+      const hVal = (hashBitboard(n.grid, h, n.holdIdx) ^ Math.imul(n.queueOffset + 1, 2654435761)) >>> 0;
       if (dedup.has(hVal)) continue;
       dedup.add(hVal);
       kept.push(n);
@@ -973,7 +980,12 @@ export function evaluateMoveWithEngineCoach(
   const contMove = pseudoAfterSnap.active
     ? findBestEngineMove(pseudoAfterSnap, ruleset, profile, { maxDepth: 1, beamWidth: 4, skipDeepSpins: true })
     : null;
-  const actualScore = contMove ? actualSplit.transientScore + contMove.score : actualSplit.total;
+  const isSplitProfile = profile === "bestbot" || profile === "xgboost";
+  const actualScore = contMove
+    ? isSplitProfile
+      ? actualSplit.transientScore + contMove.score
+      : actualSplit.total * 0.72 + contMove.score
+    : actualSplit.total;
 
   const pseudoSnap = {
     width: w,
@@ -1021,4 +1033,92 @@ export function evaluateMoveWithEngineCoach(
     return { grade: "MISTAKE", color: "#fb923c", delta, message: `${reason}. Engine PV: ${pvLine}`, bestMoveDesc, pvLine, reason };
   }
   return { grade: "BLUNDER", color: "#f87171", delta, message: `${reason}! Engine PV: ${pvLine}`, bestMoveDesc, pvLine, reason };
+}
+
+
+const BOT_INPUT_LEFT = 1 << 0;
+const BOT_INPUT_RIGHT = 1 << 1;
+const BOT_INPUT_SONIC_DROP = 1 << 5;
+const BOT_INPUT_HARD_DROP = 1 << 6;
+const BOT_INPUT_ROT_CW = 1 << 7;
+const BOT_INPUT_ROT_CCW = 1 << 8;
+const BOT_INPUT_ROT_180 = 1 << 9;
+const BOT_INPUT_HOLD = 1 << 10;
+
+/**
+ * Unified, drift-resistant input sequence builder shared by Multiplayer Bots & Free Play Autoplay.
+ * Combines initial rotation with first horizontal move when safe, supports wrap_x shortest paths,
+ * and executes exact sonic-drop + pre-slide + lateral tuck / SRS+ spin-kick sequences.
+ */
+export function buildBotInputSequence(
+  snap: RenderSnapshot,
+  ruleset: Ruleset,
+  chosen: EngineMoveCandidate
+): number[] {
+  const active = snap.active;
+  if (!active) return [];
+  const seq: number[] = [];
+  if (chosen.useHold) seq.push(BOT_INPUT_HOLD);
+
+  const chosenPiece = ruleset.pieces[chosen.pieceIdx];
+  const startX = chosen.useHold
+    ? Math.floor(snap.width / 2) - 1 + (chosenPiece?.spawn_offset?.x ?? -1)
+    : active.x;
+  const startRot = chosen.useHold ? 0 : active.rotation;
+  const wrapX = Boolean(ruleset.mechanics?.wrap_x);
+
+  const pushRotAndMove = (targetRot: number, targetX: number) => {
+    const rotDiff = (targetRot - startRot + 4) % 4;
+    const rotSteps: number[] = [];
+    if (rotDiff === 1) rotSteps.push(BOT_INPUT_ROT_CW);
+    else if (rotDiff === 2) {
+      if (ruleset.rotation.allow_180) rotSteps.push(BOT_INPUT_ROT_180);
+      else rotSteps.push(BOT_INPUT_ROT_CW, BOT_INPUT_ROT_CW);
+    } else if (rotDiff === 3) rotSteps.push(BOT_INPUT_ROT_CCW);
+
+    let dx = targetX - startX;
+    if (wrapX && snap.width > 0) {
+      if (dx > snap.width / 2) dx -= snap.width;
+      else if (dx < -snap.width / 2) dx += snap.width;
+    }
+    const moveBit = dx < 0 ? BOT_INPUT_LEFT : BOT_INPUT_RIGHT;
+    const absDx = Math.abs(dx);
+    const total = Math.max(rotSteps.length, absDx);
+    for (let i = 0; i < total; i++) {
+      let bits = 0;
+      if (i < rotSteps.length) bits |= rotSteps[i];
+      if (i < absDx) bits |= moveBit;
+      seq.push(bits);
+    }
+  };
+
+  const entry = chosen.entry;
+  if (entry && entry.action !== "drop") {
+    pushRotAndMove(entry.preRot, entry.preX);
+    seq.push(BOT_INPUT_SONIC_DROP);
+    if (entry.preSlideDir && entry.preSlides) {
+      const psBit = entry.preSlideDir < 0 ? BOT_INPUT_LEFT : BOT_INPUT_RIGHT;
+      for (let i = 0; i < entry.preSlides; i++) seq.push(psBit);
+      seq.push(BOT_INPUT_SONIC_DROP);
+    }
+    if (entry.action === "slide_left") {
+      for (let i = 0; i < (entry.slides ?? 1); i++) seq.push(BOT_INPUT_LEFT);
+      seq.push(BOT_INPUT_SONIC_DROP);
+    } else if (entry.action === "slide_right") {
+      for (let i = 0; i < (entry.slides ?? 1); i++) seq.push(BOT_INPUT_RIGHT);
+      seq.push(BOT_INPUT_SONIC_DROP);
+    } else if (entry.action === "rot_cw") {
+      seq.push(BOT_INPUT_ROT_CW);
+    } else if (entry.action === "rot_ccw") {
+      seq.push(BOT_INPUT_ROT_CCW);
+    } else if (entry.action === "rot_180") {
+      if (ruleset.rotation.allow_180) seq.push(BOT_INPUT_ROT_180);
+      else seq.push(BOT_INPUT_ROT_CW, BOT_INPUT_ROT_CW);
+    }
+    seq.push(BOT_INPUT_HARD_DROP);
+  } else {
+    pushRotAndMove(chosen.rot, chosen.x);
+    seq.push(BOT_INPUT_HARD_DROP);
+  }
+  return seq;
 }
