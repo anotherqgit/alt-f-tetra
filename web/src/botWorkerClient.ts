@@ -6,10 +6,13 @@ import {
   type EngineMoveCandidate,
   type EngineSearchBudget,
 } from "./botEngine";
+import { resetFuturesSession, runFuturesSearchForSession } from "./futuresPlanner";
+import type { NeuralBotCartridge } from "./neuralBot";
 import type { RenderSnapshot, Ruleset } from "./types";
 
 /**
- * Dedicated Web Worker client for off-main-thread Full-Queue Bot Engine search & Top All-Spins/DS scans.
+ * Dedicated Web Worker client for off-main-thread Full-Queue Bot Engine search,
+ * Persistent Futures MCTS + Multi-Kick All-Spin BFS planning, and Top All-Spins/DS scans.
  * Falls back transparently to synchronous main-thread search if Workers are unavailable.
  */
 export class BotWorkerClient {
@@ -63,6 +66,41 @@ export class BotWorkerClient {
       this.pendingMove.set(id, resolve);
       this.worker!.postMessage({ id, kind: "best_move", snap, ruleset, profile, budget });
     });
+  }
+
+  public findFuturesMoveAsync(
+    sessionId: string,
+    snap: RenderSnapshot,
+    ruleset: Ruleset,
+    cartridge?: NeuralBotCartridge,
+    nodeBudget?: number,
+    deterministic = false
+  ): Promise<EngineMoveCandidate | null> {
+    if (!this.worker) {
+      return Promise.resolve(runFuturesSearchForSession(sessionId, snap, ruleset, cartridge, nodeBudget, deterministic));
+    }
+    const id = ++this.reqId;
+    return new Promise((resolve) => {
+      this.pendingMove.set(id, resolve);
+      this.worker!.postMessage({
+        id,
+        kind: "futures_move",
+        sessionId,
+        snap,
+        ruleset,
+        cartridge,
+        nodeBudget,
+        deterministic,
+      });
+    });
+  }
+
+  public resetFuturesSession(sessionId: string): void {
+    if (!this.worker) {
+      resetFuturesSession(sessionId);
+      return;
+    }
+    this.worker.postMessage({ id: ++this.reqId, kind: "reset_futures", sessionId });
   }
 
   public findTopLinesAsync(

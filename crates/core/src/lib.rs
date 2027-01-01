@@ -9,6 +9,7 @@ mod combat;
 pub mod engine;
 pub mod fixed;
 pub mod frontier_gen;
+pub mod futures_dag;
 pub mod genome;
 pub mod input;
 pub mod kicks;
@@ -19,6 +20,8 @@ pub mod rng;
 pub mod ruleset;
 pub mod scenario;
 pub mod solver;
+pub mod spatial_nnue;
+pub mod spatial_nnue_weights;
 mod spins;
 pub mod state_dag;
 pub mod zk_receipt;
@@ -33,6 +36,14 @@ pub use fixed::Fixed16;
 pub use frontier_gen::{
     generate_frontier_world, FrontierQualityReport, GeneratedFrontierWorld, PlayerDnaBias,
     SynthesizedLaw, WorldFingerprint,
+};
+pub use futures_dag::{
+    bfs_bitboard_placements, clone_and_lock_bb, compute_realized_attack, search_futures_dag,
+    BitboardPlacement, FuturesSearchOutput,
+};
+pub use spatial_nnue::{
+    evaluate_spatial_state, extract_spatial_features, NeuralSearchConfig, SpatialBoardStats,
+    SpatialEvalOutput, SpatialNnueModel,
 };
 pub use genome::{breed_rulesets, enforce_orthogonal_axis_caps, EvolvedRuleset, GenomeLineage};
 pub use input::{HandlingConfig, InputFrame, InputTranslator, RawInputState};

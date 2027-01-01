@@ -243,6 +243,7 @@ export type Keybinds = Record<KeyAction, string[]>;
 export type PaletteId = "default" | "neon" | "pastel" | "colorblind";
 
 export type SoloModeId =
+  | "sandbox"
   | "free-play"
   | "sprint-40"
   | "blitz-2m"

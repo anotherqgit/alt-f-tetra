@@ -1,6 +1,14 @@
 import { WasmGame, hash_ruleset } from "./wasm/alt_f_tetra_core_wasm.js";
 import { decodeBinaryInputFrame, encodeBinaryInputFrame } from "./binaryProto";
 import { BotSwarmManager, type BotStyle } from "./bot";
+import {
+  createDefaultCartridge,
+  decodeCartridgeCode,
+  loadActiveCartridge,
+  loadSavedCartridges,
+  NEURAL_PRESET_LIST,
+  type NeuralBotCartridge,
+} from "./neuralBot";
 import { eventBus } from "./eventBus";
 import { gossipMesh } from "./gossipMesh";
 import { hexToBytes, loadOrCreateIdentity, randomHex, sha256Hex, type BrowserIdentity } from "./identity";
@@ -451,6 +459,25 @@ export class MultiplayerController {
       if (this.ws?.readyState === WebSocket.OPEN) this.syncMyConfigToServer();
       this.renderRoster();
     });
+    const refreshMpNeuralCartridges = () => {
+      const sel = document.getElementById("mp-bot-cartridge") as HTMLSelectElement | null;
+      if (!sel) return;
+      const saved = loadSavedCartridges();
+      sel.innerHTML =
+        `<option value="__active__">Active Sandbox Cartridge</option>` +
+        NEURAL_PRESET_LIST.map((p) => `<option value="preset:${p.id}">Preset: ${p.label}</option>`).join("") +
+        saved.map((c) => `<option value="saved:${c.id}">Saved: ${c.name}</option>`).join("");
+    };
+    const syncMpNeuralRow = () => {
+      const styleVal = (document.getElementById("mp-bot-style") as HTMLSelectElement)?.value;
+      const row = document.getElementById("mp-neural-bot-row");
+      if (row) row.style.display = styleVal === "neural" ? "grid" : "none";
+      if (styleVal === "neural") refreshMpNeuralCartridges();
+    };
+    document.getElementById("mp-bot-style")?.addEventListener("change", syncMpNeuralRow);
+    refreshMpNeuralCartridges();
+    syncMpNeuralRow();
+
     document.getElementById("btn-mp-add-bots")?.addEventListener("click", async () => {
       if (!this.isHost() || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       const style = ((document.getElementById("mp-bot-style") as HTMLSelectElement)?.value || "quad") as BotStyle;
@@ -458,6 +485,32 @@ export class MultiplayerController {
       const pps = Number((document.getElementById("mp-bot-pps") as HTMLInputElement).value) || 1.5;
       const target = ((document.getElementById("mp-bot-target") as HTMLSelectElement).value ||
         "random") as NonNullable<PlayerConfig["target_mode"]>;
+
+      let neuralCartridge: NeuralBotCartridge | undefined = undefined;
+      let futuresOverride: number | undefined = undefined;
+      if (style === "neural") {
+        const dnaText = ((document.getElementById("mp-bot-dna") as HTMLInputElement)?.value || "").trim();
+        if (dnaText) {
+          neuralCartridge = decodeCartridgeCode(dnaText) ?? undefined;
+          if (!neuralCartridge) {
+            this.log("Invalid Bot Cartridge DNA — falling back to selected Cartridge.");
+          }
+        }
+        if (!neuralCartridge) {
+          const cartVal = (document.getElementById("mp-bot-cartridge") as HTMLSelectElement)?.value || "__active__";
+          if (cartVal === "__active__") {
+            neuralCartridge = loadActiveCartridge();
+          } else if (cartVal.startsWith("preset:")) {
+            neuralCartridge = createDefaultCartridge(cartVal.slice(7));
+          } else if (cartVal.startsWith("saved:")) {
+            const id = cartVal.slice(6);
+            neuralCartridge = loadSavedCartridges().find((c) => c.id === id) ?? loadActiveCartridge();
+          }
+        }
+        const fnVal = Number((document.getElementById("mp-bot-futures-nodes") as HTMLSelectElement)?.value ?? "-1");
+        if (fnVal >= 0) futuresOverride = fnVal;
+      }
+
       const total = await this.botManager.addBots(
         count,
         style,
@@ -466,9 +519,12 @@ export class MultiplayerController {
         this.currentWsUrl,
         this.roomId,
         this.host.getRulesetJson(),
-        this.host.getRulesetHash()
+        this.host.getRulesetHash(),
+        neuralCartridge,
+        futuresOverride
       );
-      this.log(`Added ${Math.min(20, Math.max(1, count))} ${style} bot(s) @ ${pps.toFixed(1)} PPS (${target}) — total bots: ${total}`);
+      const label = style === "neural" && neuralCartridge ? `Neural (${neuralCartridge.name})` : style;
+      this.log(`Added ${Math.min(20, Math.max(1, count))} ${label} bot(s) @ ${pps.toFixed(1)} PPS (${target}) — total bots: ${total}`);
     });
     document.getElementById("btn-mp-clear-bots")?.addEventListener("click", () => {
       this.botManager.removeAll();

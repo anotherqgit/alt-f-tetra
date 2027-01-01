@@ -294,6 +294,7 @@ export interface BoardOverlayInfo {
   heatmapFaults?: number[];
   diffRefCells?: number[] | null;
   targetWellCol?: number; // -1 = off, 0..w-1
+  spatialMask?: { width: number; height: number; cells: number[] } | null;
   maskNextCount?: number; // -1 = normal, 0..5
   invisibleStack?: boolean;
   inputDisplayBits?: number;
@@ -1484,8 +1485,41 @@ export function renderGame(
     ctx.restore();
   }
 
-  // Free Play Training Overlays: Target Well Guide, Parity Checkerboard, Downstack Path & Keystroke Display
+  // Sandbox Training Overlays: Target Well Guide, Spatial Mask, Parity Checkerboard, Downstack Path & Keystroke Display
   if (!compact && snap.status === "playing") {
+    if (overlayInfo?.spatialMask && overlayInfo.spatialMask.cells.length > 0) {
+      const sm = overlayInfo.spatialMask;
+      const mw = Math.min(snap.width, sm.width);
+      const mh = Math.min(snap.height, sm.height);
+      ctx.save();
+      for (let y = 0; y < mh; y++) {
+        for (let x = 0; x < mw; x++) {
+          const mv = sm.cells[y * sm.width + x] ?? 0;
+          if (mv === 0) continue;
+          const px = boardX + x * cellSize;
+          const py = boardY + (snap.height - 1 - y) * cellSize;
+          if (mv === 1) {
+            // Keep Open / Forbidden zone
+            ctx.fillStyle = "rgba(248, 113, 113, 0.22)";
+            ctx.fillRect(px + 1, py + 1, cellSize - 2, cellSize - 2);
+            ctx.strokeStyle = "rgba(248, 113, 113, 0.65)";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(px + 3, py + 3);
+            ctx.lineTo(px + cellSize - 3, py + cellSize - 3);
+            ctx.stroke();
+          } else if (mv === 2) {
+            // Target Fill silhouette
+            ctx.fillStyle = "rgba(74, 222, 128, 0.22)";
+            ctx.fillRect(px + 1, py + 1, cellSize - 2, cellSize - 2);
+            ctx.strokeStyle = "rgba(74, 222, 128, 0.72)";
+            ctx.lineWidth = 1.2;
+            ctx.strokeRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
+          }
+        }
+      }
+      ctx.restore();
+    }
     if (overlayInfo?.targetWellCol !== undefined && overlayInfo.targetWellCol >= 0 && overlayInfo.targetWellCol < snap.width) {
       const wx = boardX + overlayInfo.targetWellCol * cellSize;
       ctx.save();

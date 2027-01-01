@@ -1,7 +1,9 @@
 import { WasmGame } from "./wasm/alt_f_tetra_core_wasm.js";
 import { buildBotInputSequence, findBestEngineMove } from "./botEngine";
+import { botWorkerClient } from "./botWorkerClient";
 import { hexToBytes, randomHex, sha256Hex } from "./identity";
 import type { PlayerConfig } from "./multiplayer";
+import { computeMacroTickDelay, createDefaultCartridge, type NeuralBotCartridge } from "./neuralBot";
 import type { RenderSnapshot, Ruleset, SimEvent } from "./types";
 
 interface BotIdentity {
@@ -41,7 +43,7 @@ async function createEphemeralBotIdentity(): Promise<BotIdentity> {
   }
 }
 
-export type BotStyle = "quad" | "infds" | "allspin" | "copycat" | "bestbot" | "xgboost";
+export type BotStyle = "quad" | "infds" | "allspin" | "copycat" | "bestbot" | "xgboost" | "neural";
 
 /**
  * Multi-Style AI Bot that connects as a real WebSocket peer in the lobby:
@@ -77,7 +79,12 @@ export class QuadBotClient {
   private planQueue: number[] = [];
   private copycatQueue: number[] = [];
   private lastBoardHeight = 0;
+  private lastMacroCooldown = -1;
   private disposed = false;
+  private planningInFlight = false;
+  private neuralCartridge?: NeuralBotCartridge;
+  private futuresNodesOverride?: number;
+  private sessionId = `mp-bot-${Math.random().toString(36).slice(2, 10)}`;
 
   constructor(
     public readonly name: string,
@@ -87,12 +94,16 @@ export class QuadBotClient {
     private pps: number,
     private targetMode: NonNullable<PlayerConfig["target_mode"]>,
     rulesetJson: string,
-    rulesetHash: string
+    rulesetHash: string,
+    neuralCartridge?: NeuralBotCartridge,
+    futuresNodesOverride?: number
   ) {
     this.rulesetJson = rulesetJson;
     this.baseRulesetJson = rulesetJson;
     this.rulesetHash = rulesetHash;
     this.ruleset = JSON.parse(rulesetJson) as Ruleset;
+    this.neuralCartridge = neuralCartridge ? structuredClone(neuralCartridge) : undefined;
+    this.futuresNodesOverride = futuresNodesOverride;
   }
 
   async connect(): Promise<void> {
@@ -162,6 +173,8 @@ export class QuadBotClient {
     this.roundActive = false;
     this.pendingNonceHex = null;
     this.revealSent = false;
+    this.planningInFlight = false;
+    botWorkerClient.resetFuturesSession(this.sessionId);
     if (this.tickTimer !== null) {
       window.clearInterval(this.tickTimer);
       this.tickTimer = null;
@@ -419,12 +432,17 @@ export class QuadBotClient {
 
     if (locked) {
       const hz = Math.max(30, this.ruleset.tick_rate_hz);
-      const ticksPerPiece = Math.max(1, Math.round(hz / Math.max(0.2, this.pps)));
-      // BestBot garbage timing: fast burst cancel under heavy spikes, brief tank/timing hold on small clean spikes!
-      if ((this.style === "bestbot" || this.style === "xgboost") && this.lastPlannedPending >= 4 && this.lastPlannedCleared > 0) {
-        this.ticksUntilNextPiece = Math.max(0, Math.round(ticksPerPiece * 0.65) - 4);
+      if (this.style === "neural" && this.lastMacroCooldown >= 0) {
+        this.ticksUntilNextPiece = this.lastMacroCooldown;
+        this.lastMacroCooldown = -1;
       } else {
-        this.ticksUntilNextPiece = Math.max(0, ticksPerPiece - 4);
+        const ticksPerPiece = Math.max(1, Math.round(hz / Math.max(0.2, this.pps)));
+        // BestBot garbage timing: fast burst cancel under heavy spikes, brief tank/timing hold on small clean spikes!
+        if ((this.style === "bestbot" || this.style === "xgboost") && this.lastPlannedPending >= 4 && this.lastPlannedCleared > 0) {
+          this.ticksUntilNextPiece = Math.max(0, Math.round(ticksPerPiece * 0.65) - 4);
+        } else {
+          this.ticksUntilNextPiece = Math.max(0, ticksPerPiece - 4);
+        }
       }
       this.bestbotTimedSpike = false;
       this.planQueue = [];
@@ -453,50 +471,106 @@ export class QuadBotClient {
     }
   }
 
-  /** Delegates ALL multiplayer bot styles to the unified Full-Queue Beam-Search Bot Engine (with real soft-drop spin/tuck execution & BestBot garbage timing)! */
+  /** Delegates multiplayer bots to Full-Queue Beam Search or off-thread Persistent Futures MCTS + Multi-Kick All-Spin BFS! */
   private planBestQuadMove(): void {
-    if (!this.game) return;
+    if (!this.game || this.planningInFlight) return;
     const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
     const active = snap.active;
     if (!active) return;
 
-    const chosen = findBestEngineMove(snap, this.ruleset, this.style);
-    if (!chosen) return;
+    const applyChosen = (chosen: ReturnType<typeof findBestEngineMove>) => {
+      if (!chosen || this.disposed || !this.roundActive) return;
+      this.lastPlannedCleared = chosen.clearedLines;
+      this.lastPlannedPending = snap.pending_garbage ?? 0;
 
-    this.lastPlannedCleared = chosen.clearedLines;
-    this.lastPlannedPending = snap.pending_garbage ?? 0;
-
-    // BestBot garbage timing: when holding a big counter-spike (Quad/Spin 2+) with small clean garbage incoming & safe stack,
-    // wait briefly so incoming garbage arrives cleanly before releasing the counter-spike!
-    if (
-      (this.style === "bestbot" || this.style === "xgboost") &&
-      !this.bestbotTimedSpike &&
-      snap.pending_garbage >= 1 &&
-      snap.pending_garbage <= 3 &&
-      (chosen.clearedLines >= 4 || (chosen.isTuckOrSpin && chosen.clearedLines >= 2))
-    ) {
-      let maxH = 0;
-      for (let y = snap.height - 1; y >= 0; y--) {
-        let occ = false;
-        for (let x = 0; x < snap.width; x++) {
-          if (snap.cells[y * snap.width + x] !== 0) {
-            occ = true;
+      if (
+        (this.style === "bestbot" || this.style === "xgboost" || this.style === "neural") &&
+        !this.bestbotTimedSpike &&
+        snap.pending_garbage >= 1 &&
+        snap.pending_garbage <= 3 &&
+        (chosen.clearedLines >= 4 || (chosen.isTuckOrSpin && chosen.clearedLines >= 2))
+      ) {
+        let maxH = 0;
+        for (let y = snap.height - 1; y >= 0; y--) {
+          let occ = false;
+          for (let x = 0; x < snap.width; x++) {
+            if ((snap.cells[y * snap.width + x] ?? 0) !== 0) {
+              occ = true;
+              break;
+            }
+          }
+          if (occ) {
+            maxH = y + 1;
             break;
           }
         }
-        if (occ) {
-          maxH = y + 1;
-          break;
+        this.lastBoardHeight = maxH;
+        if (maxH <= 10) {
+          this.bestbotTimedSpike = true;
+          this.ticksUntilNextPiece = 14;
+          return;
         }
       }
-      if (maxH <= 10) {
-        this.bestbotTimedSpike = true;
-        this.ticksUntilNextPiece = 14;
-        return;
+
+      this.planQueue = buildBotInputSequence(snap, this.ruleset, chosen);
+      if (this.style === "neural") {
+        const nCfg = this.neuralCartridge ?? createDefaultCartridge("allspin_futures");
+        let maxH = 0;
+        for (let y = snap.height - 1; y >= 0; y--) {
+          let occ = false;
+          for (let x = 0; x < snap.width; x++) {
+            if ((snap.cells[y * snap.width + x] ?? 0) !== 0) {
+              occ = true;
+              break;
+            }
+          }
+          if (occ) {
+            maxH = y + 1;
+            break;
+          }
+        }
+        this.lastBoardHeight = maxH;
+        const macro = computeMacroTickDelay({
+          maxPps: Math.max(0.2, this.pps),
+          hz: Math.max(30, this.ruleset.tick_rate_hz),
+          inputSeqLen: this.planQueue.length,
+          tempoMode: nCfg.cadence.tempoMode ?? "capped_smart",
+          maxHeight: maxH,
+          panicHeight: nCfg.goal.panicHeight,
+          pendingGarbage: snap.pending_garbage ?? 0,
+          clearedLines: chosen.clearedLines,
+          isSpin: chosen.isTuckOrSpin,
+          isTuck: Boolean(chosen.entry && chosen.entry.action !== "drop") || chosen.isTuckOrSpin,
+          b2bCount: snap.b2b_count,
+          confidenceGap: chosen.confidenceGap ?? 20,
+          hesitationMs: nCfg.cadence.hesitationMs,
+          piecesLocked: Number(snap.stats?.pieces_locked ?? 0),
+          hasOpener: Boolean(nCfg.openerId),
+        });
+        this.lastMacroCooldown = macro.cooldownTicks;
       }
+    };
+
+    if (this.style === "neural") {
+      const cfg = this.neuralCartridge ?? createDefaultCartridge("allspin_futures");
+      const nodes = this.futuresNodesOverride !== undefined ? this.futuresNodesOverride : (cfg.futuresNodes ?? 1500);
+      this.planningInFlight = true;
+      const promise =
+        nodes > 0
+          ? botWorkerClient.findFuturesMoveAsync(this.sessionId, snap, this.ruleset, cfg, nodes, false)
+          : botWorkerClient.findBestMoveAsync(snap, this.ruleset, "neural", { neuralConfig: cfg });
+      void promise
+        .then((chosen) => {
+          this.planningInFlight = false;
+          applyChosen(chosen);
+        })
+        .catch(() => {
+          this.planningInFlight = false;
+        });
+      return;
     }
 
-    this.planQueue = buildBotInputSequence(snap, this.ruleset, chosen);
+    applyChosen(findBestEngineMove(snap, this.ruleset, this.style));
   }
 }
 
@@ -516,7 +590,9 @@ export class BotSwarmManager {
     wsUrl: string,
     roomId: string,
     rulesetJson: string,
-    rulesetHash: string
+    rulesetHash: string,
+    neuralCartridge?: NeuralBotCartridge,
+    futuresNodesOverride?: number
   ): Promise<number> {
     const clamped = Math.max(1, Math.min(20, Math.floor(amount)));
     const safePps = Math.max(0.2, Math.min(10, pps));
@@ -527,6 +603,7 @@ export class BotSwarmManager {
       copycat: "CopycatBot",
       bestbot: "BestBot",
       xgboost: "BestBot",
+      neural: neuralCartridge?.name ? `NN:${neuralCartridge.name.slice(0, 14)}` : "NeuralBot",
     };
     for (let i = 0; i < clamped; i++) {
       this.counter += 1;
@@ -538,7 +615,9 @@ export class BotSwarmManager {
         safePps,
         targetMode,
         rulesetJson,
-        rulesetHash
+        rulesetHash,
+        neuralCartridge,
+        futuresNodesOverride
       );
       this.bots.push(bot);
       void bot.connect();

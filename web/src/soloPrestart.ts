@@ -82,8 +82,8 @@ export class SoloPrestartModal {
               <span>Instant Reset (Skip 0.7s Hold)</span>
             </label>
             <label class="field checkbox" style="margin:0">
-              <input type="checkbox" id="ps-countdown" ${currentQol.countdownEnabled ? "checked" : ""} ${modeId === "free-play" ? "disabled" : ""} />
-              <span>2s Start Countdown${modeId === "free-play" ? " (N/A in Free Play)" : ""}</span>
+              <input type="checkbox" id="ps-countdown" ${currentQol.countdownEnabled ? "checked" : ""} ${modeId === "free-play" || modeId === "sandbox" ? "disabled" : ""} />
+              <span>2s Start Countdown${modeId === "free-play" || modeId === "sandbox" ? " (N/A in Sandbox)" : ""}</span>
             </label>
           </div>
           ${
@@ -156,6 +156,7 @@ export class SoloPrestartModal {
 
   private buildTailoredFields(modeId: SoloModeId): string {
     switch (modeId) {
+      case "sandbox":
       case "free-play":
         return `
           <label class="field" style="margin:0">

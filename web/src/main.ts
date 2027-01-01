@@ -46,6 +46,10 @@ import { soloPrestartModal, type SoloLaunchOptions } from "./soloPrestart";
 import { assetPacks } from "./packs";
 import { decodeFumen } from "./fumen";
 import { buildBotInputSequence, evaluateMoveWithEngineCoach, findBestEngineMove, type EngineBotProfile } from "./botEngine";
+import { runFuturesSearchForSession } from "./futuresPlanner";
+import { computeMacroTickDelay } from "./neuralBot";
+import { sandboxNeuralUi } from "./sandboxNeuralUi";
+import { markWasmNeuralReady, runWasmNeuralFuturesSync } from "./wasmNeuralBridge";
 import { gameplayFx } from "./fxEngine";
 import { bindVfxAndHudSettings } from "./settingsController";
 import {
@@ -607,6 +611,7 @@ class AltFTetraApp {
 
     setLoader(18, "Loading game engine...");
     await initWasm();
+    markWasmNeuralReady();
 
     setLoader(42, "Loading background & visuals...");
     await new Promise<void>((resolve) => {
@@ -688,7 +693,7 @@ class AltFTetraApp {
     };
     document.getElementById("btn-welcome-freeplay")?.addEventListener("click", () => {
       markSeen();
-      void this.launchSoloMode("free-play");
+      void this.launchSoloMode("sandbox");
     });
     document.getElementById("btn-welcome-menu")?.addEventListener("click", () => {
       markSeen();
@@ -746,8 +751,9 @@ class AltFTetraApp {
     }
 
     const soloAliases: Record<string, SoloModeId> = {
-      freeplay: "free-play",
-      "free-play": "free-play",
+      sandbox: "sandbox",
+      freeplay: "sandbox",
+      "free-play": "sandbox",
       sprint: "sprint-40",
       "sprint-40": "sprint-40",
       blitz: "blitz-2m",
@@ -1026,7 +1032,7 @@ class AltFTetraApp {
     if (btn) {
       btn.textContent =
         origin === "play"
-          ? "← Back to Free Play"
+          ? "← Back to Sandbox"
           : origin === "multiplayer"
             ? "← Back to Lobby"
             : "← Menu";
@@ -1430,7 +1436,7 @@ class AltFTetraApp {
     if (!curHash.startsWith("#rs=") && !curHash.startsWith("#rsz=") && !curHash.startsWith("#cfg=")) {
       const nextHash =
         target === "play" && this.isFreePlay
-          ? "#free-play"
+          ? "#sandbox"
           : target === "menu"
             ? ""
             : target !== "play"
@@ -1927,7 +1933,7 @@ class AltFTetraApp {
 
     this.clearAllModeFlags();
     this.returnTab = "modes";
-    this.isFreePlay = modeId === "free-play";
+    this.isFreePlay = modeId === "free-play" || modeId === "sandbox";
     this.isGridRun = modeId === "grid-run";
     this.isCheese100Run = modeId === "cheese-20";
     this.cheeseTargetLines = cheeseTarget;
@@ -2236,13 +2242,14 @@ class AltFTetraApp {
     document.getElementById("btn-fp-undo")!.addEventListener("click", () => this.undoLastPiece());
     document.getElementById("btn-fp-redo")!.addEventListener("click", () => this.redoLastPiece());
 
-    // Compact 4-Tab Free Play Sidebar (Board | Queue | Garbage | Bot)
+    // Compact 5-Tab Sandbox Sidebar (Board | Queue | Garbage | Bot | Neural)
     const fpCats = Array.from(document.querySelectorAll<HTMLDetailsElement>("#freeplay-tools .fp-cat"));
     const fpTabGroups: Record<string, number[]> = {
       board: [0, 5],
       queue: [1, 2],
       garbage: [3],
       bot: [4],
+      neural: [6],
     };
     const applyFpTab = (tabKey: string) => {
       const indices = fpTabGroups[tabKey] ?? [0];
@@ -2259,6 +2266,62 @@ class AltFTetraApp {
       btn.addEventListener("click", () => applyFpTab(btn.dataset.fpTab ?? "board"));
     });
     if (fpCats.length >= 6) applyFpTab("board");
+
+    // Initialize Sandbox Neural Bot Studio (Phases 1, 2 & 3)
+    sandboxNeuralUi.init({
+      onCartridgeChanged: () => {
+        this.fpBotGhostCache = null;
+        this.fpBotGhostCacheKey = "";
+      },
+      onSyncAutoplayPps: (pps) => {
+        this.fpAutoplayPps = Math.max(0.5, Math.min(10, pps));
+        const ppsSlider = document.getElementById("fp-autoplay-pps") as HTMLInputElement | null;
+        const ppsVal = document.getElementById("val-fp-autoplay-pps");
+        if (ppsSlider) ppsSlider.value = String(Math.round(this.fpAutoplayPps * 10));
+        if (ppsVal) ppsVal.textContent = `${this.fpAutoplayPps.toFixed(1)} PPS`;
+      },
+      onNotify: (msg) => this.showCallout(msg),
+      onMaskPaintModeChanged: (active) => {
+        if (active) {
+          this.freePlayPaintMode = false;
+          this.fpHighlightMode = false;
+          paintBtn.textContent = "Paint: OFF";
+          const hlBtn = document.getElementById("btn-fp-highlight");
+          if (hlBtn) hlBtn.textContent = "Highlight: OFF";
+          stage.classList.remove("highlight-active");
+          stage.classList.add("paint-active");
+        } else if (!this.freePlayPaintMode) {
+          stage.classList.remove("paint-active");
+        }
+      },
+      getBoardSize: () => ({ width: this.ruleset.board.width, height: this.ruleset.board.height }),
+    });
+
+    // Quick Neural Play / Neural Ghost toggle buttons inside Neural tab
+    document.getElementById("btn-nn-quick-autoplay")?.addEventListener("click", () => {
+      const styleSel = document.getElementById("fp-autoplay-style") as HTMLSelectElement | null;
+      if (styleSel) styleSel.value = "neural";
+      this.fpAutoplayStyle = "neural";
+      this.fpAutoplayEnabled = !this.fpAutoplayEnabled;
+      this.fpAutoplayQueue = [];
+      this.fpAutoplayCooldown = 0;
+      const apBtn = document.getElementById("btn-fp-autoplay");
+      if (apBtn) apBtn.textContent = `Bot Autoplay: ${this.fpAutoplayEnabled ? "ON" : "OFF"}`;
+      const qBtn = document.getElementById("btn-nn-quick-autoplay");
+      if (qBtn) qBtn.textContent = this.fpAutoplayEnabled ? "⏹ Stop Neural" : "▶ Neural Play";
+    });
+    document.getElementById("btn-nn-quick-ghost")?.addEventListener("click", () => {
+      const gSel = document.getElementById("fp-bot-ghost-style") as HTMLSelectElement | null;
+      const gCb = document.getElementById("fp-bot-ghost-toggle") as HTMLInputElement | null;
+      if (gSel) gSel.value = "neural";
+      this.fpBotGhostStyle = "neural";
+      this.fpBotGhostEnabled = !this.fpBotGhostEnabled;
+      if (gCb) gCb.checked = this.fpBotGhostEnabled;
+      this.fpBotGhostCache = null;
+      this.fpBotGhostCacheKey = "";
+      const qBtn = document.getElementById("btn-nn-quick-ghost");
+      if (qBtn) qBtn.classList.toggle("primary", this.fpBotGhostEnabled);
+    });
 
     // Unified Tabbed Settings Screen (#cfg-tab-bar)
     const cfgCards = Array.from(document.querySelectorAll<HTMLElement>("#tab-config .editor-grid > .card"));
@@ -2603,12 +2666,17 @@ class AltFTetraApp {
       for (let step = 0; step < count; step++) {
         const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
         if (!snap.active) break;
-        const chosen = findBestEngineMove(
-          snap,
-          this.ruleset,
-          style,
-          depthSel > 0 ? { maxDepth: depthSel, beamWidth: 6 } : undefined
-        );
+        const isNeural = style === "neural";
+        const neuralCfg = isNeural ? sandboxNeuralUi.getEffectiveCartridge() : undefined;
+        const chosen =
+          isNeural && neuralCfg && (neuralCfg.futuresNodes ?? 0) > 0
+            ? (runWasmNeuralFuturesSync(snap, this.ruleset, neuralCfg, neuralCfg.futuresNodes) ??
+               runFuturesSearchForSession("sandbox-takeover", snap, this.ruleset, neuralCfg, neuralCfg.futuresNodes, false))
+            : findBestEngineMove(snap, this.ruleset, style, {
+                ...(depthSel > 0 ? { maxDepth: depthSel, beamWidth: 6 } : {}),
+                ...(neuralCfg ? { neuralConfig: neuralCfg } : {}),
+              });
+        if (isNeural) sandboxNeuralUi.recordEvaluatedMove(snap, this.ruleset, chosen);
         if (!chosen) break;
         const seq = buildBotInputSequence(snap, this.ruleset, chosen);
         for (const b of seq) this.game.step(b);
@@ -2731,9 +2799,9 @@ class AltFTetraApp {
       imgInput.value = "";
     });
 
-    // Duplicate Free Play button inside Practice Modes
+    // Duplicate Sandbox button inside Practice Modes
     document.getElementById("btn-practice-freeplay")?.addEventListener("click", async () => {
-      const cfg = await buildSoloModeConfig("free-play");
+      const cfg = await buildSoloModeConfig("sandbox");
       this.clearAllModeFlags();
       this.returnTab = "training";
       this.isFreePlay = true;
@@ -2812,7 +2880,8 @@ class AltFTetraApp {
       return [(ev.clientX - rect.left) * scaleX, (ev.clientY - rect.top) * scaleY];
     };
     const paintAtPointer = (ev: MouseEvent) => {
-      if (!this.isFreePlay || !this.freePlayPaintMode || this.activeTab !== "play") return;
+      const maskActive = sandboxNeuralUi.maskBrush !== "off";
+      if (!this.isFreePlay || (!this.freePlayPaintMode && !maskActive) || this.activeTab !== "play") return;
       const [cx, cy] = canvasCoordsFromEvent(ev);
       const { cellSize, boardX, boardY } = computeBoardLayout(
         this.canvas.width,
@@ -2825,7 +2894,11 @@ class AltFTetraApp {
       const gyFromTop = Math.floor((cy - boardY) / cellSize);
       const gy = this.ruleset.board.height - 1 - gyFromTop;
       if (gx >= 0 && gx < this.ruleset.board.width && gy >= 0 && gy < this.ruleset.board.height) {
-        this.game.set_board_cell(gx, gy, paintVal);
+        if (maskActive) {
+          sandboxNeuralUi.paintMaskCell(gx, gy, paintVal === 0);
+        } else {
+          this.game.set_board_cell(gx, gy, paintVal);
+        }
       }
     };
 
@@ -2840,14 +2913,15 @@ class AltFTetraApp {
         if (this.fpHighlightStrokes.length > 60) this.fpHighlightStrokes.shift();
         return;
       }
-      if (!this.freePlayPaintMode) return;
+      const maskActive = sandboxNeuralUi.maskBrush !== "off";
+      if (!this.freePlayPaintMode && !maskActive) return;
       isDragging = true;
       const brushSel = Number((document.getElementById("fp-paint-brush") as HTMLSelectElement)?.value ?? "65535");
-      paintVal = ev.button === 2 || ev.shiftKey ? 0 : brushSel;
+      paintVal = ev.button === 2 || ev.shiftKey ? 0 : maskActive ? 1 : brushSel;
       paintAtPointer(ev);
     });
     this.canvas.addEventListener("contextmenu", (ev) => {
-      if (this.isFreePlay && (this.freePlayPaintMode || this.fpHighlightMode)) ev.preventDefault();
+      if (this.isFreePlay && (this.freePlayPaintMode || this.fpHighlightMode || sandboxNeuralUi.maskBrush !== "off")) ev.preventDefault();
     });
     window.addEventListener("mousemove", (ev) => {
       if (isHighlighting && this.isFreePlay && this.fpHighlightMode) {
@@ -7104,17 +7178,66 @@ class AltFTetraApp {
           const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
           if (snap.active) {
             const depthSel = Number((document.getElementById("fp-bot-depth") as HTMLSelectElement)?.value || "0");
-            const chosen = findBestEngineMove(
-              snap,
-              this.ruleset,
-              this.fpAutoplayStyle,
-              depthSel > 0 ? { maxDepth: depthSel, beamWidth: 6 } : undefined
-            );
+            const isNeural = this.fpAutoplayStyle === "neural";
+            const neuralCfg = isNeural ? sandboxNeuralUi.getEffectiveCartridge() : undefined;
+            const chosen =
+              isNeural && neuralCfg && (neuralCfg.futuresNodes ?? 0) > 0
+                ? (runWasmNeuralFuturesSync(snap, this.ruleset, neuralCfg, neuralCfg.futuresNodes) ??
+                   runFuturesSearchForSession("sandbox-autoplay", snap, this.ruleset, neuralCfg, neuralCfg.futuresNodes, false))
+                : findBestEngineMove(
+                    snap,
+                    this.ruleset,
+                    this.fpAutoplayStyle,
+                    {
+                      ...(depthSel > 0 ? { maxDepth: depthSel, beamWidth: 6 } : {}),
+                      ...(neuralCfg ? { neuralConfig: neuralCfg } : {}),
+                    }
+                  );
+            if (isNeural) {
+              sandboxNeuralUi.recordEvaluatedMove(snap, this.ruleset, chosen);
+            }
             if (chosen) {
               this.fpAutoplayQueue = buildBotInputSequence(snap, this.ruleset, chosen);
               const hz = Math.max(30, this.ruleset.tick_rate_hz || 60);
-              const ticksPerPiece = Math.max(1, Math.round(hz / Math.max(0.5, this.fpAutoplayPps)));
-              this.fpAutoplayCooldown = Math.max(0, ticksPerPiece - this.fpAutoplayQueue.length);
+              if (neuralCfg) {
+                let maxRow = 0;
+                for (let y = snap.height - 1; y >= 0; y--) {
+                  let hasBlock = false;
+                  for (let x = 0; x < snap.width; x++) {
+                    if ((snap.cells[y * snap.width + x] ?? 0) !== 0) {
+                      hasBlock = true;
+                      break;
+                    }
+                  }
+                  if (hasBlock) {
+                    maxRow = y + 1;
+                    break;
+                  }
+                }
+                const macro = computeMacroTickDelay({
+                  maxPps: Math.max(0.5, this.fpAutoplayPps),
+                  hz,
+                  inputSeqLen: this.fpAutoplayQueue.length,
+                  tempoMode: neuralCfg.cadence.tempoMode ?? "capped_smart",
+                  maxHeight: maxRow,
+                  panicHeight: neuralCfg.goal.panicHeight,
+                  pendingGarbage: snap.pending_garbage ?? 0,
+                  clearedLines: chosen.clearedLines,
+                  isSpin: chosen.isTuckOrSpin,
+                  isTuck: Boolean(chosen.entry && chosen.entry.action !== "drop") || chosen.isTuckOrSpin,
+                  b2bCount: snap.b2b_count,
+                  confidenceGap: chosen.confidenceGap ?? 20,
+                  hesitationMs: neuralCfg.cadence.hesitationMs,
+                  piecesLocked: Number(snap.stats?.pieces_locked ?? 0),
+                  hasOpener: Boolean(neuralCfg.openerId),
+                });
+                chosen.tempoLabel = macro.label;
+                this.fpAutoplayCooldown = macro.cooldownTicks;
+                sandboxNeuralUi.recordEvaluatedMove(snap, this.ruleset, chosen);
+              } else {
+                const ticksPerPiece = Math.max(1, Math.round(hz / Math.max(0.5, this.fpAutoplayPps)));
+                this.fpAutoplayCooldown = Math.max(0, ticksPerPiece - this.fpAutoplayQueue.length);
+              }
             }
           }
         }
@@ -7730,6 +7853,25 @@ class AltFTetraApp {
               }
             }
           }
+          // Live LoRA Imitation: learn from player placements in Sandbox when enabled
+          if (!this.fpAutoplayEnabled && sandboxNeuralUi.learnFromMe) {
+            const lockedEv = stepEvents.some((e) => e.type === "piece_locked");
+            if (lockedEv && this.fpPrevCells) {
+              const clearEv = stepEvents.find((e) => e.type === "lines_cleared");
+              const prevPseudoSnap = {
+                ...snap,
+                cells: this.fpPrevCells,
+                active: { piece_idx: this.fpPrevPieceIdx, x: 3, y: snap.height - 2, rotation: 0 },
+              } as unknown as RenderSnapshot;
+              sandboxNeuralUi.recordHumanPlacement(
+                prevPseudoSnap,
+                snap,
+                this.ruleset,
+                clearEv?.count ?? 0,
+                Boolean(clearEv?.spin && clearEv.spin !== "none")
+              );
+            }
+          }
           if (this.fpAiCriticEnabled) {
             const lockedEv = stepEvents.some((e) => e.type === "piece_locked");
             if (lockedEv && this.fpPrevCells) {
@@ -7944,19 +8086,32 @@ class AltFTetraApp {
         let botGhostsPayload: BotGhostGuide[] | undefined = undefined;
         if (this.isFreePlay && this.fpBotGhostEnabled && snap.status === "playing" && snap.active) {
           const depthSel = Number((document.getElementById("fp-bot-depth") as HTMLSelectElement)?.value || "0");
-          const cacheKey = `${this.fpBotGhostStyle}:${depthSel}:${snap.stats.pieces_locked}:${snap.active.piece_idx}:${snap.hold_piece ?? -1}:${snap.next_queue.slice(0, 4).join(",")}`;
+          const isNeuralGhost = this.fpBotGhostStyle === "neural";
+          const nnRev = isNeuralGhost ? sandboxNeuralUi.revision : 0;
+          const cacheKey = `${this.fpBotGhostStyle}:${nnRev}:${depthSel}:${snap.stats.pieces_locked}:${snap.active.piece_idx}:${snap.hold_piece ?? -1}:${snap.next_queue.slice(0, 4).join(",")}`;
           if (cacheKey !== this.fpBotGhostCacheKey) {
             this.fpBotGhostCacheKey = cacheKey;
             const style = this.fpBotGhostStyle;
-            void botWorkerClient
-              .findBestMoveAsync(
-                snap,
-                this.ruleset,
-                style,
-                depthSel > 0 ? { maxDepth: depthSel, beamWidth: 6 } : undefined
-              )
-              .then((cand) => {
+            const neuralCfg = isNeuralGhost ? sandboxNeuralUi.getEffectiveCartridge() : undefined;
+            const useFuturesGhost = Boolean(isNeuralGhost && neuralCfg && (neuralCfg.futuresNodes ?? 0) > 0);
+            const ghostPromise = useFuturesGhost
+              ? botWorkerClient.findFuturesMoveAsync(
+                  "sandbox-ghost",
+                  snap,
+                  this.ruleset,
+                  neuralCfg,
+                  neuralCfg!.futuresNodes,
+                  true
+                )
+              : botWorkerClient.findBestMoveAsync(snap, this.ruleset, style, {
+                  ...(depthSel > 0 ? { maxDepth: depthSel, beamWidth: 6 } : {}),
+                  ...(neuralCfg ? { neuralConfig: neuralCfg, deterministic: true } : {}),
+                });
+            void ghostPromise.then((cand) => {
                 if (this.fpBotGhostCacheKey !== cacheKey) return;
+                if (style === "neural") {
+                  sandboxNeuralUi.recordEvaluatedMove(snap, this.ruleset, cand);
+                }
                 this.fpBotGhostCache = cand
                   ? {
                       pieceIdx: cand.pieceIdx,
@@ -7964,8 +8119,8 @@ class AltFTetraApp {
                       y: cand.y,
                       rot: cand.rot,
                       useHold: cand.useHold,
-                      styleLabel: style,
-                      color: "#34d399",
+                      styleLabel: style === "neural" ? "NNUE" : style,
+                      color: style === "neural" ? "#c084fc" : "#34d399",
                     }
                   : null;
               });
@@ -8096,6 +8251,7 @@ class AltFTetraApp {
           heatmapFaults: fpHeatmap ? this.fpHeatmapFaults : undefined,
           diffRefCells: this.isFreePlay ? this.fpDiffRefCells : undefined,
           targetWellCol: fpWellCol,
+          spatialMask: this.isFreePlay ? sandboxNeuralUi.getSpatialMaskOverlay() : null,
           maskNextCount: fpMaskNext,
           invisibleStack: fpInvis,
           inputDisplayBits: fpKeyDisp ? this.fpLastInputBits : undefined,
@@ -9142,9 +9298,9 @@ app.start().then(() => {
       {
         title: "1. Top All-Spins & Downstack Ghost Scanner",
         summary: "Off-thread Web Worker scans all reachable 1-piece & 2-piece All-Spin and Downstack combos with live ghost preview.",
-        actionLabel: "Open Free Play Scanner",
+        actionLabel: "Open Sandbox Scanner",
         onAction: () => {
-          void app.launchSoloMode("free-play").then(() => {
+          void app.launchSoloMode("sandbox").then(() => {
             document.getElementById("btn-fp-top-allspins")?.click();
           });
         },
@@ -9425,7 +9581,7 @@ app.start().then(() => {
       }
     },
   });
-  document.getElementById("btn-menu-freeplay")?.addEventListener("click", () => void app.launchSoloMode("free-play"));
+  document.getElementById("btn-menu-freeplay")?.addEventListener("click", () => void app.launchSoloMode("sandbox"));
   document.getElementById("btn-menu-coach-lab")?.addEventListener("click", () => openBotCoachLab());
   document.getElementById("btn-menu-palette")?.addEventListener("click", () => frontierUi.toggleCommandPalette());
   document.getElementById("btn-menu-orbital")?.addEventListener("click", () => uiOverhaul.toggleOrbitalDrawer());

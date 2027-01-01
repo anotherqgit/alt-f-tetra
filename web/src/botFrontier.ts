@@ -6,6 +6,7 @@ import {
   type EngineBotProfile,
   type EngineMoveCandidate,
 } from "./botEngine";
+import { createDefaultCartridge, evaluateNeuralMove, type NeuralBotCartridge } from "./neuralBot";
 import { kinematicsTracker, type PlaystyleDna } from "./kinematics";
 import { listSavedReplays } from "./replayStore";
 import { synthesizeConstraintPuzzle, type SynthesizedPuzzleResult } from "./sevenSigma";
@@ -288,37 +289,32 @@ export async function buildMistakeCurriculum(ruleset: Ruleset): Promise<Curricul
   return drills;
 }
 
-// 8. Neural-Symbolic Hybrid NNUE-Style Quantized Bitboard Evaluator
-const NNUE_W1 = [
-  [-14, -4, -3, -2, 6, 9, -8, -11],
-  [-18, -6, -2, -3, 8, 5, -5, -14],
-  [-10, -3, -5, -1, 11, 12, -10, -6],
-  [-12, -8, -2, -4, 4, 7, -12, -9],
-];
-const NNUE_B1 = [24, 18, 20, 16];
-const NNUE_W2 = [1.4, 1.2, 1.6, 1.1];
-
-export function evaluateNnueBitboard(grid: Uint32Array, w: number, h: number, b2b: number, pendingGarbage: number): number {
+// 8. Neural-Symbolic Hybrid FiLM Multi-Head NNUE Bitboard Evaluator (delegates to neuralBot.ts)
+export function evaluateNnueBitboard(
+  grid: Uint32Array,
+  w: number,
+  h: number,
+  b2b: number,
+  pendingGarbage: number,
+  cartridge?: NeuralBotCartridge
+): number {
   const m = analyzeBoardMetrics(grid, w, h);
-  const feat = [
-    m.holes,
-    m.maxH,
-    m.bumpiness,
-    m.rowTrans,
-    m.wellDepth,
-    m.tSlotCount + b2b,
-    m.extraDependencies,
-    pendingGarbage,
-  ];
-  let out = 0;
-  for (let i = 0; i < NNUE_W1.length; i++) {
-    let acc = NNUE_B1[i];
-    const row = NNUE_W1[i];
-    for (let j = 0; j < feat.length; j++) {
-      acc += row[j] * feat[j];
-    }
-    const relu = acc > 0 ? acc : acc * 0.1; // LeakyReLU keeps negative gradients informative
-    out += relu * NNUE_W2[i];
-  }
-  return Math.round(out * 10) / 10;
+  const cfg = cartridge ?? createDefaultCartridge("grandmaster");
+  return evaluateNeuralMove(
+    {
+      metrics: m,
+      grid,
+      w,
+      h,
+      cleared: 0,
+      isSpin: false,
+      isTuckOrDrop: "drop",
+      useHold: false,
+      b2bCount: b2b,
+      comboCount: 0,
+      pendingGarbage,
+      pieceName: "T",
+    },
+    cfg
+  ).total;
 }

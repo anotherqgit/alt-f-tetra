@@ -1,4 +1,10 @@
 import botProfilesData from "../../data/bot-profiles.json";
+import {
+  createDefaultCartridge,
+  evaluateNeuralMove,
+  type NeuralBotCartridge,
+  type NeuralHeadAttribution,
+} from "./neuralBot";
 import { getSrsPlusKicks } from "./reversePuzzleEngine";
 import type { PieceDef, RenderSnapshot, Ruleset } from "./types";
 
@@ -14,12 +20,16 @@ export const BOT_PROFILE_CONFIGS = botProfilesData.profiles;
  * - Configurable search budget (`maxDepth`, `beamWidth`) for zero-freeze live replay review + deep gameplay vision
  */
 
-export type EngineBotProfile = "quad" | "infds" | "allspin" | "copycat" | "bestbot" | "xgboost";
+export type EngineBotProfile = "quad" | "infds" | "allspin" | "copycat" | "bestbot" | "xgboost" | "neural";
 
 export interface EngineSearchBudget {
   maxDepth?: number;
   beamWidth?: number;
   skipDeepSpins?: boolean;
+  neuralConfig?: NeuralBotCartridge;
+  deterministic?: boolean;
+  futuresNodes?: number;
+  sessionId?: string;
 }
 
 export interface EngineMoveEntry {
@@ -47,6 +57,14 @@ export interface EngineMoveCandidate {
   spinChainCount?: number;
   pv?: string[];
   planLabel?: string;
+  headAttribution?: NeuralHeadAttribution;
+  placedCells?: [number, number][];
+  inputPath?: number[];
+  nodesSearched?: number;
+  maxDepthReached?: number;
+  confidenceGap?: number;
+  tempoLabel?: string;
+  runnerUp?: EngineMoveCandidate;
 }
 
 export interface EngineCoachReport {
@@ -615,7 +633,10 @@ export function generateReachablePlacements(
   pendingGarbage: number,
   comboCount = 0,
   ruleset?: Ruleset,
-  skipDeepSpins = false
+  skipDeepSpins = false,
+  neuralConfig?: NeuralBotCartridge,
+  prevHoles?: number,
+  piecesLocked?: number
 ): EngineMoveCandidate[] {
   const candidates: EngineMoveCandidate[] = [];
   const seen = new Set<number>();
@@ -623,8 +644,60 @@ export function generateReachablePlacements(
     ruleset?.mechanics?.rotation_disabled || piece.name === "O"
       ? 1
       : Math.min(4, piece.orientations.length);
-  const deepSpinSearch = !skipDeepSpins && (profile === "allspin" || profile === "bestbot" || profile === "xgboost");
+  const activeNeural = profile === "neural" ? (neuralConfig ?? createDefaultCartridge("grandmaster")) : undefined;
+  const deepSpinSearch =
+    !skipDeepSpins &&
+    (profile === "allspin" ||
+      profile === "bestbot" ||
+      profile === "xgboost" ||
+      (profile === "neural" && !activeNeural?.constraints.onlyCleanDrops));
   const maxH = h + 4;
+
+  const scorePlacement = (
+    next: Uint32Array,
+    cleared: number,
+    isSpin: boolean,
+    kind: "drop" | "tuck" | "spin",
+    offsets: { x: number; y: number }[],
+    px: number,
+    py: number
+  ): { total: number; transientScore: number; boardScore: number; headAttribution?: NeuralHeadAttribution; placedCells?: [number, number][] } => {
+    if (activeNeural) {
+      const m = analyzeBoardMetrics(next, w, h);
+      const placedCells: [number, number][] = offsets.map((o) => [px + o.x, py + o.y]);
+      const attr = evaluateNeuralMove(
+        {
+          metrics: m,
+          prevHoles,
+          prevCavities: prevHoles !== undefined ? undefined : undefined,
+          grid: next,
+          w,
+          h,
+          cleared,
+          isSpin,
+          isTuckOrDrop: kind,
+          useHold,
+          b2bCount,
+          comboCount,
+          pendingGarbage,
+          pieceName: piece.name,
+          placedCells,
+          piecesLocked,
+          ruleset,
+        },
+        activeNeural
+      );
+      const transientPart = attr.weighted.burst + attr.weighted.combo + attr.openerBonus + (cleared > 0 ? attr.weighted.pc * 0.5 : 0);
+      return {
+        total: attr.total,
+        transientScore: transientPart,
+        boardScore: attr.total - transientPart,
+        headAttribution: attr,
+        placedCells,
+      };
+    }
+    return evaluateBoardEngineSplit(next, w, h, cleared, isSpin, profile, b2bCount, pendingGarbage, comboCount, ruleset, piece.name);
+  };
 
   const trySrsKicksFrom = (
     baseX: number,
@@ -680,7 +753,7 @@ export function generateReachablePlacements(
               (piece.name === "T" || spinMode === "immobile_all_pieces" || spinMode === "all_mini" || spinMode === "t_spin_plus_all_spin");
             // Post-kick drop (ty < sy) cancels spin in engine.rs; only count true spin when ty === sy
             const isTrueSpin = pieceCanSpin && ty === sy && (imm || piece.name === "T");
-            const ev = evaluateBoardEngineSplit(next, w, h, cleared, isTrueSpin, profile, b2bCount, pendingGarbage, comboCount, ruleset, piece.name);
+            const ev = scorePlacement(next, cleared, isTrueSpin, isTrueSpin ? "spin" : "tuck", nextOffsets, sx, ty);
             candidates.push({
               useHold,
               pieceIdx,
@@ -694,6 +767,8 @@ export function generateReachablePlacements(
               boardScore: ev.boardScore,
               afterGrid: next,
               entry: { preX, preRot, action, preSlideDir, preSlides },
+              headAttribution: ev.headAttribution,
+              placedCells: ev.placedCells,
             });
           }
         }
@@ -734,7 +809,7 @@ export function generateReachablePlacements(
         seen.add(key);
         const imm = isImmobileBB(grid, offsets, x, y, w, maxH);
         const { next, cleared } = cloneAndLockBB(grid, offsets, x, y, w, h);
-        const ev = evaluateBoardEngineSplit(next, w, h, cleared, imm, profile, b2bCount, pendingGarbage, comboCount, ruleset, piece.name);
+        const ev = scorePlacement(next, cleared, imm, "drop", offsets, x, y);
         candidates.push({
           useHold,
           pieceIdx,
@@ -748,6 +823,8 @@ export function generateReachablePlacements(
           boardScore: ev.boardScore,
           afterGrid: next,
           entry: { preX: x, preRot: rot, action: "drop" },
+          headAttribution: ev.headAttribution,
+          placedCells: ev.placedCells,
         });
       }
 
@@ -774,7 +851,7 @@ export function generateReachablePlacements(
               seen.add(tkey);
               const { next, cleared } = cloneAndLockBB(grid, offsets, tx, ty, w, h);
               // Plain lateral slide tucks do NOT end on a rotation, so they are NOT Spins!
-              const ev = evaluateBoardEngineSplit(next, w, h, cleared, false, profile, b2bCount, pendingGarbage, comboCount, ruleset, piece.name);
+              const ev = scorePlacement(next, cleared, false, "tuck", offsets, tx, ty);
               candidates.push({
                 useHold,
                 pieceIdx,
@@ -788,6 +865,8 @@ export function generateReachablePlacements(
                 boardScore: ev.boardScore,
                 afterGrid: next,
                 entry: { preX: x, preRot: rot, action: dir < 0 ? "slide_left" : "slide_right", slides: dist },
+                headAttribution: ev.headAttribution,
+                placedCells: ev.placedCells,
               });
             }
             if (deepSpinSearch && numRots > 1 && dist === 1) {
@@ -836,6 +915,9 @@ export function findBestEngineMove(
   const fullQueue = [snap.active.piece_idx, ...snap.next_queue];
   const initialHold = snap.hold_piece !== null ? snap.hold_piece : -1;
   const maxDepth = Math.min(fullQueue.length, budget?.maxDepth ?? fullQueue.length);
+  const baseMetricsRoot = analyzeBoardMetrics(baseGrid, w, h);
+  const piecesLockedRoot = Number(snap.stats?.pieces_locked ?? 0);
+  const neuralCfg = profile === "neural" ? (budget?.neuralConfig ?? createDefaultCartridge("grandmaster")) : undefined;
 
   const expandNode = (
     grid: Uint32Array,
@@ -871,7 +953,8 @@ export function findBestEngineMove(
       const tempoPenalty = snap.pending_garbage >= 4 && isSlowTuck ? 14 : 0;
       const cancelUrgencyBonus = snap.pending_garbage >= 4 && m.clearedLines > 0 && !isSlowTuck ? 22 : 0;
       // Cold Clear post-boardstate evaluation: accumulate transient rewards across plies + leaf post-boardstate health ONCE!
-      const isSplitProfile = profile === "bestbot" || profile === "xgboost";
+      const isSplitProfile = profile === "bestbot" || profile === "xgboost" || profile === "neural";
+      const policyBoost = isRoot && m.headAttribution ? m.headAttribution.policyPrior * 1.2 : 0;
       const nextTransient =
         (parentNode ? parentNode.cumTransient : 0) +
         (m.transientScore ?? 0) +
@@ -880,7 +963,7 @@ export function findBestEngineMove(
         tempoPenalty -
         holdPenalty;
       const totalEval = isSplitProfile
-        ? nextTransient + (m.boardScore ?? m.score)
+        ? nextTransient + (m.boardScore ?? m.score) + policyBoost
         : (parentNode ? parentNode.cumScore * 0.72 : 0) + m.score + multiSpinBonus - holdPenalty;
       out.push({
         grid: m.afterGrid,
@@ -900,21 +983,23 @@ export function findBestEngineMove(
     const skipDeep = Boolean(budget?.skipDeepSpins);
     if (curPiece) {
       const moves = generateReachablePlacements(
-        grid, curPiece, curPieceIdx, w, h, false, profile, curB2b, snap.pending_garbage, curCombo, ruleset, skipDeep
+        grid, curPiece, curPieceIdx, w, h, false, profile, curB2b, snap.pending_garbage, curCombo, ruleset, skipDeep,
+        neuralCfg, isRoot ? baseMetricsRoot.holes : undefined, piecesLockedRoot + qIdx
       );
       for (let i = 0; i < moves.length; i++) {
         pushChild(moves[i], curPiece.name, holdIdx, qIdx + 1, 0);
       }
     }
 
-    if (ruleset.hold.enabled) {
+    if (ruleset.hold.enabled && !(neuralCfg?.constraints.noHold)) {
       const altPieceIdx = holdIdx >= 0 ? holdIdx : fullQueue[qIdx + 1];
       const nextHold = curPieceIdx;
       const nextQOffset = holdIdx >= 0 ? qIdx + 1 : qIdx + 2;
       if (altPieceIdx !== undefined && altPieceIdx !== curPieceIdx && ruleset.pieces[altPieceIdx]) {
         const altPiece = ruleset.pieces[altPieceIdx];
         const hMoves = generateReachablePlacements(
-          grid, altPiece, altPieceIdx, w, h, true, profile, curB2b, snap.pending_garbage, curCombo, ruleset, skipDeep
+          grid, altPiece, altPieceIdx, w, h, true, profile, curB2b, snap.pending_garbage, curCombo, ruleset, skipDeep,
+          neuralCfg, isRoot ? baseMetricsRoot.holes : undefined, piecesLockedRoot + qIdx
         );
         for (let i = 0; i < hMoves.length; i++) {
           pushChild(hMoves[i], altPiece.name, nextHold, nextQOffset, 0.5);
@@ -943,7 +1028,7 @@ export function findBestEngineMove(
     return kept;
   };
 
-  const isWideSearch = profile === "bestbot" || profile === "xgboost" || profile === "allspin";
+  const isWideSearch = profile === "bestbot" || profile === "xgboost" || profile === "allspin" || profile === "neural";
   const baseW = budget?.beamWidth ?? (isWideSearch ? 10 : 6);
   beam = pruneBeam(beam, baseW);
 
@@ -979,11 +1064,32 @@ export function findBestEngineMove(
     beam = pruneBeam(nextBeam, targetWidth);
   }
 
-  const winner = beam[0];
+  // Optional human-realism misdrop sampling when neural cadence misdropPct > 0
+  let winner = beam[0];
   if (!winner) return null;
+  let runnerUpNode = beam.find(
+    (n) =>
+      n.rootMove.x !== winner.rootMove.x ||
+      n.rootMove.rot !== winner.rootMove.rot ||
+      n.rootMove.useHold !== winner.rootMove.useHold
+  );
+  if (
+    neuralCfg &&
+    !budget?.deterministic &&
+    neuralCfg.cadence.misdropPct > 0 &&
+    runnerUpNode &&
+    Math.random() * 100 < neuralCfg.cadence.misdropPct
+  ) {
+    const tmp = winner;
+    winner = runnerUpNode;
+    runnerUpNode = tmp;
+  }
   winner.rootMove.pv = winner.pv;
   winner.rootMove.spinChainCount = winner.spinChainCount;
   winner.rootMove.score = winner.cumScore;
+  if (runnerUpNode) {
+    winner.rootMove.runnerUp = { ...runnerUpNode.rootMove, runnerUp: undefined };
+  }
   const baseM = analyzeBoardMetrics(baseGrid, w, h);
   const leafM = analyzeBoardMetrics(winner.grid, w, h);
   winner.rootMove.planLabel = inferTacticalPlan(
@@ -1109,6 +1215,10 @@ export function buildBotInputSequence(
 ): number[] {
   const active = snap.active;
   if (!active) return [];
+  // If Full-Physics Multi-Kick BFS already synthesized an exact physical inputPath, execute it directly!
+  if (chosen.inputPath && chosen.inputPath.length > 0) {
+    return chosen.useHold ? [BOT_INPUT_HOLD, ...chosen.inputPath] : [...chosen.inputPath];
+  }
   const seq: number[] = [];
   if (chosen.useHold) seq.push(BOT_INPUT_HOLD);
 

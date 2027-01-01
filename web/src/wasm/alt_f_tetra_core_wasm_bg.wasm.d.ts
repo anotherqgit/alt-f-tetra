@@ -12,6 +12,7 @@ export const synthesize_puzzle_json: (a: number, b: number, c: number, d: number
 export const validate_ruleset: (a: number, b: number) => [number, number, number, number];
 export const verify_replay: (a: number, b: number) => [number, number, number, number];
 export const verify_zk_receipt_json: (a: number, b: number) => [number, number, number];
+export const wasm_neural_futures_search_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
 export const wasmgame_bfs_reachable_placements_json: (a: number, b: number) => [number, number, number, number];
 export const wasmgame_cells_ptr: (a: number) => number;
 export const wasmgame_chrono_collapse: (a: number, b: number) => number;

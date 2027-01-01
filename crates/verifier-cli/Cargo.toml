@@ -9,6 +9,10 @@ description = "Headless deterministic replay verifier CLI for Alt-F-Tetra"
 name = "alt-f-tetra-verifier"
 path = "src/main.rs"
 
+[[bin]]
+name = "train_nnue"
+path = "src/bin/train_nnue.rs"
+
 [dependencies]
 alt-f-tetra-core = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }

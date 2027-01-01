@@ -54,9 +54,9 @@
             </button>
 
             <button class="menu-card menu-card-hero" id="btn-menu-freeplay">
-              <span class="menu-tag">0G SANDBOX</span>
-              <h2>FREE PLAY</h2>
-              <p>Instant 0G board painter, Top All-Spins/DS scanner, and AI Director.</p>
+              <span class="menu-tag">0G NEURAL SANDBOX</span>
+              <h2>SANDBOX</h2>
+              <p>0G board painter, Configurable Neural Bot Studio, WebGPU Evolution &amp; AI Director.</p>
             </button>
 
             <button class="menu-card indev-card" data-goto="campaign">
@@ -133,7 +133,7 @@
               <span>Mute Music</span>
             </label>
             <div class="btn-row" style="justify-content:center;gap:10px;flex-wrap:wrap">
-              <button id="btn-welcome-freeplay" class="btn primary">Jump Right In to Free Play</button>
+              <button id="btn-welcome-freeplay" class="btn primary">Jump Right In to Sandbox</button>
               <button id="btn-welcome-menu" class="btn">Main Menu</button>
             </div>
           </div>
@@ -161,10 +161,10 @@
           </div>
 
           <div class="mode-grid">
-            <button class="mode-card" data-solo="free-play">
-              <span class="menu-tag">SANDBOX</span>
-              <h3>Free Play</h3>
-              <p>Endless stacking with Undo/Redo, Board Painter, Queue Editor &amp; auto-clear.</p>
+            <button class="mode-card" data-solo="sandbox">
+              <span class="menu-tag">NEURAL SANDBOX</span>
+              <h3>Sandbox</h3>
+              <p>Endless stacking with Neural Bot Studio, LoRA tuning, Spatial Masks, Board Painter &amp; Queue Editor.</p>
             </button>
             <button class="mode-card" data-solo="sprint-40">
               <span class="menu-tag">SPEEDRUN</span>
@@ -184,7 +184,7 @@
             <button class="mode-card" data-solo="efficiency-run">
               <span class="menu-tag">EFFICIENCY · 240P</span>
               <h3>Efficiency Run</h3>
-              <p>60 APM AI Director Assassin from Free Play — scored by Attack Per Piece in 240 pieces.</p>
+              <p>60 APM AI Director Assassin from Sandbox — scored by Attack Per Piece in 240 pieces.</p>
             </button>
             <button class="mode-card" data-solo="grid-run">
               <span class="menu-tag">ROGUELIKE DRAFT</span>
@@ -495,7 +495,7 @@
             <!-- Free Play Sandbox Tools (Organized into 6 Collapsible Categories!) -->
             <div class="freeplay-tools card" id="freeplay-tools" style="display:none;width:258px;max-height:680px;overflow-y:auto">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                <h3 style="margin:0">Free Play Sandbox</h3>
+                <h3 style="margin:0">Sandbox</h3>
                 <span class="mono-sm" id="fp-bag-badge">Bag #1</span>
               </div>
               <div class="btn-row" style="margin:2px 0;gap:3px;flex-wrap:wrap">
@@ -504,12 +504,13 @@
                 <button id="btn-fp-clear" class="btn btn-sm">Clear</button>
                 <button id="btn-fp-save-replay" class="btn btn-sm" title="Save Replay">Save</button>
               </div>
-              <!-- Compact 4-Tab Free Play Switcher -->
-              <div class="fp-tab-bar" id="fp-tab-bar">
-                <button type="button" class="btn btn-sm primary" data-fp-tab="board">Board</button>
-                <button type="button" class="btn btn-sm" data-fp-tab="queue">Queue</button>
-                <button type="button" class="btn btn-sm" data-fp-tab="garbage">Garbage</button>
-                <button type="button" class="btn btn-sm" data-fp-tab="bot">Bot</button>
+              <!-- Compact 5-Tab Sandbox Switcher -->
+              <div class="fp-tab-bar" id="fp-tab-bar" style="display:grid;grid-template-columns:repeat(5,1fr);gap:2px">
+                <button type="button" class="btn btn-sm primary" data-fp-tab="board" style="padding:3px 2px;font-size:10px">Board</button>
+                <button type="button" class="btn btn-sm" data-fp-tab="queue" style="padding:3px 2px;font-size:10px">Queue</button>
+                <button type="button" class="btn btn-sm" data-fp-tab="garbage" style="padding:3px 2px;font-size:10px">Garb</button>
+                <button type="button" class="btn btn-sm" data-fp-tab="bot" style="padding:3px 2px;font-size:10px">Bot</button>
+                <button type="button" class="btn btn-sm" data-fp-tab="neural" style="padding:3px 2px;font-size:10px;border-color:#c084fc;color:#e9d5ff">Neural</button>
               </div>
 
               <!-- 1. BOARD, PAINT & SAVE STATES -->
@@ -743,8 +744,9 @@
                   <div style="margin:0 0 6px 0;padding:6px 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border)">
                     <div class="btn-row" style="margin:0 0 4px 0;align-items:center">
                       <button id="btn-fp-autoplay" class="btn btn-sm" style="flex:1">Bot Autoplay: OFF</button>
-                      <select id="fp-autoplay-style" style="font-size:10px;padding:3px;width:84px">
-                        <option value="bestbot">BestBot</option>
+                      <select id="fp-autoplay-style" style="font-size:10px;padding:3px;width:96px">
+                        <option value="neural">Neural (Tuned)</option>
+                        <option value="bestbot" selected>BestBot</option>
                         <option value="infds">InfDS</option>
                         <option value="allspin">All-Spin</option>
                         <option value="quad">Quad</option>
@@ -763,7 +765,8 @@
                     <label class="field" style="margin:0">
                       <span>Bot Type</span>
                       <select id="fp-bot-ghost-style" style="font-size:10px;padding:3px">
-                        <option value="bestbot">BestBot</option>
+                        <option value="neural">Neural (Tuned)</option>
+                        <option value="bestbot" selected>BestBot</option>
                         <option value="quad">Quad</option>
                         <option value="infds">InfDS</option>
                         <option value="allspin">All-Spin</option>
@@ -830,6 +833,197 @@
                     <button id="btn-fp-sicnorp" class="btn primary btn-sm" style="flex:1" title="Randomize the entire ruleset completely">sicnorp</button>
                     <button id="btn-fp-sicnorp-prev" class="btn btn-sm" title="Restore previous ruleset">Prev</button>
                     <button id="btn-fp-sicnorp-fav" class="btn btn-sm" title="Save this ruleset to Custom Solo Modes">★ Save</button>
+                  </div>
+                </div>
+              </details>
+
+              <!-- 7. CONFIGURABLE NEURAL BOT STUDIO (PHASES 1, 2 & 3) -->
+              <details class="fp-cat" id="sandbox-neural-studio">
+                <summary style="color:#e9d5ff">🧠 Neural Bot Studio (FiLM NNUE)</summary>
+                <div class="fp-cat-body" style="gap:6px">
+                  <!-- Quick Launch Neural Autoplay/Ghost -->
+                  <div class="btn-row" style="margin:0;gap:4px">
+                    <button id="btn-nn-quick-autoplay" class="btn primary btn-sm" style="flex:1" title="Toggle Neural Bot Autoplay">▶ Neural Play</button>
+                    <button id="btn-nn-quick-ghost" class="btn btn-sm" style="flex:1" title="Toggle Neural Bot Ghost Helper">👻 Neural Ghost</button>
+                  </div>
+
+                  <!-- Quick Hard Constraints & Macro Tempo (Always Visible at Top!) -->
+                  <div style="padding:5px 6px;border-radius:6px;background:var(--surface-2);border:1px solid #c084fc44;display:flex;flex-direction:column;gap:4px">
+                    <div class="mono-sm" style="color:#fde047;font-weight:700;font-size:10px">⚡ Hard Constraints &amp; Macro Tempo</div>
+                    <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:10px">
+                      <label class="field checkbox" style="margin:0" title="Hard penalty on B2B-breaking clears (relaxes in emergency H≥16)"><input type="checkbox" id="nn-c-nob2b" /><span>Keep B2B</span></label>
+                      <label class="field checkbox" style="margin:0" title="Forbid enclosed cavities while allowing open spin roofs"><input type="checkbox" id="nn-c-noholes" /><span>No Cavities</span></label>
+                      <label class="field checkbox" style="margin:0"><input type="checkbox" id="nn-c-nohold" /><span>No Hold</span></label>
+                      <label class="field checkbox" style="margin:0"><input type="checkbox" id="nn-c-cleandrop" /><span>Clean Drops</span></label>
+                      <label class="field checkbox" style="margin:0"><input type="checkbox" id="nn-c-pcorbust" /><span>PC Mode</span></label>
+                    </div>
+                    <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:4px">
+                      <label class="field" style="margin:0">
+                        <span style="font-size:10px">Macro PPS Tempo</span>
+                        <select id="nn-tempo-mode" style="font-size:10px;padding:2px">
+                          <option value="capped_smart" selected>Capped Smart</option>
+                          <option value="counter_spike">Counter-Spike</option>
+                          <option value="ponder_deep">Ponder Deep</option>
+                          <option value="fixed">Fixed Metronome</option>
+                        </select>
+                      </label>
+                      <label class="field" style="margin:0">
+                        <span style="font-size:10px">Futures Nodes</span>
+                        <select id="nn-futures-nodes" style="font-size:10px;padding:2px">
+                          <option value="0">Off (Beam)</option>
+                          <option value="600">Fast (600)</option>
+                          <option value="1200" selected>Deep (1,200)</option>
+                          <option value="3500">All-Spin (3,500)</option>
+                          <option value="7000">GM (7,000)</option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+
+                  <!-- Phase 1: Natural-Language Goal Compiler & Presets -->
+                  <div class="mono-sm" style="color:#c084fc;font-weight:700">1. Goal Prompt &amp; Presets</div>
+                  <div class="btn-row" style="margin:0;gap:3px">
+                    <select id="nn-preset-select" style="flex:1;font-size:10px;padding:3px"></select>
+                    <button id="btn-nn-load-preset" class="btn btn-sm">Load</button>
+                  </div>
+                  <div class="btn-row" style="margin:0;gap:3px">
+                    <input type="text" id="nn-prompt-input" placeholder="e.g. 6-3 quad, 2.2 pps, keep b2b" style="flex:1;font-size:10px;padding:3px 5px" />
+                    <button id="btn-nn-compile-prompt" class="btn primary btn-sm">Tune</button>
+                  </div>
+
+                  <!-- Phase 1: Live Head Attribution HUD & LoRA Thumbs -->
+                  <div id="nn-attribution-hud" style="padding:5px 6px;border-radius:6px;background:#0b0e14;border:1px solid var(--border)">
+                    <div class="mono-sm" style="opacity:0.7">Enable Neural Play or Ghost to inspect live head attribution.</div>
+                  </div>
+                  <div class="btn-row" style="margin:0;gap:3px">
+                    <button id="btn-nn-thumbs-up" class="btn btn-sm" style="flex:1;border-color:#4ade80" title="Reinforce bot's last move via online LoRA">👍 More Like This</button>
+                    <button id="btn-nn-thumbs-down" class="btn btn-sm" style="flex:1;border-color:#f87171" title="Penalize bot's last move via online LoRA">👎 Less Like This</button>
+                    <button id="btn-nn-reset-lora" class="btn btn-sm" title="Reset LoRA weights">↺</button>
+                  </div>
+                  <div class="mono-sm" id="nn-lora-status" style="opacity:0.8;font-size:9px">LoRA Rank-4 · 0 updates</div>
+                  <label class="field checkbox" style="margin:0;font-size:10px">
+                    <input type="checkbox" id="nn-learn-from-me" />
+                    <span>Learn From My Moves (Live LoRA Imitation)</span>
+                  </label>
+
+                  <!-- Phase 1: 7 Multi-Head NNUE Sliders -->
+                  <div class="mono-sm" style="color:#38bdf8;font-weight:700;margin-top:2px">2. Multi-Head NNUE Mixer</div>
+                  <div id="nn-head-sliders" style="display:flex;flex-direction:column;gap:3px"></div>
+                  <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:4px">
+                    <label class="field" style="margin:0">
+                      <span style="font-size:10px">Target Well</span>
+                      <select id="nn-well-col" style="font-size:10px;padding:2px">
+                        <option value="-1">Auto</option>
+                        <option value="0">Col 1 (0-9)</option>
+                        <option value="2">Col 3 (3-6)</option>
+                        <option value="6">Col 7 (6-3)</option>
+                        <option value="9">Col 10 (9-0)</option>
+                      </select>
+                    </label>
+                    <label class="field" style="margin:0">
+                      <span style="font-size:10px">Opener Book</span>
+                      <select id="nn-opener-select" style="font-size:10px;padding:2px"></select>
+                    </label>
+                  </div>
+                  <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:4px">
+                    <label class="field" style="margin:0">
+                      <span style="font-size:10px">Panic H: <strong id="nn-val-panic-h">14</strong></span>
+                      <input type="range" id="nn-panic-h" min="8" max="18" step="1" value="14" />
+                    </label>
+                    <label class="field" style="margin:0">
+                      <span style="font-size:10px">Spin Chain: <strong id="nn-val-spin-boost">1.4×</strong></span>
+                      <input type="range" id="nn-spin-boost" min="50" max="300" step="10" value="140" />
+                    </label>
+                  </div>
+                  <label class="field" style="margin:0">
+                    <span style="font-size:10px">Risk Appetite: <strong id="nn-val-risk">55%</strong></span>
+                    <input type="range" id="nn-risk" min="0" max="100" step="5" value="55" />
+                  </label>
+
+                  <!-- Phase 1: Doctrines -->
+                  <div class="mono-sm" style="color:#fde047;font-weight:700;margin-top:2px">3. Conditional Doctrines</div>
+                  <div id="nn-doctrines-list" style="display:flex;flex-direction:column;gap:2px"></div>
+
+                  <!-- Phase 2: Human Cadence & Replay/.TTRM Cloning -->
+                  <div class="mono-sm" style="color:#4ade80;font-weight:700;margin-top:2px">4. Cadence &amp; Clone Player</div>
+                  <label class="field" style="margin:0">
+                    <span style="font-size:10px">Max PPS Cap: <strong id="nn-val-cadence-pps">2.5 PPS</strong></span>
+                    <input type="range" id="nn-cadence-pps" min="5" max="100" step="1" value="25" />
+                  </label>
+                  <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:4px">
+                    <label class="field" style="margin:0">
+                      <span style="font-size:10px">Misdrop: <strong id="nn-val-cadence-misdrop">0%</strong></span>
+                      <input type="range" id="nn-cadence-misdrop" min="0" max="25" step="1" value="0" />
+                    </label>
+                    <label class="field" style="margin:0">
+                      <span style="font-size:10px">Hesit: <strong id="nn-val-cadence-hesit">0ms</strong></span>
+                      <input type="range" id="nn-cadence-hesit" min="0" max="250" step="10" value="0" />
+                    </label>
+                  </div>
+                  <div class="btn-row" style="margin:0;gap:3px">
+                    <select id="nn-replay-clone-select" style="flex:1;font-size:10px;padding:2px"></select>
+                    <button id="btn-nn-clone-replay" class="btn btn-sm">Clone</button>
+                  </div>
+                  <label class="btn btn-sm file-btn" style="justify-content:center;font-size:10px">
+                    Clone from .TTRM File
+                    <input type="file" id="nn-clone-ttrm-input" accept=".ttrm,.json" hidden />
+                  </label>
+
+                  <!-- Phase 3: Paint-a-Board Spatial Mask -->
+                  <div class="mono-sm" style="color:#fb923c;font-weight:700;margin-top:2px">5. Spatial Board Mask</div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
+                    <label class="field checkbox" style="margin:0;font-size:10px"><input type="checkbox" id="nn-mask-enabled" /><span>Enable Mask</span></label>
+                    <span class="mono-sm" style="font-size:10px">Str: <strong id="nn-val-mask-strength">1.0</strong></span>
+                    <input type="range" id="nn-mask-strength" min="20" max="200" step="10" value="100" style="width:68px" />
+                  </div>
+                  <div class="btn-row" style="margin:0;gap:3px;flex-wrap:wrap">
+                    <button id="btn-nn-mask-open" class="btn btn-sm" style="flex:1;font-size:9px" title="Paint red cells the bot should keep OPEN">Keep Open</button>
+                    <button id="btn-nn-mask-fill" class="btn btn-sm" style="flex:1;font-size:9px" title="Paint green cells the bot should FILL">Target Fill</button>
+                    <button id="btn-nn-mask-erase" class="btn btn-sm" style="font-size:9px">Erase</button>
+                    <button id="btn-nn-mask-clear" class="btn btn-sm" style="font-size:9px">Clear</button>
+                  </div>
+                  <div class="btn-row" style="margin:0;gap:3px">
+                    <button id="btn-nn-mask-4w" class="btn btn-sm" style="flex:1;font-size:9px">Preset: Center 4W</button>
+                    <button id="btn-nn-mask-63" class="btn btn-sm" style="flex:1;font-size:9px">Preset: 6-3 Well</button>
+                  </div>
+
+                  <!-- Phase 3: WebGPU Evolution -->
+                  <div class="mono-sm" style="color:#f472b6;font-weight:700;margin-top:2px">6. WebGPU Evolution</div>
+                  <div class="btn-row" style="margin:0;gap:3px">
+                    <select id="nn-evo-objective" style="flex:1;font-size:10px;padding:2px">
+                      <option value="MAX_APM">Max APM / Attack</option>
+                      <option value="CHEESE_SURVIVAL">Cheese Survival</option>
+                      <option value="B2B_ALLSPIN">B2B All-Spin</option>
+                      <option value="40L_SPRINT">40L Sprint Clean</option>
+                      <option value="PC_HUNTER">Perfect Clear Hunter</option>
+                      <option value="MASK_FIDELITY">Spatial Mask Fidelity</option>
+                    </select>
+                    <select id="nn-evo-duration" style="width:52px;font-size:10px;padding:2px">
+                      <option value="10">10s</option>
+                      <option value="20" selected>20s</option>
+                      <option value="60">60s</option>
+                    </select>
+                  </div>
+                  <div class="btn-row" style="margin:0;gap:3px">
+                    <button id="btn-nn-evolve-start" class="btn primary btn-sm" style="flex:1">⚡ Evolve on WebGPU</button>
+                    <button id="btn-nn-evolve-stop" class="btn btn-sm" style="display:none;border-color:#f87171">Stop</button>
+                  </div>
+                  <div style="height:6px;background:#0f172a;border-radius:3px;overflow:hidden">
+                    <div id="nn-evo-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#c084fc,#38bdf8)"></div>
+                  </div>
+                  <div class="mono-sm" id="nn-evo-status" style="font-size:9px;opacity:0.8">Ready — evolves Goal Vector &amp; LoRA in-browser.</div>
+
+                  <!-- Phase 2: Shareable Bot Cartridges -->
+                  <div class="mono-sm" style="color:#94a3b8;font-weight:700;margin-top:2px">7. Bot Cartridge (Save / Share)</div>
+                  <div class="btn-row" style="margin:0;gap:3px">
+                    <input type="text" id="nn-cart-name" placeholder="Cartridge Name" style="flex:1;font-size:10px;padding:2px 5px" />
+                    <button id="btn-nn-cart-save" class="btn btn-sm">Save</button>
+                  </div>
+                  <select id="nn-library-select" style="font-size:10px;padding:2px"></select>
+                  <textarea id="nn-cart-code" rows="2" placeholder="Paste AFTNN1:... Bot DNA code to import" style="font-size:9px;padding:3px 5px;resize:vertical;background:#0b0e14;color:#cbd5e1;border:1px solid var(--border);border-radius:5px"></textarea>
+                  <div class="btn-row" style="margin:0;gap:3px">
+                    <button id="btn-nn-cart-export" class="btn btn-sm" style="flex:1">Export DNA</button>
+                    <button id="btn-nn-cart-import" class="btn btn-sm" style="flex:1">Import DNA</button>
                   </div>
                 </div>
               </details>
@@ -1451,11 +1645,12 @@
                   <label class="field">
                     <span>Bot Style</span>
                     <select id="mp-bot-style">
+                      <option value="neural">🧠 Neural (Futures / Tuned)</option>
                       <option value="quad">Quad Stacker</option>
                       <option value="infds">InfDS (Downstack)</option>
                       <option value="allspin">All-Spin Hunter</option>
                       <option value="copycat">Copycat (Mirror Host)</option>
-                      <option value="bestbot">BestBot (Versus)</option>
+                      <option value="bestbot" selected>BestBot (Versus)</option>
                     </select>
                   </label>
                   <label class="field"><span>Add Count (1-20)</span><input type="number" id="mp-bot-count" min="1" max="20" value="1" /></label>
@@ -1468,6 +1663,27 @@
                       <option value="highboard">High Board</option>
                       <option value="payback">Payback</option>
                     </select>
+                  </label>
+                </div>
+                <div id="mp-neural-bot-row" class="form-grid" style="display:none;margin-top:6px;padding:8px;border-radius:8px;background:var(--surface-2);border:1px solid #c084fc55">
+                  <label class="field" style="margin:0">
+                    <span>Neural Cartridge</span>
+                    <select id="mp-bot-cartridge" style="font-size:11px"></select>
+                  </label>
+                  <label class="field" style="margin:0">
+                    <span>Futures Node Budget</span>
+                    <select id="mp-bot-futures-nodes" style="font-size:11px">
+                      <option value="-1" selected>Cartridge Default</option>
+                      <option value="0">Off (Beam Search)</option>
+                      <option value="600">Fast (600 nodes)</option>
+                      <option value="1500">Deep (1,500 nodes)</option>
+                      <option value="3500">All-Spin (3,500 nodes)</option>
+                      <option value="7000">GM (7,000 nodes)</option>
+                    </select>
+                  </label>
+                  <label class="field" style="margin:0;grid-column:1 / -1">
+                    <span>Or Paste Bot Cartridge DNA (optional AFTNN1:...)</span>
+                    <input type="text" id="mp-bot-dna" placeholder="Leave blank to use Cartridge dropdown above" style="font-size:11px" />
                   </label>
                 </div>
                 <div class="btn-row" style="margin-top:6px">
@@ -1522,8 +1738,8 @@
               <h3>Practice Modes</h3>
               <div class="list-item-card" style="margin-bottom:8px">
                 <div>
-                  <strong>Free Play Sandbox</strong>
-                  <div class="status-msg" style="margin:0">Endless board painter, queue/hold editor, AI Director &amp; Bot Ghost Helper.</div>
+                  <strong>Sandbox</strong>
+                  <div class="status-msg" style="margin:0">Endless board painter, Neural Bot Studio, queue/hold editor, AI Director &amp; Bot Ghost Helper.</div>
                 </div>
                 <button id="btn-practice-freeplay" class="btn primary btn-sm">Launch</button>
               </div>
