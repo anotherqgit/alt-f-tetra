@@ -56,6 +56,8 @@ export class QuadBotClient {
   private game: WasmGame | null = null;
   private ruleset: Ruleset;
   private rulesetJson: string;
+  private baseRulesetJson: string;
+  private customRulesetJson: string | null = null;
   private rulesetHash: string;
   private hostPubkey = "";
   private pendingNonceHex: string | null = null;
@@ -88,6 +90,7 @@ export class QuadBotClient {
     rulesetHash: string
   ) {
     this.rulesetJson = rulesetJson;
+    this.baseRulesetJson = rulesetJson;
     this.rulesetHash = rulesetHash;
     this.ruleset = JSON.parse(rulesetJson) as Ruleset;
   }
@@ -194,20 +197,63 @@ export class QuadBotClient {
         if (msg.type === "room_rules_updated") {
           this.pendingNonceHex = null;
           this.revealSent = false;
+          this.customRulesetJson = null;
         }
         if (typeof msg.host_pubkey === "string") {
           this.hostPubkey = msg.host_pubkey;
         }
         if (typeof msg.ruleset_json === "string") {
           try {
-            this.rulesetJson = msg.ruleset_json;
-            this.ruleset = JSON.parse(msg.ruleset_json) as Ruleset;
+            this.baseRulesetJson = msg.ruleset_json;
+            if (!this.customRulesetJson) {
+              this.rulesetJson = msg.ruleset_json;
+              this.ruleset = JSON.parse(msg.ruleset_json) as Ruleset;
+            }
           } catch {
             // ignore malformed ruleset json
           }
         }
+        if (msg.per_player_rulesets && typeof msg.per_player_rulesets === "object") {
+          const mine = (msg.per_player_rulesets as Record<string, string>)[this.identity.pubkeyHex];
+          if (typeof mine === "string") {
+            try {
+              this.customRulesetJson = mine;
+              this.rulesetJson = mine;
+              this.ruleset = JSON.parse(mine) as Ruleset;
+            } catch {
+              // ignore
+            }
+          }
+        }
         if (typeof msg.turn_based_pieces === "number") {
           this.turnBasedPieces = msg.turn_based_pieces;
+        }
+        break;
+      }
+      case "player_ruleset_updated": {
+        if (String(msg.target_pubkey ?? "") === this.identity.pubkeyHex) {
+          if (typeof msg.ruleset_json === "string") {
+            try {
+              this.customRulesetJson = msg.ruleset_json;
+              this.rulesetJson = msg.ruleset_json;
+              this.ruleset = JSON.parse(msg.ruleset_json) as Ruleset;
+            } catch {
+              // ignore
+            }
+          } else {
+            this.customRulesetJson = null;
+            this.rulesetJson = this.baseRulesetJson;
+            this.ruleset = JSON.parse(this.baseRulesetJson) as Ruleset;
+          }
+        }
+        break;
+      }
+      case "peer_joined":
+      case "peer_left":
+      case "error": {
+        if (!this.roundActive) {
+          this.pendingNonceHex = null;
+          this.revealSent = false;
         }
         break;
       }

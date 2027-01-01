@@ -42,9 +42,9 @@
 
           <div class="menu-grid">
             <button class="menu-card menu-card-hero" data-goto="modes">
-              <span class="menu-tag">SOLO · 52 MODES</span>
+              <span class="menu-tag">SOLO · 53 MODES</span>
               <h2>PLAY</h2>
-              <p>Sprint, Blitz, Cheese, 4-Wide, Tetra League S2, or custom modes.</p>
+              <p>Sprint, Blitz, Cheese 100L, Efficiency Run, 4-Wide, or custom modes.</p>
             </button>
 
             <button class="menu-card menu-card-hero" data-goto="multiplayer">
@@ -59,7 +59,8 @@
               <p>Instant 0G board painter, Top All-Spins/DS scanner, and AI Director.</p>
             </button>
 
-            <button class="menu-card" data-goto="campaign">
+            <button class="menu-card indev-card" data-goto="campaign">
+              <span class="indev-tape" aria-hidden="true">UNSTABLE</span>
               <span class="menu-tag">18+1 WORLDS · ∞ EXPANSE</span>
               <h2>CAMPAIGN</h2>
               <p>Conquer 18+1 living worlds, craft VM Chip decks, and unlock the ∞ Uncharted Expanse.</p>
@@ -176,9 +177,14 @@
               <p>Rack up your highest score before time runs out.</p>
             </button>
             <button class="mode-card" data-solo="cheese-20">
-              <span class="menu-tag">DOWNSTACK</span>
-              <h3>Cheese Dig</h3>
-              <p>Dig through 10 messy garbage rows cleanly.</p>
+              <span class="menu-tag">DOWNSTACK · 100L</span>
+              <h3>Cheese Dig (100L)</h3>
+              <p>Excavate 100 lines of regenerating proper messy cheese garbage.</p>
+            </button>
+            <button class="mode-card" data-solo="efficiency-run">
+              <span class="menu-tag">EFFICIENCY · 240P</span>
+              <h3>Efficiency Run</h3>
+              <p>60 APM AI Director Assassin from Free Play — scored by Attack Per Piece in 240 pieces.</p>
             </button>
             <button class="mode-card" data-solo="grid-run">
               <span class="menu-tag">ROGUELIKE DRAFT</span>
@@ -307,7 +313,7 @@
             </button>
           </div>
 
-          <h3 style="font-family:var(--font-display);font-size:13px;letter-spacing:0.1em;margin:4px 0 0 0;color:var(--muted)">12 FUN &amp; MUTATOR MODES</h3>
+          <h3 style="font-family:var(--font-display);font-size:13px;letter-spacing:0.1em;margin:4px 0 0 0;color:var(--muted)">FUN &amp; MUTATOR MODES</h3>
           <div class="mode-grid">
             <button class="mode-card" data-solo="earthquake-shift">
               <span class="menu-tag">QUAKE + STICKY</span>
@@ -473,6 +479,13 @@
             <div class="board-stage" id="board-stage">
               <canvas id="game-canvas" width="560" height="680"></canvas>
               <div class="callout" id="callout"></div>
+              <div class="countdown-overlay" id="countdown-overlay">
+                <span class="countdown-num" id="countdown-num">2</span>
+              </div>
+              <div class="pause-shield-overlay" id="pause-shield-overlay">
+                <strong>PAUSED</strong>
+                <span class="mono-sm">Press P to resume</span>
+              </div>
               <div class="restart-overlay" id="restart-overlay">
                 <div class="restart-ring"></div>
                 <span>RESTARTING</span>
@@ -497,21 +510,6 @@
                 <button type="button" class="btn btn-sm" data-fp-tab="queue">Queue</button>
                 <button type="button" class="btn btn-sm" data-fp-tab="garbage">Garbage</button>
                 <button type="button" class="btn btn-sm" data-fp-tab="bot">Bot</button>
-              </div>
-              <div style="margin:6px 0;padding:6px 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border)">
-                <div class="btn-row" style="margin:0 0 4px 0;align-items:center">
-                  <button id="btn-fp-autoplay" class="btn btn-sm" style="flex:1">Bot Autoplay: OFF</button>
-                  <select id="fp-autoplay-style" style="font-size:10px;padding:3px;width:84px">
-                    <option value="bestbot">BestBot</option>
-                    <option value="infds">InfDS</option>
-                    <option value="allspin">All-Spin</option>
-                    <option value="quad">Quad</option>
-                  </select>
-                </div>
-                <label class="field" style="margin:0;font-size:11px">
-                  <span>Autoplay Speed: <strong id="val-fp-autoplay-pps">2.5 PPS</strong></span>
-                  <input type="range" id="fp-autoplay-pps" min="5" max="100" value="25" />
-                </label>
               </div>
 
               <!-- 1. BOARD, PAINT & SAVE STATES -->
@@ -567,6 +565,12 @@
                     <button id="btn-fp-import-fumen" class="btn btn-sm" style="flex:1">Import Fumen</button>
                     <button id="btn-fp-export-png" class="btn btn-sm" style="flex:1">Export PNG</button>
                   </div>
+                  <div class="btn-row" style="margin:4px 0 0 0;gap:3px">
+                    <button id="btn-fp-diff-mark" class="btn btn-sm" style="flex:1" title="Mark current board as snapshot diff reference">Mark Diff Ref</button>
+                    <button id="btn-fp-diff-clear" class="btn btn-sm" title="Clear board snapshot diff">Clear</button>
+                  </div>
+                  <div class="mono-sm" style="margin:4px 0 2px 0">Branching Undo Tree:</div>
+                  <div id="fp-undo-tree" style="display:flex;flex-wrap:wrap;gap:3px;max-height:76px;overflow-y:auto;padding:4px;border-radius:6px;background:var(--surface-2);border:1px solid var(--border);font-size:10px"></div>
                 </div>
               </details>
 
@@ -579,13 +583,21 @@
                     <select id="fp-ruleset-select" style="font-size:11px;padding:3px"></select>
                   </label>
                   <div class="mono-sm">Queue: <span id="fp-queue-preview">(auto)</span></div>
+                  <div id="fp-queue-chips" style="display:flex;flex-wrap:wrap;gap:3px;margin:2px 0"></div>
                   <div class="fp-piece-grid" id="fp-queue-picker"></div>
+                  <div class="btn-row" style="margin:2px 0;gap:3px;flex-wrap:wrap">
+                    <button type="button" class="btn btn-sm" data-fp-qpreset="no-osz" title="I/T/J/L only">No O/S/Z</button>
+                    <button type="button" class="btn btn-sm" data-fp-qpreset="double-i" title="Prepend II">Double-I</button>
+                    <button type="button" class="btn btn-sm" data-fp-qpreset="all-t" title="All T pieces">All-T</button>
+                    <button type="button" class="btn btn-sm" data-fp-qpreset="tspin-bag" title="T J L I S Z O">T-Spin Bag</button>
+                  </div>
                   <div class="btn-row" style="margin:0;gap:3px">
                     <button id="btn-fp-q-apply" class="btn primary btn-sm">Set</button>
                     <button id="btn-fp-q-clear" class="btn btn-sm">Reset</button>
                     <button id="btn-fp-q-shuffle" class="btn btn-sm" title="Reroll upcoming bag">Reroll</button>
                   </div>
                   <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-freeze-queue" /><span>Lock/Freeze Queue on Reset</span></label>
+                  <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-loop-queue" /><span>Loop Custom Queue Continuously</span></label>
                   <div class="mono-sm">Set Hold:</div>
                   <div class="fp-piece-grid" id="fp-hold-picker"></div>
                   <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:4px">
@@ -616,6 +628,7 @@
                 <div class="fp-cat-body">
                   <div class="mono-sm" id="fp-drill-metrics" style="color:#38bdf8">KPP: — · PC Check: —</div>
                   <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-parity-toggle" /><span>Parity Checkerboard Overlay</span></label>
+                  <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-heatmap-toggle" /><span>Finesse &amp; Lock Heatmap Overlay</span></label>
                   <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-ds-path-toggle" /><span>Downstack Path Visualizer</span></label>
                   <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-keystroke-toggle" /><span>Keystroke Display Overlay</span></label>
                   <label class="field checkbox" style="margin:0"><input type="checkbox" id="fp-invis-toggle" /><span>Invisible Stack Trainer</span></label>
@@ -709,13 +722,39 @@
                       <option value="mirror">Mirror Pace (Matches Your APM)</option>
                     </select>
                   </label>
+                  <label class="field" style="margin:2px 0 0 0">
+                    <span>Attack Timeline Preset</span>
+                    <select id="fp-timeline-preset" style="font-size:10px;padding:3px">
+                      <option value="none" selected>None (Use Mode Above)</option>
+                      <option value="clean4_5s">4L Clean every 5s</option>
+                      <option value="opener10_40apm">10L Opener @ 3.5s + 40 APM</option>
+                      <option value="margin_ramp">Margin Ramp (40 → 120 APM)</option>
+                      <option value="custom">Custom Timeline</option>
+                    </select>
+                  </label>
+                  <input type="text" id="fp-timeline-custom" value="3.5:10c, 8:4c, 12:4m" placeholder="sec:lines[c|m], e.g. 3.5:10c, 8:4m" style="display:none;font-size:10px;padding:3px 6px" />
                 </div>
               </details>
 
               <!-- 5. BOT GHOST, TAKEOVER & COACH -->
               <details class="fp-cat">
-                <summary>Bot Ghost, Takeover &amp; Coach</summary>
+                <summary>Bot Autoplay, Ghost &amp; Coach</summary>
                 <div class="fp-cat-body">
+                  <div style="margin:0 0 6px 0;padding:6px 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border)">
+                    <div class="btn-row" style="margin:0 0 4px 0;align-items:center">
+                      <button id="btn-fp-autoplay" class="btn btn-sm" style="flex:1">Bot Autoplay: OFF</button>
+                      <select id="fp-autoplay-style" style="font-size:10px;padding:3px;width:84px">
+                        <option value="bestbot">BestBot</option>
+                        <option value="infds">InfDS</option>
+                        <option value="allspin">All-Spin</option>
+                        <option value="quad">Quad</option>
+                      </select>
+                    </div>
+                    <label class="field" style="margin:0;font-size:11px">
+                      <span>Autoplay Speed: <strong id="val-fp-autoplay-pps">2.5 PPS</strong></span>
+                      <input type="range" id="fp-autoplay-pps" min="5" max="100" value="25" />
+                    </label>
+                  </div>
                   <label class="field checkbox" style="margin:0">
                     <input type="checkbox" id="fp-bot-ghost-toggle" />
                     <span>Bot Ghost Helper</span>
@@ -748,6 +787,18 @@
                     <button id="btn-fp-top-allspins" class="btn btn-sm" style="flex:1" title="Scan all reachable All-Spin lines & show sorted ghost list on left">Show Top All-Spins</button>
                     <button id="btn-fp-top-ds" class="btn btn-sm" style="flex:1" title="Scan all reachable Downstack lines & show sorted ghost list on left">Show Top DS</button>
                   </div>
+                  <div class="btn-row" style="margin:2px 0 0 0;align-items:center">
+                    <button id="btn-fp-solve-pc" class="btn primary btn-sm" style="flex:1" title="Perfect Clear solver with mod-4 cavity pruning">Solve PC</button>
+                    <select id="fp-pc-lines" style="font-size:10px;padding:3px;width:58px">
+                      <option value="0" selected>Auto</option>
+                      <option value="2">2L</option>
+                      <option value="4">4L</option>
+                      <option value="6">6L</option>
+                      <option value="8">8L</option>
+                      <option value="10">10L</option>
+                    </select>
+                  </div>
+                  <div class="mono-sm" id="fp-pc-status" style="opacity:0.85;margin:1px 0"></div>
                   <label class="field checkbox" style="margin:0">
                     <input type="checkbox" id="fp-ai-critic-toggle" />
                     <span>Live Engine Coach</span>
@@ -1262,21 +1313,19 @@
 
               <!-- Room settings HIDDEN until inside a room -->
               <div id="mp-room-settings-wrap" style="display:none">
-                <h3 style="margin-top:12px">Versus Ruleset <span class="badge" id="mp-role-badge">Member</span></h3>
+                <h3 style="margin-top:12px">Versus Ruleset <span class="badge" id="mp-role-badge">Member</span> <span class="badge badge-ok" id="mp-play-state-badge">PLAYING</span></h3>
                 <div class="form-grid">
                   <label class="field">
                     <span>Ruleset</span>
                     <select id="mp-vs-preset">
                       <option value="standard-modern">Standard Modern</option>
+                      <option value="hypermodern">Hypermodern (All-Spin)</option>
                       <option value="tetra-league-s2">Tetra League S2 (1:1)</option>
                       <option value="guideline-classic">Guideline Classic (SRS)</option>
                       <option value="quickdraw-modern">Quick-Draw Modern (Fast)</option>
-                      <option value="tgm-arcade">TGM Arcade (ARS)</option>
                       <option value="combo-lite">Combo-Lite Clean</option>
-                      <option value="marathon-endurance">Marathon Endurance (150L)</option>
                       <option value="four-wide">4-Wide Arena (4W)</option>
                       <option value="randomizer-chaos">Randomizer Chaos</option>
-                      <option value="classic-heavy">Classic Heavy (20G)</option>
                       <option value="pentomino-chaos">Pentomino Chaos</option>
                       <option value="cylinder-wrap">Cylinder Wrap</option>
                       <option value="cascade-bombs">Cascade Bombs</option>
@@ -1287,20 +1336,23 @@
                       <option value="ice-finesse">Ice Rink &amp; Finesse</option>
                       <option value="rhythm-pulse">Rhythm BPM Lock</option>
                       <option value="chaos-decay">Decay &amp; Mirror Chaos</option>
-                      <option value="zero-rot-sculptor">Zero-Rotation Morph</option>
                       <option value="custom-studio">Current Ruleset Studio</option>
                     </select>
                   </label>
                   <label class="field">
-                    <span>First To (FT): <strong id="val-mp-ft">FT3</strong></span>
-                    <input type="range" id="mp-vs-ft" min="1" max="15" value="3" />
+                    <span>First To (FT 1–999): <strong id="val-mp-ft">FT3</strong></span>
+                    <input type="number" id="mp-vs-ft" min="1" max="999" value="3" />
+                  </label>
+                  <label class="field">
+                    <span>Max Players (Excess Spectate): <strong id="val-mp-maxp">8</strong></span>
+                    <input type="number" id="mp-vs-max-players" min="2" max="64" value="8" />
                   </label>
                   <label class="field">
                     <span>Chess-Turn (0G): <strong id="val-mp-turn">0</strong></span>
                     <input type="range" id="mp-vs-turn" min="0" max="7" value="0" />
                   </label>
                   <label class="field">
-                    <span>Time Control: <strong id="val-mp-time">Off</strong></span>
+                    <span>Time Control (Per-Turn in Chess): <strong id="val-mp-time">Off</strong></span>
                     <input type="range" id="mp-vs-time" min="0" max="300" step="15" value="0" />
                   </label>
                   <label class="field">
@@ -1353,7 +1405,6 @@
                       <option value="manual">Manual (Click Player)</option>
                     </select>
                   </label>
-                  <label class="field"><span>Rollback Delay (frames): <strong id="val-mp-rollback">2f</strong></span><input type="number" id="mp-rollback-delay" min="0" max="4" value="2" /></label>
                   <label class="field checkbox">
                     <input type="checkbox" id="mp-cfg-spectator" />
                     <span>Spectator Mode</span>
@@ -1996,6 +2047,7 @@
                 <label class="field checkbox"><input type="checkbox" id="h-irs" checked /><span>Early Rotate on Spawn</span></label>
                 <label class="field checkbox"><input type="checkbox" id="h-ihs" checked /><span>Early Hold on Spawn</span></label>
                 <label class="field checkbox"><input type="checkbox" id="h-cancel-das" checked /><span>Reset Hold on Direction Flip</span></label>
+                <label class="field checkbox"><input type="checkbox" id="opt-instant-reset" /><span>Instant Reset (Skip 0.7s Hold to Confirm)</span></label>
               </div>
 
               <h3 style="margin-top:14px">Display &amp; Sound Effects</h3>
@@ -2054,15 +2106,27 @@
                   <select id="vfx-pc-celebration"><option value="off">Off</option><option value="clean">Clean</option><option value="prism">Prism</option></select>
                 </label>
                 <label class="field" style="margin:0">
-                  <span>Particles: <strong id="val-vfx-particles">100</strong></span>
-                  <input type="range" id="vfx-particle-cap" min="0" max="120" value="100" />
+                  <span>VFX Intensity: <strong id="val-vfx-intensity">2.5×</strong></span>
+                  <input type="range" id="vfx-intensity" min="0" max="10" step="0.1" value="2.5" />
                 </label>
                 <label class="field" style="margin:0">
-                  <span>Shake: <strong id="val-vfx-shake">85%</strong></span>
+                  <span>Shake Multiplier: <strong id="val-vfx-shake-mult">2.5×</strong></span>
+                  <input type="range" id="vfx-shake-mult" min="0" max="10" step="0.1" value="2.5" />
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Trail Multiplier: <strong id="val-vfx-trail-mult">2.5×</strong></span>
+                  <input type="range" id="vfx-trail-mult" min="0" max="10" step="0.1" value="2.5" />
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Particles: <strong id="val-vfx-particles">250</strong></span>
+                  <input type="range" id="vfx-particle-cap" min="0" max="400" value="250" />
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Shake Base: <strong id="val-vfx-shake">85%</strong></span>
                   <input type="range" id="vfx-shake-intensity" min="0" max="100" value="85" />
                 </label>
                 <label class="field" style="margin:0">
-                  <span>Trail: <strong id="val-vfx-trail">85%</strong></span>
+                  <span>Trail Base: <strong id="val-vfx-trail">85%</strong></span>
                   <input type="range" id="vfx-trail-opacity" min="0" max="100" value="85" />
                 </label>
                 <label class="field" style="margin:0">
@@ -2072,6 +2136,18 @@
                 <label class="field" style="margin:0">
                   <span>Lock Timer Bar</span>
                   <select id="opt-lock-bar-pos"><option value="under-board" selected>Under Board</option><option value="under-piece">Under Piece</option><option value="off">Off</option></select>
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Motion Blur</span>
+                  <select id="pp-motion-blur"><option value="off" selected>Off</option><option value="subtle">Subtle</option><option value="strong">Strong</option></select>
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Glowing Pieces</span>
+                  <select id="pp-glowing-pieces"><option value="off" selected>Off</option><option value="soft">Soft Glow</option><option value="neon">Neon Bloom</option></select>
+                </label>
+                <label class="field" style="margin:0">
+                  <span>Ambient Lighting</span>
+                  <select id="pp-ambient-lighting"><option value="off" selected>Off</option><option value="subtle">Subtle</option><option value="vivid">Vivid</option></select>
                 </label>
               </div>
               <label class="field">

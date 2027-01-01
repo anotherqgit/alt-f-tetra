@@ -128,7 +128,7 @@ export class UiOverhaulController {
       <input id="solo-matrix-search" class="cmd-input" style="margin:0;flex:1;min-width:180px" placeholder="Filter solo modes by name, mechanic, or topology..." />
       <div class="solo-matrix-tags" id="solo-matrix-tags">
         <button type="button" class="fh-btn primary" data-cat="flagship">Flagship</button>
-        <button type="button" class="fh-btn" data-cat="all">All (52)</button>
+        <button type="button" class="fh-btn" data-cat="all">All (53)</button>
         <button type="button" class="fh-btn" data-cat="classic">Classic</button>
         <button type="button" class="fh-btn" data-cat="topology">Topology</button>
         <button type="button" class="fh-btn" data-cat="physics">Physics</button>
@@ -144,12 +144,10 @@ export class UiOverhaulController {
       "sprint-40",
       "blitz-2m",
       "cheese-20",
-      "tetra-league-s2",
+      "efficiency-run",
       "four-wide",
-      "singularity-cascade",
-      "mobius-circuit",
-      "chrono-gauntlet",
-      "nexus-architect",
+      "rhythm-pulse",
+      "blueprint-forge",
     ]);
 
     const catLookup = new Map<string, string>();
@@ -173,6 +171,16 @@ export class UiOverhaulController {
               : cat === activeCat;
         card.style.display = matchQ && matchCat ? "" : "none";
       });
+      // Hide section headings (e.g. "FUN & MUTATOR MODES") when none of their following grid cards are visible
+      tabModes.querySelectorAll<HTMLElement>(".screen-shell > h3").forEach((h3) => {
+        const nextGrid = h3.nextElementSibling as HTMLElement | null;
+        if (nextGrid && nextGrid.classList.contains("mode-grid")) {
+          const anyVisible = Array.from(nextGrid.querySelectorAll<HTMLElement>("[data-solo]")).some(
+            (c) => c.style.display !== "none"
+          );
+          h3.style.display = anyVisible ? "" : "none";
+        }
+      });
     };
     applyFilter();
 
@@ -187,12 +195,12 @@ export class UiOverhaulController {
     });
   }
 
-  /** 2. Live Diff-First Ruleset Pill Bar (shown during gameplay). */
+  /** 2. Live Diff-First Ruleset Pill Bar (shown during gameplay, collapsed by default so it never blocks the board). */
   private ensureDiffBar(): void {
     if (this.diffBarEl) return;
     const el = document.createElement("div");
     el.id = "ruleset-diff-bar";
-    el.className = "ruleset-diff-bar";
+    el.className = "ruleset-diff-bar collapsed";
     document.body.appendChild(el);
     this.diffBarEl = el;
   }
@@ -206,8 +214,14 @@ export class UiOverhaulController {
     if (this.diffBarEl.dataset.sig !== sig) {
       this.diffBarEl.dataset.sig = sig;
       this.diffBarEl.innerHTML =
+        `<button type="button" class="fh-btn fh-toggle-btn" id="btn-toggle-diffbar" title="Show/Hide Ruleset Diff & Live Theme">⚙</button>` +
+        `<div class="fh-collapsible">` +
         pills.map((p) => `<span class="fh-pill">${p}</span>`).join("") +
-        `<button type="button" class="fh-btn" id="btn-open-orbital" title="Live Orbital Drawer (Ctrl+,)">⚙ Live Theme</button>`;
+        `<button type="button" class="fh-btn" id="btn-open-orbital" title="Live Orbital Drawer (Ctrl+,)">Live Theme</button>` +
+        `</div>`;
+      this.diffBarEl.querySelector("#btn-toggle-diffbar")?.addEventListener("click", () => {
+        this.diffBarEl?.classList.toggle("collapsed");
+      });
       this.diffBarEl.querySelector("#btn-open-orbital")?.addEventListener("click", () => this.toggleOrbitalDrawer());
     }
   }

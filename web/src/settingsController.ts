@@ -24,12 +24,21 @@ export function bindVfxAndHudSettings(): void {
     setVal("vfx-callouts", s.callouts);
     setVal("vfx-danger-cue", s.dangerCue);
     setVal("vfx-pc-celebration", s.pcCelebration);
+    setVal("vfx-intensity", s.vfxIntensity ?? 2.5);
+    setVal("vfx-shake-mult", s.shakeMultiplier ?? 2.5);
+    setVal("vfx-trail-mult", s.trailMultiplier ?? 2.5);
     setVal("vfx-particle-cap", s.particleCap);
     setVal("vfx-shake-intensity", s.shakeIntensity);
     setVal("vfx-trail-opacity", s.trailOpacity);
+    const iLbl = document.getElementById("val-vfx-intensity");
+    const smLbl = document.getElementById("val-vfx-shake-mult");
+    const tmLbl = document.getElementById("val-vfx-trail-mult");
     const pLbl = document.getElementById("val-vfx-particles");
     const shLbl = document.getElementById("val-vfx-shake");
     const trLbl = document.getElementById("val-vfx-trail");
+    if (iLbl) iLbl.textContent = `${Number(s.vfxIntensity ?? 2.5).toFixed(1)}×`;
+    if (smLbl) smLbl.textContent = `${Number(s.shakeMultiplier ?? 2.5).toFixed(1)}×`;
+    if (tmLbl) tmLbl.textContent = `${Number(s.trailMultiplier ?? 2.5).toFixed(1)}×`;
     if (pLbl) pLbl.textContent = String(s.particleCap);
     if (shLbl) shLbl.textContent = `${s.shakeIntensity}%`;
     if (trLbl) trLbl.textContent = `${s.trailOpacity}%`;
@@ -64,8 +73,9 @@ export function bindVfxAndHudSettings(): void {
   const bindVfxRange = (
     id: string,
     lblId: string,
-    key: "particleCap" | "shakeIntensity" | "trailOpacity",
-    suffix: string
+    key: "vfxIntensity" | "shakeMultiplier" | "trailMultiplier" | "particleCap" | "shakeIntensity" | "trailOpacity",
+    suffix: string,
+    decimals = 0
   ) => {
     const el = document.getElementById(id) as HTMLInputElement | null;
     const lbl = document.getElementById(lblId);
@@ -73,9 +83,12 @@ export function bindVfxAndHudSettings(): void {
     el.addEventListener("input", () => {
       const v = Number(el.value);
       gameplayFx.updateSettings({ [key]: v });
-      if (lbl) lbl.textContent = `${v}${suffix}`;
+      if (lbl) lbl.textContent = `${decimals > 0 ? v.toFixed(decimals) : v}${suffix}`;
     });
   };
+  bindVfxRange("vfx-intensity", "val-vfx-intensity", "vfxIntensity", "×", 1);
+  bindVfxRange("vfx-shake-mult", "val-vfx-shake-mult", "shakeMultiplier", "×", 1);
+  bindVfxRange("vfx-trail-mult", "val-vfx-trail-mult", "trailMultiplier", "×", 1);
   bindVfxRange("vfx-particle-cap", "val-vfx-particles", "particleCap", "");
   bindVfxRange("vfx-shake-intensity", "val-vfx-shake", "shakeIntensity", "%");
   bindVfxRange("vfx-trail-opacity", "val-vfx-trail", "trailOpacity", "%");
@@ -96,4 +109,18 @@ export function bindVfxAndHudSettings(): void {
       localStorage.setItem("alt-f-tetra.lockBarPosition", boardGraphics.lockBarPosition);
     });
   }
+
+  // Post-Processing Effects: Motion Blur, Glowing Pieces, Ambient Lighting
+  const bindPp = (id: string, key: "motionBlur" | "glowingPieces" | "ambientLighting", storageKey: string) => {
+    const sel = document.getElementById(id) as HTMLSelectElement | null;
+    if (!sel) return;
+    sel.value = boardGraphics[key];
+    sel.addEventListener("change", () => {
+      (boardGraphics as unknown as Record<string, string>)[key] = sel.value;
+      localStorage.setItem(storageKey, sel.value);
+    });
+  };
+  bindPp("pp-motion-blur", "motionBlur", "alt-f-tetra.ppMotionBlur");
+  bindPp("pp-glowing-pieces", "glowingPieces", "alt-f-tetra.ppGlow");
+  bindPp("pp-ambient-lighting", "ambientLighting", "alt-f-tetra.ppAmbient");
 }

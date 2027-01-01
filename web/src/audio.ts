@@ -103,6 +103,45 @@ export class SoundEngine {
     this.playTone(1350, 0.018, "triangle", 0.08, 620, 0, 0);
   }
 
+  /** Copyright-free (CC0) procedural Blueprint Forge SFX: metallic anvil strike + crystalline harmonic chime scaling with tier/complexity. */
+  public playBlueprintForgeSfx(complexity = 1, isTierUp = false): void {
+    if (!this.enabled) return;
+    const pentatonic = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
+    const root = pentatonic[Math.min(pentatonic.length - 1, Math.max(0, (complexity - 1) % pentatonic.length))];
+    // Crisp metallic forge strike transient
+    this.playFilteredNoise(3800, 3.8, 0.055, 0.28, "bandpass", 0);
+    this.playTone(196, 0.11, "triangle", 0.42, 98, 0, 0);
+    // Crystalline blueprint lock-in arpeggio
+    this.playTone(root, 0.22, "sine", 0.46, undefined, 0.015, 0);
+    this.playTone(root * 1.25, 0.24, "triangle", 0.34, undefined, 0.055, 0);
+    this.playTone(root * 1.5, 0.28, "sine", 0.36, undefined, 0.095, 0);
+    if (isTierUp || complexity % 2 === 0) {
+      // Radiant octave forge shimmer on tier upgrade
+      this.playTone(root * 2, 0.34, "sine", 0.32, root * 2.04, 0.135, 0);
+      this.playFilteredNoise(5200, 2.5, 0.12, 0.16, "highpass", 0.12);
+    }
+  }
+
+  /** Copyright-free (CC0) procedural 2-second mode-start countdown SFX (2 -> 1 -> GO!). */
+  public playCountdownTick(step: 2 | 1 | 0): void {
+    if (!this.enabled) return;
+    if (step === 2) {
+      this.playTone(440, 0.14, "triangle", 0.45, 432, 0, 0);
+      this.playTone(880, 0.08, "sine", 0.16, undefined, 0, 0);
+      this.playFilteredNoise(2200, 3.0, 0.025, 0.16, "bandpass", 0);
+    } else if (step === 1) {
+      this.playTone(554.37, 0.14, "triangle", 0.48, 546, 0, 0);
+      this.playTone(1108.73, 0.09, "sine", 0.18, undefined, 0, 0);
+      this.playFilteredNoise(2600, 3.0, 0.025, 0.18, "bandpass", 0);
+    } else {
+      // GO! — bright uplifting major fifth + octave chord
+      this.playTone(880, 0.24, "triangle", 0.54, undefined, 0, 0);
+      this.playTone(1108.73, 0.22, "sine", 0.34, undefined, 0.015, 0);
+      this.playTone(1318.51, 0.26, "sine", 0.3, undefined, 0.03, 0);
+      this.playFilteredNoise(3600, 2.2, 0.07, 0.2, "highpass", 0);
+    }
+  }
+
   /** Curated Versus SFX: outgoing attack whoosh, incoming warning chime, and KO impact. */
   public playVersusSfx(kind: "attack_send" | "garbage_warn" | "ko" | "countdown" | "go"): void {
     if (!this.enabled) return;

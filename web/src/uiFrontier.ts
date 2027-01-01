@@ -260,16 +260,22 @@ export class FrontierUiController {
     if (this.hudStripEl) return;
     const el = document.createElement("div");
     el.id = "frontier-hud-strip";
-    el.className = "frontier-hud-strip";
+    el.className = "frontier-hud-strip collapsed";
     el.style.display = "none";
     el.innerHTML = `
-      <span class="fh-pill" id="fh-odds">ODDS: --</span>
-      <span class="fh-pill" id="fh-parity">PARITY: 0</span>
-      <span class="fh-pill" id="fh-dna">DNA: --</span>
-      <button type="button" class="fh-btn" id="fh-lab-btn" title="Open Bot & Coach Lab (All 16 AI Tools)">Coach Lab</button>
-      <button type="button" class="fh-btn" id="fh-cmd-btn" title="Open Command Palette (Ctrl+K)">⌘K Palette</button>
+      <button type="button" class="fh-btn fh-toggle-btn" id="fh-toggle-btn" title="Toggle HUD & Palette (Ctrl+K)">⌘K</button>
+      <div class="fh-collapsible">
+        <span class="fh-pill" id="fh-odds">ODDS: --</span>
+        <span class="fh-pill" id="fh-parity">PARITY: 0</span>
+        <span class="fh-pill" id="fh-dna">DNA: --</span>
+        <button type="button" class="fh-btn" id="fh-lab-btn" title="Open Bot & Coach Lab (All 16 AI Tools)">Coach Lab</button>
+        <button type="button" class="fh-btn" id="fh-cmd-btn" title="Open Command Palette (Ctrl+K)">Palette</button>
+      </div>
     `;
     document.body.appendChild(el);
+    el.querySelector("#fh-toggle-btn")?.addEventListener("click", () => {
+      el.classList.toggle("collapsed");
+    });
     el.querySelector("#fh-cmd-btn")?.addEventListener("click", () => this.toggleCommandPalette());
     el.querySelector("#fh-lab-btn")?.addEventListener("click", () => this.onOpenCoachLab?.());
     this.hudStripEl = el;

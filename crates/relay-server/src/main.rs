@@ -412,8 +412,8 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, peer_addr: Socke
                         let tick = u32::from_le_bytes([bin[0], bin[1], bin[2], bin[3]]) as u64;
                         let input_bits = u16::from_le_bytes([bin[4], bin[5]]);
                         let garbage_queued = (bin[6] as u32).min(24);
-                        let rooms = state.rooms.read().await;
-                        if let Some(room) = rooms.get(rid) {
+                        let mut rooms = state.rooms.write().await;
+                        if let Some(room) = rooms.get_mut(rid) {
                             let valid = room.round_active
                                 && room
                                     .peers
@@ -422,6 +422,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, peer_addr: Socke
                                     .unwrap_or(false);
                             if valid {
                                 state.relayed_frames.fetch_add(1, Ordering::Relaxed);
+                                let log_entry = room.round_input_log.entry(pk.clone()).or_default();
+                                if log_entry.len() < 18_000 {
+                                    log_entry.push((tick, input_bits, garbage_queued));
+                                }
                                 room.broadcast(
                                     &ServerMessage::RelayInput {
                                         room_id: rid.clone(),
@@ -554,7 +558,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, peer_addr: Socke
                     turn_seq: 0,
                     banned: HashSet::new(),
                     muted: HashSet::new(),
-                    max_players: 32,
+                    max_players: if room_id.starts_with("CASUAL-") { 2 } else { 32 },
                     peers: HashMap::new(),
                     commit_reveal: CommitRevealSession::new(),
                     commit_started: false,
@@ -1270,22 +1274,42 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, peer_addr: Socke
                             if !room.round_active {
                                 room.reset_commit();
                             } else {
-                                let mut alive_peers: Vec<String> = room
+                                let mut alive_peers: Vec<(String, String)> = room
                                     .peers
                                     .iter()
                                     .filter(|(_, p)| p.alive && !p.config.spectator)
-                                    .map(|(pk, _)| pk.clone())
+                                    .map(|(pk, p)| (pk.clone(), p.config.team.clone()))
                                     .collect();
-                                alive_peers.sort();
-                                if alive_peers.len() <= 1 {
+                                alive_peers.sort_by(|a, b| a.0.cmp(&b.0));
+                                let single_team_remains = alive_peers.len() > 1
+                                    && alive_peers[0].1 != "FFA"
+                                    && !alive_peers[0].1.is_empty()
+                                    && alive_peers.iter().all(|(_, t)| t == &alive_peers[0].1);
+                                if alive_peers.len() <= 1 || single_team_remains {
                                     room.round_active = false;
                                     room.turn_owner = None;
                                     room.active_seed_hex = None;
                                     room.round_input_log.clear();
                                     room.shared_nexus_cells = [0u8; 16];
-                                    let winner = alive_peers.into_iter().next();
+                                    let winner = alive_peers.first().map(|(pk, _)| pk.clone());
                                     let mut match_winner = None;
-                                    if let Some(ref w) = winner {
+                                    if single_team_remains {
+                                        let win_team = alive_peers[0].1.clone();
+                                        let mut team_members: Vec<String> = room
+                                            .peers
+                                            .iter()
+                                            .filter(|(_, p)| !p.config.spectator && p.config.team == win_team)
+                                            .map(|(pk, _)| pk.clone())
+                                            .collect();
+                                        team_members.sort();
+                                        for member_pk in team_members {
+                                            let score = room.scores.entry(member_pk.clone()).or_insert(0);
+                                            *score += 1;
+                                            if *score >= room.first_to && match_winner.is_none() {
+                                                match_winner = Some(member_pk);
+                                            }
+                                        }
+                                    } else if let Some(ref w) = winner {
                                         let score = room.scores.entry(w.clone()).or_insert(0);
                                         *score += 1;
                                         if *score >= room.first_to {
@@ -1311,7 +1335,12 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, peer_addr: Socke
                                 } else if room.turn_based_pieces > 0
                                     && room.turn_owner.as_deref() == Some(target_pk.as_str())
                                 {
-                                    let next_pk = alive_peers[0].clone();
+                                    let next_pk = alive_peers
+                                        .iter()
+                                        .find(|(pk, _)| pk.as_str() > target_pk.as_str())
+                                        .unwrap_or(&alive_peers[0])
+                                        .0
+                                        .clone();
                                     room.turn_owner = Some(next_pk.clone());
                                     room.turn_seq = room.turn_seq.wrapping_add(1);
                                     let seq = room.turn_seq;
@@ -1431,11 +1460,16 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, peer_addr: Socke
                         && alive_peers.iter().all(|(_, t)| t == &alive_peers[0].1);
 
                     if alive_peers.len() > 1 && !single_team_remains {
-                        // In 3+ player Chess-Turn mode, advance turn if the eliminated player owned the turn
+                        // In 3+ player Chess-Turn mode, advance turn clockwise if the eliminated player owned the turn
                         if room.turn_based_pieces > 0
                             && room.turn_owner.as_deref() == Some(auth_pk.as_str())
                         {
-                            let next_pk = alive_peers[0].0.clone();
+                            let next_pk = alive_peers
+                                .iter()
+                                .find(|(pk, _)| pk.as_str() > auth_pk.as_str())
+                                .unwrap_or(&alive_peers[0])
+                                .0
+                                .clone();
                             room.turn_owner = Some(next_pk.clone());
                             room.turn_seq = room.turn_seq.wrapping_add(1);
                             let seq = room.turn_seq;
@@ -1614,12 +1648,23 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, peer_addr: Socke
                 let rooms = state.rooms.read().await;
                 if let Some(room) = rooms.get(&room_id) {
                     if !room.round_active { continue; }
-                    let target = target_pubkey.or_else(|| {
-                        room.peers
-                            .iter()
-                            .find(|(pk, p)| *pk != &auth_pk && p.alive && !p.config.spectator)
-                            .map(|(pk, _)| pk.clone())
-                    });
+                    let Some(sender_peer) = room.peers.get(&auth_pk) else { continue };
+                    if !sender_peer.alive || sender_peer.config.spectator { continue; }
+                    let sender_team = &sender_peer.config.team;
+                    let is_valid_enemy = |pk: &String, p: &PeerConn| {
+                        pk != &auth_pk
+                            && p.alive
+                            && !p.config.spectator
+                            && (sender_team == "FFA" || sender_team.is_empty() || &p.config.team != sender_team)
+                    };
+                    let target = target_pubkey
+                        .filter(|tpk| room.peers.get(tpk).map(|p| is_valid_enemy(tpk, p)).unwrap_or(false))
+                        .or_else(|| {
+                            room.peers
+                                .iter()
+                                .find(|(pk, p)| is_valid_enemy(pk, p))
+                                .map(|(pk, _)| pk.clone())
+                        });
                     if let Some(tpk) = target {
                         if let Some(tp) = room.peers.get(&tpk) {
                             let _ = tp.tx.try_send(ServerMessage::EwPulseReceived {
@@ -1643,12 +1688,23 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, peer_addr: Socke
                 let rooms = state.rooms.read().await;
                 if let Some(room) = rooms.get(&room_id) {
                     if !room.round_active { continue; }
-                    let target = target_pubkey.or_else(|| {
-                        room.peers
-                            .iter()
-                            .find(|(pk, p)| *pk != &auth_pk && p.alive && !p.config.spectator)
-                            .map(|(pk, _)| pk.clone())
-                    });
+                    let Some(sender_peer) = room.peers.get(&auth_pk) else { continue };
+                    if !sender_peer.alive || sender_peer.config.spectator { continue; }
+                    let sender_team = &sender_peer.config.team;
+                    let is_valid_enemy = |pk: &String, p: &PeerConn| {
+                        pk != &auth_pk
+                            && p.alive
+                            && !p.config.spectator
+                            && (sender_team == "FFA" || sender_team.is_empty() || &p.config.team != sender_team)
+                    };
+                    let target = target_pubkey
+                        .filter(|tpk| room.peers.get(tpk).map(|p| is_valid_enemy(tpk, p)).unwrap_or(false))
+                        .or_else(|| {
+                            room.peers
+                                .iter()
+                                .find(|(pk, p)| is_valid_enemy(pk, p))
+                                .map(|(pk, _)| pk.clone())
+                        });
                     if let Some(tpk) = target {
                         if let Some(tp) = room.peers.get(&tpk) {
                             let _ = tp.tx.try_send(ServerMessage::ChronoRippleReceived {
@@ -1669,6 +1725,15 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, peer_addr: Socke
                 let mut rooms = state.rooms.write().await;
                 if let Some(room) = rooms.get_mut(&room_id) {
                     if !room.round_active { continue; }
+                    let Some(sender_team) = room.peers.get(&auth_pk).and_then(|p| {
+                        if p.alive && !p.config.spectator {
+                            Some(p.config.team.clone())
+                        } else {
+                            None
+                        }
+                    }) else {
+                        continue;
+                    };
                     let idx = (my as usize) * 4 + (mx as usize);
                     room.shared_nexus_cells[idx] = 1;
                     let mut cleared = 0u32;
@@ -1694,7 +1759,13 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, peer_addr: Socke
                     );
                     if bonus > 0 {
                         for (pk, peer) in &room.peers {
-                            if pk != &auth_pk && peer.alive && !peer.config.spectator {
+                            let is_enemy = pk != &auth_pk
+                                && peer.alive
+                                && !peer.config.spectator
+                                && (sender_team == "FFA"
+                                    || sender_team.is_empty()
+                                    || peer.config.team != sender_team);
+                            if is_enemy {
                                 let _ = peer.tx.try_send(ServerMessage::RelayAttack {
                                     room_id: room_id.clone(),
                                     from_pubkey: auth_pk.clone(),
@@ -1822,7 +1893,30 @@ async fn leave_room(state: &Arc<AppState>, room_id: &str, pubkey: &str) {
                     .values()
                     .filter(|p| !p.config.spectator)
                     .count();
-                if let Some(ref winner_pk) = winner {
+                if single_team_remains {
+                    let win_team = alive_remaining[0].1.clone();
+                    let mut team_members: Vec<String> = room
+                        .peers
+                        .iter()
+                        .filter(|(_, p)| !p.config.spectator && p.config.team == win_team)
+                        .map(|(pk, _)| pk.clone())
+                        .collect();
+                    team_members.sort();
+                    for member_pk in team_members {
+                        let score = room.scores.entry(member_pk.clone()).or_insert(0);
+                        *score += 1;
+                        if *score >= room.first_to && match_winner.is_none() {
+                            match_winner = Some(member_pk);
+                        }
+                    }
+                    room.broadcast(
+                        &ServerMessage::SystemNotice {
+                            room_id: room_id.to_string(),
+                            text: format!("{departed_name} disconnected!"),
+                        },
+                        None,
+                    );
+                } else if let Some(ref winner_pk) = winner {
                     if active_in_room <= 1 {
                         // 1v1 forfeit: award full FT set win
                         room.scores.insert(winner_pk.clone(), room.first_to);
@@ -1862,8 +1956,13 @@ async fn leave_room(state: &Arc<AppState>, room_id: &str, pubkey: &str) {
             } else if room.turn_based_pieces > 0
                 && room.turn_owner.as_deref() == Some(pubkey)
             {
-                // Advance turn in 3+ player Chess-Turn mode so remaining players don't soft-lock
-                let next_pk = alive_remaining[0].0.clone();
+                // Advance turn clockwise in 3+ player Chess-Turn mode so remaining players don't soft-lock
+                let next_pk = alive_remaining
+                    .iter()
+                    .find(|(pk, _)| pk.as_str() > pubkey)
+                    .unwrap_or(&alive_remaining[0])
+                    .0
+                    .clone();
                 room.turn_owner = Some(next_pk.clone());
                 room.turn_seq = room.turn_seq.wrapping_add(1);
                 let seq = room.turn_seq;

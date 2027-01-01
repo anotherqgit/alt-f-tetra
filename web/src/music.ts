@@ -15,7 +15,29 @@ export interface MusicTrack {
   mood: string;
   context: "menu" | "victory" | "gameplay" | "custom";
   url: string;
+  bpm?: number;
+  beatOffsetMs?: number;
   isLocal?: boolean;
+}
+
+export interface TrackBeatMeta {
+  bpm: number;
+  beatOffsetMs: number;
+  beatIntervalMs: number;
+  beatTicksAt60Hz: number;
+}
+
+const TRACK_META_STORAGE_KEY = "alt-f-tetra.bgmTrackMeta.v1";
+
+function loadTrackMetaOverrides(): Record<string, { bpm?: number; beatOffsetMs?: number; title?: string }> {
+  try {
+    const raw = localStorage.getItem(TRACK_META_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, { bpm?: number; beatOffsetMs?: number; title?: string }>;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 export const KEVIN_MACLEOD_TRACKS: MusicTrack[] = audioData.tracks as MusicTrack[];
@@ -62,15 +84,14 @@ export class MusicPlayer {
   public frequency: MusicFrequency =
     (localStorage.getItem("alt-f-tetra.bgmFreq") as MusicFrequency) || "regular";
   public trackFrequencies: Record<string, MusicFrequency> = loadTrackFrequencies();
+  public trackMetaOverrides: Record<string, { bpm?: number; beatOffsetMs?: number; title?: string }> =
+    loadTrackMetaOverrides();
   public volume = Number(localStorage.getItem("alt-f-tetra.bgmVol") ?? "0.35");
-  public fallbackActive = false;
 
   private currentContext: "menu" | "victory" | "gameplay" | null = null;
   private audio = new Audio();
+  private loadedUrl = "";
   private gapTimer: number | null = null;
-  private synthCtx: AudioContext | null = null;
-  private synthTimer: number | null = null;
-  private synthStep = 0;
   private unlocked = false;
   public onTrackChange?: (track: MusicTrack, playing: boolean, fallback: boolean) => void;
 
@@ -96,7 +117,8 @@ export class MusicPlayer {
       }
     });
     this.audio.addEventListener("error", () => {
-      if (this.playing) this.startSynthFallback();
+      this.playing = false;
+      this.onTrackChange?.(this.currentTrack(), false, false);
     });
 
     // Default to playing music: unlock automatically on first user gesture if autoplay is blocked
@@ -117,15 +139,21 @@ export class MusicPlayer {
     return this.tracks[this.currentIndex] ?? this.tracks[0];
   }
 
-  /** Switches immediately to a specific Kevin MacLeod track by ID (used by ALT-TOWER floors). */
-  public playTrackById(trackId: string): void {
+  /** Switches immediately to a specific track by ID (used by ALT-TOWER floors & Rhythm BPM mode). */
+  public playTrackById(trackId: string, restart = false): void {
     const idx = this.tracks.findIndex((t) => t.id === trackId);
     if (idx < 0) return;
-    if (this.currentIndex === idx && this.playing) return;
+    if (this.currentIndex === idx && this.playing && !restart) return;
     this.currentIndex = idx;
-    if (this.enabledByUser) {
-      this.play();
-    }
+    this.enabledByUser = true;
+    localStorage.setItem("alt-f-tetra.bgmEnabled", "on");
+    this.play(idx, restart);
+  }
+
+  /** Restarts the currently active track from 0.0s (used on mode resets / BPM retries). */
+  public restartCurrent(): void {
+    if (!this.enabledByUser || this.frequency === "disable") return;
+    this.play(this.currentIndex, true);
   }
 
   public setVolume(v: number): void {
@@ -136,13 +164,17 @@ export class MusicPlayer {
 
   public addLocalTrack(file: File): MusicTrack {
     const url = URL.createObjectURL(file);
+    const cleanTitle = file.name.replace(/\.[^.]+$/, "");
+    const savedByName = this.trackMetaOverrides[`custom:${cleanTitle}`];
     const track: MusicTrack = {
       id: `local-${Date.now()}`,
-      title: file.name.replace(/\.[^.]+$/, ""),
+      title: savedByName?.title || cleanTitle,
       artist: "Local Track",
       mood: "Custom",
       context: "custom",
       url,
+      bpm: savedByName?.bpm ?? 128,
+      beatOffsetMs: savedByName?.beatOffsetMs ?? 0,
       isLocal: true,
     };
     this.tracks.push(track);
@@ -151,6 +183,69 @@ export class MusicPlayer {
     localStorage.setItem("alt-f-tetra.bgmEnabled", "on");
     this.play();
     return track;
+  }
+
+  public getTrackMeta(trackOrId?: MusicTrack | string): TrackBeatMeta {
+    const track =
+      typeof trackOrId === "string"
+        ? this.tracks.find((t) => t.id === trackOrId) ?? this.currentTrack()
+        : trackOrId ?? this.currentTrack();
+    const ov =
+      (track ? this.trackMetaOverrides[track.id] : undefined) ??
+      (track?.isLocal ? this.trackMetaOverrides[`custom:${track.title}`] : undefined);
+    const bpm = Math.max(40, Math.min(300, Number(ov?.bpm ?? track?.bpm ?? 128) || 128));
+    const beatOffsetMs = Math.max(-2000, Math.min(2000, Number(ov?.beatOffsetMs ?? track?.beatOffsetMs ?? 0) || 0));
+    const beatIntervalMs = 60000 / bpm;
+    const beatTicksAt60Hz = Math.max(10, Math.round((60 / bpm) * 60));
+    return { bpm, beatOffsetMs, beatIntervalMs, beatTicksAt60Hz };
+  }
+
+  public setTrackMeta(trackId: string, patch: { bpm?: number; beatOffsetMs?: number; title?: string }): void {
+    const track = this.tracks.find((t) => t.id === trackId);
+    const prev = this.trackMetaOverrides[trackId] ?? {};
+    const next = {
+      ...prev,
+      ...(patch.bpm !== undefined ? { bpm: Math.max(40, Math.min(300, Math.round(patch.bpm * 10) / 10)) } : {}),
+      ...(patch.beatOffsetMs !== undefined ? { beatOffsetMs: Math.max(-2000, Math.min(2000, Math.round(patch.beatOffsetMs))) } : {}),
+      ...(patch.title !== undefined && patch.title.trim() ? { title: patch.title.trim() } : {}),
+    };
+    this.trackMetaOverrides[trackId] = next;
+    if (track) {
+      if (next.bpm !== undefined) track.bpm = next.bpm;
+      if (next.beatOffsetMs !== undefined) track.beatOffsetMs = next.beatOffsetMs;
+      if (next.title !== undefined && track.isLocal) track.title = next.title;
+      if (track.isLocal) {
+        this.trackMetaOverrides[`custom:${track.title}`] = next;
+      }
+    }
+    try {
+      localStorage.setItem(TRACK_META_STORAGE_KEY, JSON.stringify(this.trackMetaOverrides));
+    } catch {
+      // ignore
+    }
+  }
+
+  public resetTrackMeta(trackId: string): void {
+    delete this.trackMetaOverrides[trackId];
+    const base = KEVIN_MACLEOD_TRACKS.find((t) => t.id === trackId);
+    const track = this.tracks.find((t) => t.id === trackId);
+    if (track && base) {
+      track.bpm = base.bpm;
+      track.beatOffsetMs = base.beatOffsetMs ?? 0;
+    }
+    try {
+      localStorage.setItem(TRACK_META_STORAGE_KEY, JSON.stringify(this.trackMetaOverrides));
+    } catch {
+      // ignore
+    }
+  }
+
+  /** Returns live playback position in ms for beat-synced gameplay modes. */
+  public getCurrentPlaybackMs(): number {
+    if (this.playing && Number.isFinite(this.audio.currentTime)) {
+      return this.audio.currentTime * 1000;
+    }
+    return 0;
   }
 
   public getTrackFrequency(trackId: string): MusicFrequency {
@@ -242,7 +337,7 @@ export class MusicPlayer {
 
   private playSeq = 0;
 
-  public play(index?: number): void {
+  public play(index?: number, restart = false): void {
     if (this.frequency === "disable") {
       this.pause();
       return;
@@ -251,31 +346,37 @@ export class MusicPlayer {
       window.clearTimeout(this.gapTimer);
       this.gapTimer = null;
     }
+    const prevIdx = this.currentIndex;
     if (index !== undefined && index >= 0 && index < this.tracks.length) {
       this.currentIndex = index;
     }
-    this.stopSynthFallback();
     this.playing = true;
     this.enabledByUser = true;
     localStorage.setItem("alt-f-tetra.bgmEnabled", "on");
     const track = this.currentTrack();
     const seq = ++this.playSeq;
-    this.audio.src = track.url;
+    const sameUrl = this.loadedUrl === track.url && this.audio.src.length > 0;
+    if (!sameUrl) {
+      this.loadedUrl = track.url;
+      this.audio.src = track.url;
+      this.audio.load();
+    } else if (restart || prevIdx !== this.currentIndex) {
+      try {
+        this.audio.currentTime = 0;
+      } catch {
+        // ignore if metadata not yet loaded
+      }
+    }
     this.audio.volume = this.volume;
     this.audio.play().catch((err: unknown) => {
       if (seq !== this.playSeq) return;
       if (err && typeof err === "object" && "name" in err && (err as { name: string }).name === "AbortError") {
         return;
       }
-      // Autoplay blocked until first gesture; keep enabled so first click starts it
-      if (this.unlocked && this.playing) {
-        this.startSynthFallback();
-      } else {
-        this.playing = false;
-        this.onTrackChange?.(track, false, false);
-      }
+      this.playing = false;
+      this.onTrackChange?.(track, false, false);
     });
-    this.onTrackChange?.(track, true, this.fallbackActive);
+    this.onTrackChange?.(track, true, false);
   }
 
   public pause(): void {
@@ -288,7 +389,6 @@ export class MusicPlayer {
     this.enabledByUser = false;
     localStorage.setItem("alt-f-tetra.bgmEnabled", "off");
     this.audio.pause();
-    this.stopSynthFallback();
     this.onTrackChange?.(this.currentTrack(), false, false);
   }
 
@@ -299,51 +399,14 @@ export class MusicPlayer {
 
   public next(): void {
     this.currentIndex = (this.currentIndex + 1) % this.tracks.length;
-    if (this.playing) this.play();
+    if (this.playing) this.play(this.currentIndex, true);
     else this.onTrackChange?.(this.currentTrack(), false, false);
   }
 
   public prev(): void {
     this.currentIndex = (this.currentIndex - 1 + this.tracks.length) % this.tracks.length;
-    if (this.playing) this.play();
+    if (this.playing) this.play(this.currentIndex, true);
     else this.onTrackChange?.(this.currentTrack(), false, false);
-  }
-
-  private startSynthFallback(): void {
-    this.stopSynthFallback();
-    this.fallbackActive = true;
-    const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!Ctor) return;
-    if (!this.synthCtx) this.synthCtx = new Ctor();
-    if (this.synthCtx.state === "suspended") void this.synthCtx.resume();
-
-    const notes = [220, 261.63, 329.63, 392, 440, 392, 329.63, 293.66];
-    this.synthTimer = window.setInterval(() => {
-      if (!this.playing || !this.synthCtx) return;
-      const now = this.synthCtx.currentTime;
-      const freq = notes[this.synthStep % notes.length];
-      this.synthStep++;
-      const osc = this.synthCtx.createOscillator();
-      const gain = this.synthCtx.createGain();
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(freq, now);
-      gain.gain.setValueAtTime(Math.max(0.001, this.volume * 0.12), now);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.19);
-      osc.connect(gain);
-      gain.connect(this.synthCtx.destination);
-      osc.start(now);
-      osc.stop(now + 0.2);
-    }, 240);
-
-    this.onTrackChange?.(this.currentTrack(), true, true);
-  }
-
-  private stopSynthFallback(): void {
-    this.fallbackActive = false;
-    if (this.synthTimer !== null) {
-      clearInterval(this.synthTimer);
-      this.synthTimer = null;
-    }
   }
 }
 

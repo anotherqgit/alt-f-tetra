@@ -38,6 +38,7 @@ interface MatchHost {
   resetMatch(seedHex: string, customRulesetJson?: string, scenario?: ScenarioConfig | null): void;
   queueIncomingGarbage(lines: number): void;
   setMultiplayerMatchState(active: boolean, timeControlSecs: number): void;
+  setLocalBoardPaused?(paused: boolean): void;
   setChessTurnState(turnPieces: number, isMyTurn: boolean): void;
   setFtScoreText(text: string | undefined): void;
   showCalloutText(text: string): void;
@@ -171,7 +172,8 @@ export class MultiplayerController {
   private perPlayerRulesets: Map<string, string> = new Map();
   private directorAutoFocus = true;
   private directorFocusedPubkey: string | null = null;
-  private rollbackDelayFrames = 2;
+  private rollbackDelayFrames = 0;
+  private maxPlayers = 8;
   private matchmakingActive = false;
   /** Multi-round, multi-player (2-3+ players) versus set recorder for `/savereplay`. */
   private setRoundsHistory: Array<{
@@ -212,6 +214,26 @@ export class MultiplayerController {
 
   private isCasualMatchmakingRoom(): boolean {
     return this.roomId.startsWith("CASUAL-");
+  }
+
+  private canUseDirectP2P(): boolean {
+    if (!this.dc || this.dc.readyState !== "open" || this.players.size !== 2) return false;
+    if (this.myConfig.spectator) return false;
+    for (const cfg of this.players.values()) {
+      if (cfg.spectator) return false;
+    }
+    return true;
+  }
+
+  private enforceTurnGravity(rulesetJson: string): string {
+    if (this.turnBasedPieces <= 0) return rulesetJson;
+    try {
+      const rs = JSON.parse(rulesetJson) as Ruleset;
+      rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
+      return JSON.stringify(rs, null, 2);
+    } catch {
+      return rulesetJson;
+    }
   }
 
   async init(): Promise<void> {
@@ -270,6 +292,7 @@ export class MultiplayerController {
         this.sendWs({ type: "request_spectate_catchup", room_id: this.roomId });
       }
       this.host.switchTab("play");
+      this.host.setLocalBoardPaused?.(true);
     });
     document.getElementById("btn-ingame-return-lobby")?.addEventListener("click", () => {
       document.getElementById("opp-ingame-wrap")!.style.display = "none";
@@ -277,8 +300,20 @@ export class MultiplayerController {
       this.host.switchTab("multiplayer");
     });
     document.getElementById("mp-cfg-spectator")?.addEventListener("change", (e) => {
-      this.myConfig.spectator = (e.target as HTMLInputElement).checked;
+      const wantSpec = (e.target as HTMLInputElement).checked;
+      if (!wantSpec && !this.isHost()) {
+        const activeCount = Array.from(this.players.entries()).filter(
+          ([pk, c]) => pk !== this.identity.pubkeyHex && !c.spectator
+        ).length;
+        if (activeCount >= this.maxPlayers) {
+          (e.target as HTMLInputElement).checked = true;
+          this.log(`Room is at max players (${this.maxPlayers}). Ask host for a player slot.`);
+          return;
+        }
+      }
+      this.myConfig.spectator = wantSpec;
       if (this.ws?.readyState === WebSocket.OPEN) this.syncMyConfigToServer();
+      this.renderRoster();
     });
     document.getElementById("mp-cfg-team")?.addEventListener("change", (e) => {
       this.myConfig.team = (e.target as HTMLSelectElement).value || "FFA";
@@ -288,13 +323,11 @@ export class MultiplayerController {
     document.getElementById("mp-director-mode")?.addEventListener("change", (e) => {
       this.directorAutoFocus = (e.target as HTMLInputElement).checked;
     });
-    document.getElementById("mp-rollback-delay")?.addEventListener("input", (e) => {
-      this.rollbackDelayFrames = Math.max(0, Math.min(4, Number((e.target as HTMLInputElement).value) || 0));
-      const lbl = document.getElementById("val-mp-rollback");
-      if (lbl) lbl.textContent = `${this.rollbackDelayFrames}f`;
-      for (const entry of this.opponentGames.values()) {
-        entry.rollback.inputDelayFrames = this.rollbackDelayFrames;
-      }
+    document.getElementById("mp-vs-max-players")?.addEventListener("input", (e) => {
+      const v = Math.max(2, Math.min(64, Number((e.target as HTMLInputElement).value) || 8));
+      this.maxPlayers = v;
+      const lbl = document.getElementById("val-mp-maxp");
+      if (lbl) lbl.textContent = String(v);
     });
     document.getElementById("btn-mp-matchmaking")?.addEventListener("click", () => {
       void this.findCasual1v1Match();
@@ -535,10 +568,11 @@ export class MultiplayerController {
         }
       }
       // Over Server Relay, send raw lines so relay-server applies `handicap_attack_pct` authoritatively once.
-      // Only apply local handicap scaling when bypassing relay via 1v1 WebRTC P2P.
-      const usingP2P = Boolean(this.dc && this.dc.readyState === "open" && this.players.size <= 2);
+      // Only apply local handicap scaling when bypassing relay via 1v1 WebRTC P2P (matching server rounding + clamp).
+      const usingP2P = this.canUseDirectP2P();
+      const atkPct = Math.max(50, Math.min(200, this.myConfig.handicap_attack_pct || 100));
       const outLines = usingP2P
-        ? Math.min(24, Math.floor((rawLines * this.myConfig.handicap_attack_pct) / 100))
+        ? Math.max(1, Math.min(24, Math.floor((rawLines * atkPct + 50) / 100)))
         : rawLines;
       if (outLines <= 0) return;
       this.sendGamePacket({ type: "attack", lines: outLines });
@@ -755,6 +789,7 @@ export class MultiplayerController {
     for (const id of [
       "mp-vs-preset",
       "mp-vs-ft",
+      "mp-vs-max-players",
       "mp-vs-turn",
       "mp-vs-time",
       "mp-vs-mess",
@@ -798,10 +833,16 @@ export class MultiplayerController {
     } else {
       rs = structuredClone(BUILTIN_RULESETS[presetKey] ?? BUILTIN_RULESETS["standard-modern"]);
     }
+    // Enforce last_standing win condition in multiplayer versus rooms so non-versus win conditions can't break rounds
+    rs.win_condition = { type: "last_standing" };
     rs.combat.garbage_messiness = Number((document.getElementById("mp-vs-mess") as HTMLInputElement).value);
     rs.combat.messiness_per_attack = (document.getElementById("mp-vs-per-attack") as HTMLInputElement | null)?.checked ?? false;
     const turnPieces = Number((document.getElementById("mp-vs-turn") as HTMLInputElement).value);
-    const ft = Number((document.getElementById("mp-vs-ft") as HTMLInputElement).value);
+    const ft = Math.max(1, Math.min(999, Number((document.getElementById("mp-vs-ft") as HTMLInputElement).value) || 3));
+    const maxP = Math.max(2, Math.min(64, Number((document.getElementById("mp-vs-max-players") as HTMLInputElement | null)?.value) || 8));
+    this.maxPlayers = maxP;
+    const maxPLbl = document.getElementById("val-mp-maxp");
+    if (maxPLbl) maxPLbl.textContent = String(maxP);
     const timeSecs = Number((document.getElementById("mp-vs-time") as HTMLInputElement).value);
     const isPublic = (document.getElementById("mp-vs-public") as HTMLInputElement | null)?.checked ?? false;
 
@@ -830,8 +871,17 @@ export class MultiplayerController {
       is_public: isPublic,
       room_topology: this.roomTopology,
     });
+    // Sync Max Players to all peers in room & move excess players to Spectator if needed
+    this.sendWs({
+      type: "room_chat",
+      room_id: this.roomId,
+      pubkey: this.identity.pubkeyHex,
+      callsign: this.myConfig.callsign,
+      text: `@@MAXP:${maxP}`,
+    });
+    this.enforceMaxPlayersAsHost();
     this.log(
-      `Rules updated: ${rs.name} · FT${ft} · ${isPublic ? "Public" : "Private"} · ${turnPieces > 0 ? `Chess-Turn ${turnPieces} pcs (0G)` : "Real-Time"}${timeSecs > 0 ? ` · ${timeSecs}s clock` : ""}`
+      `Rules updated: ${rs.name} · FT${ft} · Max ${maxP}P · ${isPublic ? "Public" : "Private"} · ${turnPieces > 0 ? `Chess-Turn ${turnPieces} pcs (0G)` : "Real-Time"}${timeSecs > 0 ? ` · ${timeSecs}s${turnPieces > 0 ? "/turn" : ""} clock` : ""}`
     );
   }
 
@@ -881,7 +931,7 @@ export class MultiplayerController {
           this.sendModCommand(cmd, arg);
           return;
         case "ft": {
-          const n = Math.max(1, Math.min(20, Number(arg) || 3));
+          const n = Math.max(1, Math.min(999, Number(arg) || 3));
           (document.getElementById("mp-vs-ft") as HTMLInputElement).value = String(n);
           document.getElementById("val-mp-ft")!.textContent = `FT${n}`;
           this.applyVersusRules();
@@ -962,8 +1012,52 @@ export class MultiplayerController {
     });
   }
 
+  private hostMovePlayerSpectator(targetPk: string, makeSpectator: boolean): void {
+    if (!this.isHost()) return;
+    if (targetPk === this.identity.pubkeyHex) {
+      this.myConfig.spectator = makeSpectator;
+      const specEl = document.getElementById("mp-cfg-spectator") as HTMLInputElement | null;
+      if (specEl) specEl.checked = makeSpectator;
+      if (this.ws?.readyState === WebSocket.OPEN) this.syncMyConfigToServer();
+      this.renderRoster();
+      return;
+    }
+    const cfg = this.players.get(targetPk);
+    if (cfg) cfg.spectator = makeSpectator;
+    this.sendWs({
+      type: "room_chat",
+      room_id: this.roomId,
+      pubkey: this.identity.pubkeyHex,
+      callsign: this.myConfig.callsign,
+      text: `@@SPEC:${targetPk}:${makeSpectator ? "1" : "0"}`,
+    });
+    this.renderRoster();
+  }
+
+  private enforceMaxPlayersAsHost(): void {
+    if (!this.isHost()) return;
+    const activeEntries = Array.from(this.players.entries()).filter(([, c]) => !c.spectator);
+    if (activeEntries.length <= this.maxPlayers) return;
+    const excess = activeEntries.slice(this.maxPlayers);
+    for (const [pk, cfg] of excess) {
+      if (pk === this.hostPubkey) continue;
+      this.hostMovePlayerSpectator(pk, true);
+      this.log(`Max players (${this.maxPlayers}) reached — moved ${cfg.callsign} to Spectator.`);
+    }
+  }
+
   private renderRoster(): void {
     const el = document.getElementById("mp-roster")!;
+    const activeCount = Array.from(this.players.values()).filter((c) => !c.spectator).length;
+    const specCount = this.players.size - activeCount;
+    const stateBadge = document.getElementById("mp-play-state-badge");
+    if (stateBadge) {
+      const amSpec = Boolean(this.myConfig.spectator || this.amSpectatingRound);
+      stateBadge.textContent = amSpec
+        ? `SPECTATING · ${activeCount}/${this.maxPlayers} Playing (${specCount} Spec)`
+        : `PLAYING · ${activeCount}/${this.maxPlayers} Playing${specCount > 0 ? ` (${specCount} Spec)` : ""}`;
+      stateBadge.className = amSpec ? "badge" : "badge badge-ok";
+    }
     if (this.players.size === 0) {
       el.innerHTML = `<div class="status-msg">No players in room yet.</div>`;
       return;
@@ -1012,12 +1106,23 @@ export class MultiplayerController {
       if (cfg.team && cfg.team !== "FFA") addBadge(cfg.team);
       if (this.perPlayerRulesets.has(pk)) addBadge("CUSTOM RS", true);
       if (cfg.spectator) {
-        addBadge("SPEC");
+        addBadge("SPECTATING");
       } else {
+        addBadge("PLAYING", true);
         addBadge(`ATK ${cfg.handicap_attack_pct}%`);
         addBadge(cfg.ready ? "READY" : "WAITING", cfg.ready);
       }
       row.append(leftDiv, rightDiv);
+      if (this.isHost()) {
+        const roleToggleBtn = document.createElement("button");
+        roleToggleBtn.className = "btn btn-sm";
+        roleToggleBtn.textContent = cfg.spectator ? "→ Play" : "→ Spectate";
+        roleToggleBtn.title = cfg.spectator ? `Move ${cfg.callsign} to Playing` : `Move ${cfg.callsign} to Spectator`;
+        roleToggleBtn.addEventListener("click", () => {
+          this.hostMovePlayerSpectator(pk, !cfg.spectator);
+        });
+        rightDiv.appendChild(roleToggleBtn);
+      }
       if (!isMe && !cfg.spectator && this.players.size >= 3) {
         const tgtBtn = document.createElement("button");
         tgtBtn.className = `btn btn-sm${isManualTarget ? " primary" : ""}`;
@@ -1228,7 +1333,7 @@ export class MultiplayerController {
       | { type: "input"; tick: number; bits: number; state_hash?: string; garbage_queued?: number; board_height?: number }
       | { type: "attack"; lines: number }
   ): void {
-    if (this.dc && this.dc.readyState === "open" && this.players.size <= 2) {
+    if (this.canUseDirectP2P() && this.dc) {
       if (packet.type === "input" && !packet.state_hash && !packet.garbage_queued) {
         const bin = encodeBinaryInputFrame({ tick: packet.tick, bits: packet.bits, flags: 0 });
         if (decodeBinaryInputFrame(bin)) {
@@ -1363,10 +1468,12 @@ export class MultiplayerController {
           this.pendingUrlDna = null;
         }
         const other = peers.find((p) => p !== this.identity.pubkeyHex);
-        if (other && peers.length <= 2) {
+        const otherCfg = other ? this.players.get(other) : undefined;
+        if (other && peers.length === 2 && !this.myConfig.spectator && !otherCfg?.spectator) {
           this.remotePubkey = other;
           void this.initiateWebRtcIfOfferer(other);
-        } else if (peers.length > 2) {
+        } else {
+          this.remotePubkey = other ?? null;
           this.dc?.close();
           this.pc?.close();
           this.dc = null;
@@ -1500,13 +1607,28 @@ export class MultiplayerController {
         const pk = String(msg.pubkey);
         const cfg = (msg.config as PlayerConfig) ?? loadMyPlayerConfig();
         this.players.set(pk, cfg);
+        if (this.isHost()) {
+          // Inform newcomer of current maxPlayers & auto-spectate if room is already at capacity
+          this.sendWs({
+            type: "room_chat",
+            room_id: this.roomId,
+            pubkey: this.identity.pubkeyHex,
+            callsign: this.myConfig.callsign,
+            text: `@@MAXP:${this.maxPlayers}`,
+          });
+          const activeNow = Array.from(this.players.values()).filter((c) => !c.spectator).length;
+          if (!cfg.spectator && activeNow > this.maxPlayers) {
+            this.hostMovePlayerSpectator(pk, true);
+            this.log(`${cfg.callsign} joined as Spectator (room at ${this.maxPlayers} max players).`);
+          }
+        }
         this.renderRoster();
         this.log(`${cfg.callsign} joined.`);
-        if (this.players.size <= 2) {
+        if (this.players.size === 2 && !this.myConfig.spectator && !cfg.spectator) {
           this.remotePubkey = pk;
           void this.initiateWebRtcIfOfferer(pk);
         } else {
-          // 3+ players: cleanly fall back to Server Relay instead of tearing down/misrouting P2P
+          // 3+ players or spectator present: cleanly fall back to Server Relay instead of misrouting P2P
           this.dc?.close();
           this.pc?.close();
           this.dc = null;
@@ -1524,14 +1646,53 @@ export class MultiplayerController {
       }
 
       case "player_config_updated": {
-        if (!this.roundActive) this.resetCommitState();
-        this.players.set(String(msg.pubkey), msg.config as PlayerConfig);
+        const pk = String(msg.pubkey);
+        const prevCfg = this.players.get(pk);
+        const nextCfg = msg.config as PlayerConfig;
+        // Only reset commit state if spectator participation changed (matches relay-server logic; avoids mid-handshake soft-locks!)
+        if (!this.roundActive && Boolean(prevCfg?.spectator) !== Boolean(nextCfg?.spectator)) {
+          this.resetCommitState();
+        }
+        this.players.set(pk, nextCfg);
+        if (nextCfg.spectator && this.dc) {
+          this.dc.close();
+          this.pc?.close();
+          this.dc = null;
+          this.pc = null;
+        }
         this.renderRoster();
         break;
       }
 
       case "room_chat": {
-        this.log(`${String(msg.callsign)}: ${String(msg.text)}`);
+        const text = String(msg.text ?? "");
+        const senderPk = String(msg.pubkey ?? "");
+        if (senderPk === this.hostPubkey && text.startsWith("@@SPEC:")) {
+          const [, targetPk, flag] = text.split(":");
+          const makeSpec = flag === "1";
+          const targetCfg = this.players.get(targetPk);
+          if (targetCfg) targetCfg.spectator = makeSpec;
+          if (targetPk === this.identity.pubkeyHex) {
+            this.myConfig.spectator = makeSpec;
+            const specEl = document.getElementById("mp-cfg-spectator") as HTMLInputElement | null;
+            if (specEl) specEl.checked = makeSpec;
+            this.syncMyConfigToServer();
+            this.log(`Host moved you to ${makeSpec ? "Spectator" : "Player"}.`);
+          }
+          this.renderRoster();
+          break;
+        }
+        if (senderPk === this.hostPubkey && text.startsWith("@@MAXP:")) {
+          const n = Math.max(2, Math.min(64, Number(text.slice(7)) || 8));
+          this.maxPlayers = n;
+          const inp = document.getElementById("mp-vs-max-players") as HTMLInputElement | null;
+          if (inp) inp.value = String(n);
+          const lbl = document.getElementById("val-mp-maxp");
+          if (lbl) lbl.textContent = String(n);
+          this.renderRoster();
+          break;
+        }
+        this.log(`${String(msg.callsign)}: ${text}`);
         break;
       }
 
@@ -1612,13 +1773,8 @@ export class MultiplayerController {
         this.roundLostSent = amSpectating;
         this.turnSeq = 0;
 
-        // Enforce 0G in Chess-Turn mode on both local and opponent mirrors
-        let matchRulesetJson = this.host.getRulesetJson();
-        if (this.turnBasedPieces > 0) {
-          const rs = JSON.parse(matchRulesetJson) as Ruleset;
-          rs.gravity.curve = [{ at: 0, rows_per_tick: 0 }];
-          matchRulesetJson = JSON.stringify(rs, null, 2);
-        }
+        // Enforce 0G in Chess-Turn mode on both base and per-player rulesets
+        const matchRulesetJson = this.enforceTurnGravity(this.host.getRulesetJson());
 
         const boardStage = document.getElementById("board-stage")!;
         boardStage.style.display = amSpectating ? "none" : "flex";
@@ -1632,7 +1788,9 @@ export class MultiplayerController {
           this.activeRoundInputs.set(pk, []);
           this.activeRoundGarbage.set(pk, {});
         }
-        const myEffectiveRs = this.perPlayerRulesets.get(this.identity.pubkeyHex) ?? matchRulesetJson;
+        const myEffectiveRs = this.enforceTurnGravity(
+          this.perPlayerRulesets.get(this.identity.pubkeyHex) ?? matchRulesetJson
+        );
         if (!amSpectating) {
           this.host.resetMatch(seedHex, myEffectiveRs);
           this.host.setMultiplayerMatchState(true, this.timeControlSecs);
@@ -1659,7 +1817,7 @@ export class MultiplayerController {
         gridEl.className = isSideBySide ? "opp-boards-grid duel-1v1" : "opp-boards-grid multi-grid";
 
         for (const pk of oppPeers) {
-          const peerRs = this.perPlayerRulesets.get(pk) ?? matchRulesetJson;
+          const peerRs = this.enforceTurnGravity(this.perPlayerRulesets.get(pk) ?? matchRulesetJson);
           const card = document.createElement("div");
           card.className = "opp-board-card";
           const nameEl = document.createElement("div");
@@ -1712,6 +1870,9 @@ export class MultiplayerController {
         this.setDesyncBadge("sync: OK", "ok");
         this.renderAllOpponents();
         this.host.switchTab("play");
+        if (amSpectating) {
+          this.host.setLocalBoardPaused?.(true);
+        }
         break;
       }
 
@@ -1738,6 +1899,8 @@ export class MultiplayerController {
         this.resetCommitState();
         this.roundActive = false;
         this.amSpectatingRound = false;
+        // Freeze local board & chess clock immediately during intermission so winner cannot time out or top out
+        this.host.setLocalBoardPaused?.(true);
         this.scores = (msg.scores as Record<string, number>) ?? {};
         this.firstTo = Number(msg.first_to ?? this.firstTo);
         this.updateFtDisplay();
@@ -1903,7 +2066,7 @@ export class MultiplayerController {
 
           for (const pk of list) {
             const stream = peerInputs[pk] ?? [];
-            const peerRs = this.perPlayerRulesets.get(pk) ?? rsJson;
+            const peerRs = this.enforceTurnGravity(this.perPlayerRulesets.get(pk) ?? rsJson);
             const card = document.createElement("div");
             card.className = "opp-board-card";
             const header = document.createElement("div");
@@ -1948,6 +2111,7 @@ export class MultiplayerController {
             });
           }
           document.getElementById("opp-ingame-wrap")!.style.display = list.length > 0 ? "flex" : "none";
+          this.host.setLocalBoardPaused?.(true);
           this.renderAllOpponents();
           this.log(`Spectator catch-up complete (${list.length} live boards synced).`);
         }
@@ -2154,6 +2318,7 @@ export class MultiplayerController {
     channel.onopen = () => this.setTransportBadge("P2P Direct", true);
     channel.onclose = () => this.setTransportBadge("Server Relay", true);
     channel.onmessage = (ev) => {
+      if (!this.roundActive || this.amSpectatingRound) return;
       if (ev.data instanceof ArrayBuffer) {
         const frame = decodeBinaryInputFrame(new Uint8Array(ev.data));
         if (frame) {

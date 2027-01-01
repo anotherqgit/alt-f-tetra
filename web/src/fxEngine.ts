@@ -36,12 +36,15 @@ export interface VfxSettings {
   callouts: VfxCallouts;
   dangerCue: VfxDangerCue;
   pcCelebration: VfxPcCelebration;
-  particleCap: number; // 0..120
-  shakeIntensity: number; // 0..100
-  trailOpacity: number; // 0..100
+  vfxIntensity: number; // 0..10 (default 2.5x)
+  shakeMultiplier: number; // 0..10 (default 2.5x)
+  trailMultiplier: number; // 0..10 (default 2.5x)
+  particleCap: number; // 0..400
+  shakeIntensity: number; // 0..100 (legacy compat)
+  trailOpacity: number; // 0..100 (legacy compat)
 }
 
-const VFX_STORAGE_KEY = "alt-f-tetra.vfxSettings.v1";
+const VFX_STORAGE_KEY = "alt-f-tetra.vfxSettings.v2";
 
 export const VFX_PRESETS: Record<VfxPreset, VfxSettings> = {
   tournament: {
@@ -55,6 +58,9 @@ export const VFX_PRESETS: Record<VfxPreset, VfxSettings> = {
     callouts: "compact",
     dangerCue: "skyline",
     pcCelebration: "clean",
+    vfxIntensity: 0,
+    shakeMultiplier: 0,
+    trailMultiplier: 0,
     particleCap: 0,
     shakeIntensity: 0,
     trailOpacity: 0,
@@ -70,7 +76,10 @@ export const VFX_PRESETS: Record<VfxPreset, VfxSettings> = {
     callouts: "compact",
     dangerCue: "skyline",
     pcCelebration: "clean",
-    particleCap: 48,
+    vfxIntensity: 1.5,
+    shakeMultiplier: 1.2,
+    trailMultiplier: 1.5,
+    particleCap: 120,
     shakeIntensity: 35,
     trailOpacity: 60,
   },
@@ -85,7 +94,10 @@ export const VFX_PRESETS: Record<VfxPreset, VfxSettings> = {
     callouts: "arcade",
     dangerCue: "full",
     pcCelebration: "prism",
-    particleCap: 100,
+    vfxIntensity: 2.5,
+    shakeMultiplier: 2.5,
+    trailMultiplier: 2.5,
+    particleCap: 250,
     shakeIntensity: 85,
     trailOpacity: 85,
   },
@@ -281,8 +293,24 @@ export class GameplayFxEngine {
     this.garbageTremorX = 0;
   }
 
+  private get vfxScale(): number {
+    return Math.max(0, Math.min(10, Number(this.settings.vfxIntensity ?? 2.5)));
+  }
+
+  private get shakeScale(): number {
+    const base = Math.max(0, Math.min(10, Number(this.settings.shakeMultiplier ?? 2.5)));
+    return (this.settings.shakeIntensity / 100) * base * Math.min(2.5, Math.max(0, this.vfxScale > 0 ? 0.5 + this.vfxScale * 0.2 : 0));
+  }
+
+  private get trailScale(): number {
+    const base = Math.max(0, Math.min(10, Number(this.settings.trailMultiplier ?? 2.5)));
+    return (this.settings.trailOpacity / 100) * base;
+  }
+
   private pushParticle(p: Particle): void {
-    const cap = Math.max(0, Math.min(120, this.settings.particleCap));
+    const mult = this.vfxScale;
+    if (mult <= 0.01) return;
+    const cap = Math.max(0, Math.min(600, Math.round(this.settings.particleCap * Math.max(0.5, mult * 0.6))));
     if (cap <= 0) return;
     if (this.particles.length >= cap) {
       this.particles.shift();
@@ -291,9 +319,9 @@ export class GameplayFxEngine {
   }
 
   private addShake(mag: number): void {
-    const scale = this.settings.shakeIntensity / 100;
+    const scale = this.shakeScale;
     if (scale <= 0.01) return;
-    this.shakeMag = Math.max(this.shakeMag, mag * scale);
+    this.shakeMag = Math.min(28, Math.max(this.shakeMag, mag * scale));
   }
 
   /** 1. Directional Hard-Drop Vapor Beam & Floor Impact Ripple */
@@ -308,12 +336,14 @@ export class GameplayFxEngine {
     botRow: number,
     color: string
   ): void {
-    const shakeScale = this.settings.shakeIntensity / 100;
-    if (shakeScale > 0.01) {
-      this.velY += 54 * shakeScale;
+    const sh = this.shakeScale;
+    if (sh > 0.01) {
+      this.velY += Math.min(240, 54 * sh);
     }
-    if (this.settings.dropBeam === "off" || this.settings.trailOpacity <= 0) return;
-    const baseAlpha = (this.settings.dropBeam === "neon" ? 0.28 : 0.16) * (this.settings.trailOpacity / 100);
+    const tr = this.trailScale;
+    const vx = this.vfxScale;
+    if (this.settings.dropBeam === "off" || tr <= 0.01 || vx <= 0.01) return;
+    const baseAlpha = Math.min(0.95, (this.settings.dropBeam === "neon" ? 0.28 : 0.16) * tr * (0.6 + vx * 0.16));
     this.trails.push({
       minCol: minX,
       maxCol: maxX,
@@ -333,8 +363,9 @@ export class GameplayFxEngine {
 
   /** 6. Lock-In Heat Flash on freshly locked mino cells */
   public onPieceLockCells(cells: { x: number; y: number }[], color: string): void {
-    if (this.settings.lockFlash === "off") return;
-    const maxLife = this.settings.lockFlash === "bright" ? 0.13 : 0.09;
+    const vx = this.vfxScale;
+    if (this.settings.lockFlash === "off" || vx <= 0.01) return;
+    const maxLife = (this.settings.lockFlash === "bright" ? 0.13 : 0.09) * Math.min(2.2, 0.75 + vx * 0.15);
     for (const c of cells) {
       this.lockFlashes.push({ x: c.x, y: c.y, life: 0, maxLife, color });
     }
@@ -390,21 +421,23 @@ export class GameplayFxEngine {
   }
 
   public onWallBump(dir: -1 | 1): void {
-    const s = this.settings.shakeIntensity / 100;
+    const s = this.shakeScale;
     if (s <= 0.01) return;
-    this.velX += dir * 60 * s;
+    this.velX += dir * Math.min(200, 60 * s);
   }
 
   /** 2. Spin Rotation Arc & Kick Shockwave */
   public onSpin(cx: number, cy: number, color = "#d946ef"): void {
-    if (this.settings.spinArc === "off") return;
+    const vx = this.vfxScale;
+    if (this.settings.spinArc === "off" || vx <= 0.01) return;
     const isFull = this.settings.spinArc === "full";
+    const rScale = Math.min(2.6, 0.7 + vx * 0.25);
     this.shockwaves.push({
       x: cx,
       y: cy,
       r: 8,
-      maxR: isFull ? 96 : 64,
-      alpha: isFull ? 0.92 : 0.62,
+      maxR: (isFull ? 96 : 64) * rScale,
+      alpha: Math.min(1, (isFull ? 0.92 : 0.62) * Math.min(1.6, 0.6 + vx * 0.2)),
       color,
       arcAngle: isFull ? Math.PI * 1.45 : Math.PI * 0.95,
     });
@@ -421,6 +454,8 @@ export class GameplayFxEngine {
     attackSent: number,
     clearedRows: number[] = []
   ): void {
+    const vx = this.vfxScale;
+    if (vx <= 0.01) return;
     const style = this.settings.clearStyle;
     const color = count >= 4 ? "#00f5ff" : attackSent >= 3 ? "#d946ef" : "#f8fafc";
     const rows = clearedRows.length > 0 ? clearedRows : Array.from({ length: Math.max(1, count) }, (_, i) => i);
@@ -430,21 +465,23 @@ export class GameplayFxEngine {
         row: r,
         t: 0,
         color,
-        doubleBeam: count >= 4 || attackSent >= 4,
+        doubleBeam: count >= 4 || attackSent >= 4 || vx >= 2.0,
       });
     }
 
     if (style === "shatter" || style === "dissolve") {
-      const n = Math.min(48, 10 + count * 10);
+      const n = Math.min(220, Math.round((10 + count * 10) * vx));
+      const sizeBoost = Math.min(2.2, 0.8 + vx * 0.14);
+      const speedBoost = Math.min(2.0, 0.85 + vx * 0.12);
       for (let i = 0; i < n; i++) {
         const targetRow = rows[i % rows.length] ?? 0;
         const py = boardY + boardH - (targetRow + 0.5) * (boardH / 20);
         this.pushParticle({
           x: boardX + Math.random() * boardW,
           y: Math.max(boardY, Math.min(boardY + boardH, py)),
-          vx: style === "dissolve" ? (Math.random() - 0.5) * 45 : (Math.random() - 0.5) * 260,
-          vy: style === "dissolve" ? -40 - Math.random() * 90 : -55 - Math.random() * 145,
-          size: style === "dissolve" ? 2 + Math.random() * 3 : 2.5 + Math.random() * 4,
+          vx: (style === "dissolve" ? (Math.random() - 0.5) * 45 : (Math.random() - 0.5) * 260) * speedBoost,
+          vy: (style === "dissolve" ? -40 - Math.random() * 90 : -55 - Math.random() * 145) * speedBoost,
+          size: (style === "dissolve" ? 2 + Math.random() * 3 : 2.5 + Math.random() * 4) * sizeBoost,
           alpha: 0.95,
           life: 0,
           maxLife: style === "dissolve" ? 0.55 + Math.random() * 0.35 : 0.32 + Math.random() * 0.32,
@@ -482,12 +519,12 @@ export class GameplayFxEngine {
   }
 
   public onIncomingGarbage(lines: number): void {
-    const s = this.settings.shakeIntensity / 100;
+    const s = this.shakeScale;
     if (s > 0.01) {
-      this.velY -= Math.min(180, 60 + lines * 20) * s;
+      this.velY -= Math.min(260, (60 + lines * 20) * s);
       this.addShake(Math.min(8, 2 + lines * 0.8));
     }
-    if (this.settings.attackArcs !== "off") {
+    if (this.settings.attackArcs !== "off" && this.vfxScale > 0.01) {
       this.arcs.push({
         t: 0,
         speed: 2.0,
@@ -610,38 +647,41 @@ export class GameplayFxEngine {
     const cellW = boardW / Math.max(1, gridCols);
     const cellH = boardH / Math.max(1, gridRows);
 
-    // 7. Kinetic Callout Banner & Attack Spike Counter
+    // 7. Kinetic Callout Banner & Attack Spike Counter (positioned in dedicated bottom-left / bottom-right clear zones so they never overlap Hold, Stats, or Next Queue)
     if (this.settings.callouts !== "off" && this.clearBanner) {
       const b = this.clearBanner;
       const isArcade = this.settings.callouts === "arcade";
       const fade = b.life > b.maxLife * 0.65 ? Math.max(0, 1 - (b.life - b.maxLife * 0.65) / (b.maxLife * 0.35)) : 1;
-      const slide = isArcade ? Math.max(0, 1 - b.life * 8) * 10 : 0;
-      const rx = boardX - 20 - slide;
-      let ry = boardY + 112;
+      const slide = isArcade ? Math.max(0, 1 - b.life * 8) * 8 : 0;
+      const rx = boardX - 14 - slide;
+      // Count active lines so the block anchors cleanly in the lower-left empty zone below stats
+      const lineCount =
+        (b.spinLabel ? 1 : 0) + (b.clearLabel ? 1 : 0) + (b.b2bLabel ? 1 : 0) + (b.comboLabel ? 1 : 0);
+      let ry = boardY + boardH - Math.max(24, lineCount * 17 + 12);
       ctx.save();
       ctx.globalAlpha = fade;
       ctx.textAlign = "right";
       if (b.spinLabel) {
         ctx.fillStyle = b.color;
-        ctx.font = `800 ${isArcade ? 13 : 11}px 'Orbitron', system-ui`;
+        ctx.font = `800 ${isArcade ? 12 : 11}px 'Orbitron', system-ui`;
         ctx.fillText(b.spinLabel, rx, ry);
-        ry += 17;
+        ry += 16;
       }
       if (b.clearLabel) {
         ctx.fillStyle = "#ffffff";
-        ctx.font = `900 ${isArcade ? 17 : 14}px 'Orbitron', system-ui`;
+        ctx.font = `900 ${isArcade ? 15 : 13}px 'Orbitron', system-ui`;
         ctx.fillText(b.clearLabel, rx, ry);
-        ry += 17;
+        ry += 16;
       }
       if (b.b2bLabel) {
         ctx.fillStyle = "#fbbf24";
-        ctx.font = "800 12px 'JetBrains Mono', monospace";
+        ctx.font = "800 11px 'JetBrains Mono', monospace";
         ctx.fillText(b.b2bLabel, rx, ry);
-        ry += 15;
+        ry += 14;
       }
       if (b.comboLabel) {
         ctx.fillStyle = "#00f5ff";
-        ctx.font = "800 12px 'JetBrains Mono', monospace";
+        ctx.font = "800 11px 'JetBrains Mono', monospace";
         ctx.fillText(b.comboLabel, rx, ry);
       }
       ctx.restore();
@@ -650,18 +690,18 @@ export class GameplayFxEngine {
     if (this.settings.callouts !== "off" && this.spikeBadge) {
       const sp = this.spikeBadge;
       const fade = sp.life > sp.maxLife * 0.6 ? Math.max(0, 1 - (sp.life - sp.maxLife * 0.6) / (sp.maxLife * 0.4)) : 1;
-      const sx = boardX + boardW + 12;
-      const sy = boardY + boardH * 0.52 - sp.life * 10;
-      const scale = this.settings.callouts === "arcade" ? 1 + sp.pop * 0.35 : 1;
+      const sx = boardX + boardW + 14;
+      const sy = boardY + boardH - 36 - sp.life * 8;
+      const scale = this.settings.callouts === "arcade" ? 1 + sp.pop * 0.3 : 1;
       ctx.save();
       ctx.globalAlpha = fade;
       ctx.translate(sx, sy);
       ctx.scale(scale, scale);
       ctx.textAlign = "left";
-      ctx.fillStyle = "rgba(9,12,16,0.72)";
-      ctx.fillRect(-4, -22, 46, 28);
+      ctx.fillStyle = "rgba(9,12,16,0.82)";
+      ctx.fillRect(-4, -22, 52, 28);
       ctx.fillStyle = sp.color;
-      ctx.font = "900 22px 'Orbitron', system-ui";
+      ctx.font = "900 20px 'Orbitron', system-ui";
       ctx.fillText(`+${sp.total}`, 0, 0);
       ctx.restore();
     }
@@ -695,12 +735,14 @@ export class GameplayFxEngine {
         ctx.lineWidth = 4;
         ctx.strokeRect(boardX - 1, boardY - 1, boardW + 2, boardH + 2);
       }
-      if (this.settings.b2bAura === "embers" && b2bCount >= 3 && this.embers.length < 18 && Math.random() < 0.25) {
+      const vx = this.vfxScale;
+      const maxEmbers = Math.min(80, Math.round(18 * Math.max(0.5, vx)));
+      if (this.settings.b2bAura === "embers" && b2bCount >= 3 && vx > 0.01 && this.embers.length < maxEmbers && Math.random() < Math.min(0.95, 0.25 * vx)) {
         this.embers.push({
           side: Math.random() < 0.5 ? 0 : 1,
           yFrac: 0.95,
           vy: 0.22 + Math.random() * 0.28,
-          size: 2 + Math.random() * 2,
+          size: (2 + Math.random() * 2) * Math.min(2.0, 0.8 + vx * 0.12),
           life: 0,
           maxLife: 1.1 + Math.random() * 0.7,
           color: auraColor,

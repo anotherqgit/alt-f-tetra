@@ -40,6 +40,9 @@ import { Galaxy3DView } from "./galaxy3d";
 import { MECHANIC_FIELDS } from "./mechanicsSchema";
 import { MultiplayerController } from "./multiplayer";
 import { musicPlayer, type MusicFrequency } from "./music";
+import { sha256Hex } from "./identity";
+import { solvePerfectClear } from "./pcFinder";
+import { soloPrestartModal, type SoloLaunchOptions } from "./soloPrestart";
 import { assetPacks } from "./packs";
 import { decodeFumen } from "./fumen";
 import { buildBotInputSequence, evaluateMoveWithEngineCoach, findBestEngineMove, type EngineBotProfile } from "./botEngine";
@@ -193,6 +196,7 @@ import {
   describeRulesetDiff,
   encodeRulesetUrlHash,
   loadCustomSoloModes,
+  makeCheeseRows,
   parseRulesetLinkOrJson,
   saveCustomSoloModes,
   type CustomSoloMode,
@@ -272,6 +276,7 @@ const DEFAULT_KEYBINDS: Keybinds = {
 
 const RESTART_COOLDOWN_MS = 700;
 const HOLD_ESC_MS = 600;
+const HOLD_RESET_MS = 700;
 
 function randomSeedHex(): string {
   const arr = new Uint8Array(32);
@@ -349,6 +354,7 @@ class AltFTetraApp {
   private botScanMode: "allspin" | "ds" | null = null;
   private botScanCacheKey = "";
   private botScanGhostPreview: BotGhostGuide | null = null;
+  private pcGhostPreviews: BotGhostGuide[] = [];
   private replayReviewBots: Set<"bestbot" | "infds" | "allspin"> = new Set(["bestbot"]);
   private replayBotGhostsCache: BotGhostGuide[] = [];
   private replayBotCacheKey = "";
@@ -472,11 +478,54 @@ class AltFTetraApp {
   private calloutTimer = 0;
   private activeTab = "menu";
 
-  // 0.7s Restart cooldown + animation
+  // 0.7s Hold-to-Reset + Instant Reset option + 2s Mode-Start Countdown
   private restartCooldownUntil = 0;
   private isRestarting = false;
+  private isCheese100Run = false;
+  private cheeseTargetLines = 100;
+  private cheeseVisibleHeight = 10;
+  private cheeseSpawnedRows = 0;
+  private cheeseLastHole = -1;
+  private isEfficiencyRun = false;
+  private efficiencyTargetPieces = 240;
+  private efficiencyApm = 60;
+  private efficiencyStyle = "assassin";
+  private efficiencyBestApp = Number(localStorage.getItem("alt-f-tetra.efficiencyBestApp") ?? "0") || 0;
+  private instantReset = localStorage.getItem("alt-f-tetra.instantReset") === "1";
+  private resetHoldStart: number | null = null;
+  private resetHintUntil = 0;
+  private countdownRemainingMs = 0;
+  private countdownLastSec = -1;
+  private countdownGoHideTimer: number | null = null;
+  private soloCountdownEnabled = localStorage.getItem("alt-f-tetra.soloCountdown") !== "0";
+  // Anti-AFK & anti-pause-scum guards
+  private lastPauseToggleAt = 0;
+  private afkIdleMs = 0;
+  private afkWarned = false;
+  private afkPenaltyAccMs = 0;
+  private activeRhythmMode = false;
+  private rhythmTrackId = "";
+  private rhythmCustomBpm = 0;
+  private rhythmBeatsPerDrop = 1;
+  private rhythmLastBeatIdx = -1;
+  private rhythmPendingDrop = false;
+  // Brainstorm 2 Free Play state: Branching Undo Tree, Snapshot Diff, Finesse Heatmap, Attack Timeline
+  private fpUndoTree: Array<{
+    id: number;
+    parentId: number | null;
+    label: string;
+    entry: { cells: number[]; active: string; queue: string[]; hold: string };
+    children: number[];
+  }> = [];
+  private fpUndoCurId: number | null = null;
+  private fpDiffRefCells: number[] | null = null;
+  private fpHeatmapCounts: number[] = [];
+  private fpHeatmapFaults: number[] = [];
+  private fpTimelineElapsedMs = 0;
+  private fpTimelineFired = new Set<number>();
+  private fpTimelinePulseAccMs = 0;
 
-  // Hold-Esc to exit in-game + 3-second Hold-R to reset in Quickplay & Campaign (uses same bar!)
+  // Hold-Esc to exit in-game + 0.7s Hold-Reset (uses same bar!)
   private escHoldStart: number | null = null;
   private escHintUntil = 0;
   private towerResetHoldStart: number | null = null;
@@ -705,6 +754,8 @@ class AltFTetraApp {
       "blitz-2m": "blitz-2m",
       cheese: "cheese-20",
       "cheese-20": "cheese-20",
+      efficiency: "efficiency-run",
+      "efficiency-run": "efficiency-run",
       "4w": "four-wide",
       "four-wide": "four-wide",
       tls2: "tetra-league-s2",
@@ -714,23 +765,7 @@ class AltFTetraApp {
     const candidateSolo = (soloAliases[route] ?? route) as SoloModeId;
     const matchingBtn = document.querySelector<HTMLButtonElement>(`[data-solo="${candidateSolo}"]`);
     if (matchingBtn || soloAliases[route]) {
-      const cfg = await buildSoloModeConfig(candidateSolo);
-      this.clearAllModeFlags();
-      this.returnTab = "modes";
-      this.isFreePlay = candidateSolo === "free-play";
-      this.isGridRun = candidateSolo === "grid-run";
-      this.gridRunWave = 1;
-      this.setChessTurnState(0, true);
-      this.resetMatch(
-        cfg.seedHex ?? randomSeedHex(),
-        JSON.stringify(cfg.ruleset, null, 2),
-        cfg.scenario ?? null,
-        null,
-        null,
-        null
-      );
-      this.switchTab("play");
-      this.showCallout(cfg.label.toUpperCase());
+      await this.launchSoloMode(candidateSolo);
     }
   }
 
@@ -1041,6 +1076,7 @@ class AltFTetraApp {
     this.botScanMode = null;
     this.botScanCacheKey = "";
     this.botScanGhostPreview = null;
+    this.pcGhostPreviews = [];
     const scanPanel = document.getElementById("bot-scan-left-panel");
     if (scanPanel) scanPanel.style.display = "none";
     this.fpBotGhostEnabled = false;
@@ -1078,6 +1114,19 @@ class AltFTetraApp {
     const criticBox = document.getElementById("fp-ai-critic-box");
     if (criticBox) criticBox.style.display = "none";
     this.isGridRun = false;
+    this.isCheese100Run = false;
+    this.cheeseSpawnedRows = 0;
+    this.cheeseLastHole = -1;
+    this.isEfficiencyRun = false;
+    this.activeRhythmMode = false;
+    this.rhythmTrackId = "";
+    this.rhythmCustomBpm = 0;
+    this.rhythmBeatsPerDrop = 1;
+    this.rhythmLastBeatIdx = -1;
+    this.rhythmPendingDrop = false;
+    this.afkIdleMs = 0;
+    this.afkWarned = false;
+    this.afkPenaltyAccMs = 0;
     this.isTowerRun = false;
     this.isPuzzleStreak = false;
     this.activeMission = null;
@@ -1104,6 +1153,9 @@ class AltFTetraApp {
     this.updateTowerHud();
     const fp = document.getElementById("freeplay-tools");
     if (fp) fp.style.display = "none";
+    document.querySelector("#tab-play .play-row")?.classList.remove("freeplay-centered");
+    this.cancelModeCountdown();
+    this.triggerBoardAnim("clear");
     const rr = document.getElementById("replay-review-panel");
     if (rr) rr.style.display = "none";
     const rc = document.getElementById("replay-controls-bar");
@@ -1281,6 +1333,11 @@ class AltFTetraApp {
     this.remainingClockMs = timeControlSecs * 1000;
   }
 
+  public setLocalBoardPaused(paused: boolean): void {
+    this.paused = paused;
+    if (paused) this.pressedKeys.clear();
+  }
+
   public queueIncomingGarbage(lines: number): void {
     if (lines > 0 && !this.playbackMode) {
       this.game.queue_garbage(lines);
@@ -1295,6 +1352,10 @@ class AltFTetraApp {
     this.chessTurnLimit = turnPieces;
     this.isMyChessTurn = isMyTurn;
     this.piecesPlacedThisTurn = 0;
+    // Chesstris time control is PER TURN: refresh the turn clock whenever your turn begins!
+    if (turnPieces > 0 && isMyTurn && this.timeControlMs > 0) {
+      this.remainingClockMs = this.timeControlMs;
+    }
     // Prevent buffered keys from firing accidentally on turn transition
     this.pressedKeys.clear();
     this.updateTurnBanner();
@@ -1318,6 +1379,12 @@ class AltFTetraApp {
 
   public applyIncomingChronoRipple(ticksAgo: number, lines: number): void {
     if (!this.game) return;
+    // In multiplayer, retroactive past-tick mutation cannot be reconstructed by remote mirrors from forward input streams;
+    // route through synchronized garbage queue to preserve 100% deterministic board sync.
+    if (this.inMultiplayerMatch) {
+      this.queueIncomingGarbage(lines);
+      return;
+    }
     const resim = Number(this.game.chrono_retroactive_garbage(BigInt(Math.max(1, ticksAgo)), Math.max(1, lines)));
     if (resim === 0) this.queueIncomingGarbage(lines);
   }
@@ -1382,16 +1449,29 @@ class AltFTetraApp {
       this.paused = false;
       const fp = document.getElementById("freeplay-tools");
       if (fp) fp.style.display = this.isFreePlay ? "flex" : "none";
+      document.querySelector("#tab-play .play-row")?.classList.toggle("freeplay-centered", this.isFreePlay);
       const rr = document.getElementById("replay-review-panel");
       if (rr) rr.style.display = this.playbackMode ? "flex" : "none";
       const rc = document.getElementById("replay-controls-bar");
       if (rc) rc.style.display = this.playbackMode ? "flex" : "none";
       this.applyBoardSize();
-      if (!this.isTowerRun && !this.activeMission) {
+      if (prevTab !== "play") {
+        this.triggerBoardAnim("slide-in");
+        if (this.soloCountdownEnabled && !this.isFreePlay && !this.playbackMode && !this.inMultiplayerMatch) {
+          this.startModeCountdown();
+        } else {
+          this.cancelModeCountdown();
+        }
+      }
+      if (!this.isTowerRun && !this.activeMission && !this.activeRhythmMode) {
         musicPlayer.playContext("gameplay");
       }
     } else {
       this.paused = true;
+      this.resetHoldStart = null;
+      this.escHoldStart = null;
+      this.cancelModeCountdown();
+      this.triggerBoardAnim("clear");
       if (prevTab === "play") {
         // Leaving the game screen cleanly stops any lingering mode overlays/flags
         this.clearAllModeFlags();
@@ -1470,6 +1550,7 @@ class AltFTetraApp {
     this.redoInputSnapshots = [];
     document.getElementById("postgame-modal")?.classList.remove("open");
     document.getElementById("freeplay-tools")!.style.display = this.isFreePlay ? "flex" : "none";
+    document.querySelector("#tab-play .play-row")?.classList.toggle("freeplay-centered", this.isFreePlay);
     this.rulesetHash = hash_ruleset(this.rulesetJson);
 
     try {
@@ -1501,11 +1582,24 @@ class AltFTetraApp {
     this.fpDirectorElapsedMs = 0;
     this.fpDirectorSentLines = 0;
     this.fpDirectorCooldownMs = 0;
+    this.fpTimelineElapsedMs = 0;
+    this.fpTimelineFired.clear();
+    this.fpTimelinePulseAccMs = 0;
+    this.fpUndoTree = [];
+    this.fpUndoCurId = null;
+    this.fpDiffRefCells = null;
+    this.fpHeatmapCounts = [];
+    this.fpHeatmapFaults = [];
+    this.afkIdleMs = 0;
+    this.afkWarned = false;
+    this.afkPenaltyAccMs = 0;
+    this.rhythmLastBeatIdx = -1;
     this.fpBotGhostCache = null;
     this.fpBotGhostCacheKey = "";
     this.botScanMode = null;
     this.botScanCacheKey = "";
     this.botScanGhostPreview = null;
+    this.pcGhostPreviews = [];
     const scanPanel = document.getElementById("bot-scan-left-panel");
     if (scanPanel) scanPanel.style.display = "none";
     this.fpUndoStack = [];
@@ -1774,31 +1868,122 @@ class AltFTetraApp {
     this.showCallout(label);
   }
 
-  public async launchSoloMode(modeId: SoloModeId): Promise<void> {
+  public async launchSoloMode(modeId: SoloModeId, opts?: SoloLaunchOptions): Promise<void> {
+    if (opts) {
+      this.instantReset = opts.instantReset;
+      localStorage.setItem("alt-f-tetra.instantReset", this.instantReset ? "1" : "0");
+      const irChk = document.getElementById("opt-instant-reset") as HTMLInputElement | null;
+      if (irChk) irChk.checked = this.instantReset;
+      this.soloCountdownEnabled = opts.countdownEnabled;
+      localStorage.setItem("alt-f-tetra.soloCountdown", this.soloCountdownEnabled ? "1" : "0");
+    }
     const cfg = await buildSoloModeConfig(modeId);
+    const rs = cfg.ruleset;
+    let scenario = cfg.scenario ?? null;
+    let label = cfg.label;
+
+    // Apply tailored per-mode QOL overrides
+    if (opts?.targetLines && rs.win_condition.type === "sprint_lines") {
+      rs.win_condition = { type: "sprint_lines", target_lines: opts.targetLines };
+      label = `${opts.targetLines}-Line ${modeId === "marathon-endurance" ? "Marathon" : "Sprint"}`;
+    }
+    if (opts?.durationSecs && rs.win_condition.type === "blitz_ticks") {
+      rs.win_condition = { type: "blitz_ticks", max_ticks: Math.round(opts.durationSecs * (rs.tick_rate_hz || 60)) };
+    }
+    if (opts?.finesseAutoReset) {
+      rs.mechanics = { ...(rs.mechanics ?? {}), finesse_fault_mode: "reset_piece" };
+    }
+    if (opts?.gravityMode && opts.gravityMode !== "default") {
+      const gravMap: Record<string, number> = { "0g": 0, slow: 546, fast: 65536, "20g": 1310720 };
+      rs.gravity.curve = [{ at: 0, rows_per_tick: gravMap[opts.gravityMode] ?? 1024 }];
+    }
+    if (opts?.lockDelayTicks && opts.lockDelayTicks > 0) {
+      rs.lock.lock_delay_ticks = opts.lockDelayTicks;
+    }
+    if (opts?.holdOverride === "on") {
+      rs.hold.enabled = true;
+    } else if (opts?.holdOverride === "off") {
+      rs.hold.enabled = false;
+    }
+
+    const cheeseTarget = modeId === "cheese-20" ? Math.max(10, opts?.cheeseTargetLines ?? 100) : 100;
+    const cheeseVis = modeId === "cheese-20" ? Math.max(4, Math.min(12, opts?.cheeseVisibleHeight ?? 10)) : 10;
+    if (modeId === "cheese-20") {
+      rs.win_condition = { type: "cheese_race", target_garbage_lines: cheeseTarget };
+      rs.name = `Cheese Dig (${cheeseTarget}L)`;
+      label = rs.name;
+      scenario = { initial_board: makeCheeseRows(rs.board.width || 10, Math.min(cheeseVis, cheeseTarget), Date.now() & 0xffff) };
+    }
+
+    if (modeId === "rhythm-pulse") {
+      const chosenTrackId = opts?.rhythmTrackId || musicPlayer.currentTrack()?.id || "voxel-revolution";
+      const meta = musicPlayer.getTrackMeta(chosenTrackId);
+      const activeBpm = opts?.rhythmCustomBpm && opts.rhythmCustomBpm >= 40 ? opts.rhythmCustomBpm : meta.bpm;
+      // Disable unaligned engine tick-modulo auto-drop; main.ts drives exact audio-clock-synced beat drops!
+      rs.mechanics = { ...(rs.mechanics ?? {}), bpm_auto_drop_ticks: 0 };
+      const chosenTrack = musicPlayer.tracks.find((t) => t.id === chosenTrackId) ?? musicPlayer.currentTrack();
+      label = `Rhythm BPM · ${activeBpm} BPM (${chosenTrack?.title ?? "Track"})`;
+    }
+
     this.clearAllModeFlags();
     this.returnTab = "modes";
     this.isFreePlay = modeId === "free-play";
     this.isGridRun = modeId === "grid-run";
+    this.isCheese100Run = modeId === "cheese-20";
+    this.cheeseTargetLines = cheeseTarget;
+    this.cheeseVisibleHeight = cheeseVis;
+    this.cheeseSpawnedRows = this.isCheese100Run ? Math.min(cheeseVis, cheeseTarget) : 0;
+    this.cheeseLastHole = -1;
+    this.isEfficiencyRun = modeId === "efficiency-run";
+    this.efficiencyTargetPieces = opts?.efficiencyTargetPieces ?? 240;
+    this.efficiencyApm = opts?.efficiencyApm ?? 60;
+    this.efficiencyStyle = opts?.efficiencyStyle ?? "assassin";
+    if (this.isEfficiencyRun) {
+      rs.name = `Efficiency Run (${this.efficiencyTargetPieces}P · ${this.efficiencyApm} APM)`;
+      label = rs.name;
+    }
+    this.activeRhythmMode = modeId === "rhythm-pulse";
+    this.rhythmTrackId = modeId === "rhythm-pulse" ? (opts?.rhythmTrackId || musicPlayer.currentTrack()?.id || "voxel-revolution") : "";
+    this.rhythmCustomBpm = opts?.rhythmCustomBpm ?? 0;
+    this.rhythmBeatsPerDrop = opts?.rhythmBeatsPerDrop ?? 1;
+    this.rhythmLastBeatIdx = -1;
+    this.rhythmPendingDrop = false;
     this.gridRunWave = 1;
     this.setChessTurnState(0, true);
-    this.resetMatch(
-      cfg.seedHex ?? randomSeedHex(),
-      JSON.stringify(cfg.ruleset, null, 2),
-      cfg.scenario ?? null,
-      null,
-      null,
-      null
-    );
+
+    let seedHex = cfg.seedHex ?? randomSeedHex();
+    if (opts?.customSeed && modeId !== "daily-mutator") {
+      seedHex = /^[0-9a-fA-F]{64}$/.test(opts.customSeed)
+        ? opts.customSeed.toLowerCase()
+        : await sha256Hex(new TextEncoder().encode(`alt-f-tetra:seed:${opts.customSeed}`));
+    }
+
+    this.resetMatch(seedHex, JSON.stringify(rs, null, 2), scenario, null, null, null);
     this.switchTab("play");
-    this.showCallout(cfg.label.toUpperCase());
+    if (this.activeRhythmMode && this.rhythmTrackId) {
+      musicPlayer.playTrackById(this.rhythmTrackId, true);
+    }
+    if (this.isFreePlay && opts?.freePlayScenario) {
+      const scSel = document.getElementById("fp-scenario-gen") as HTMLSelectElement | null;
+      if (scSel) {
+        scSel.value = opts.freePlayScenario;
+        scSel.dispatchEvent(new Event("change"));
+      }
+    }
+    this.showCallout(label.toUpperCase());
   }
 
   private setupModeMenu(): void {
     document.querySelectorAll<HTMLButtonElement>("[data-solo]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", () => {
         const modeId = btn.dataset.solo as SoloModeId;
-        await this.launchSoloMode(modeId);
+        soloPrestartModal.open(
+          modeId,
+          { instantReset: this.instantReset, countdownEnabled: this.soloCountdownEnabled },
+          (id, opts) => {
+            void this.launchSoloMode(id, opts);
+          }
+        );
       });
     });
 
@@ -1886,7 +2071,167 @@ class AltFTetraApp {
 
     const refreshQ = () => {
       qPreview.textContent = this.freePlayQueueBuf.length > 0 ? this.freePlayQueueBuf.join(" ") : "(auto)";
+      const chipsEl = document.getElementById("fp-queue-chips");
+      if (chipsEl) {
+        chipsEl.innerHTML = "";
+        this.freePlayQueueBuf.forEach((pName, idx) => {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "btn btn-sm";
+          chip.style.cssText = "padding:1px 5px;font-size:10px;min-height:20px";
+          chip.textContent = pName;
+          chip.title = "Click to move left · Right-click to remove";
+          chip.addEventListener("click", () => {
+            if (idx > 0) {
+              const tmp = this.freePlayQueueBuf[idx - 1];
+              this.freePlayQueueBuf[idx - 1] = this.freePlayQueueBuf[idx];
+              this.freePlayQueueBuf[idx] = tmp;
+              refreshQ();
+            }
+          });
+          chip.addEventListener("contextmenu", (ev) => {
+            ev.preventDefault();
+            this.freePlayQueueBuf.splice(idx, 1);
+            refreshQ();
+          });
+          chipsEl.appendChild(chip);
+        });
+      }
     };
+
+    // Queue Pattern Builder Presets
+    document.querySelectorAll<HTMLButtonElement>("[data-fp-qpreset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const preset = btn.dataset.fpQpreset;
+        if (preset === "no-osz") this.freePlayQueueBuf = ["I", "T", "J", "L", "I", "T", "J", "L", "I", "T", "J", "L"];
+        else if (preset === "double-i") this.freePlayQueueBuf = ["I", "I", ...this.freePlayQueueBuf];
+        else if (preset === "all-t") this.freePlayQueueBuf = ["T", "T", "T", "T", "T", "T", "T", "T"];
+        else if (preset === "tspin-bag") this.freePlayQueueBuf = ["T", "J", "L", "I", "S", "Z", "O"];
+        refreshQ();
+        if (this.isFreePlay && this.freePlayQueueBuf.length > 0) {
+          this.game.set_queue_json(JSON.stringify(this.freePlayQueueBuf));
+          this.pushFreePlayUndoSnapshot();
+          this.showCallout(`QUEUE: ${btn.textContent?.toUpperCase() ?? "PRESET"}`);
+        }
+      });
+    });
+
+    // Snapshot Diff Reference Controls
+    document.getElementById("btn-fp-diff-mark")?.addEventListener("click", () => {
+      if (!this.isFreePlay) return;
+      const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      this.fpDiffRefCells = snap.cells.slice();
+      this.showCallout("DIFF REFERENCE MARKED");
+    });
+    document.getElementById("btn-fp-diff-clear")?.addEventListener("click", () => {
+      this.fpDiffRefCells = null;
+      this.showCallout("DIFF CLEARED");
+    });
+
+    // Attack Timeline Preset Selector
+    const tlSel = document.getElementById("fp-timeline-preset") as HTMLSelectElement | null;
+    const tlCustom = document.getElementById("fp-timeline-custom") as HTMLInputElement | null;
+    tlSel?.addEventListener("change", () => {
+      if (tlCustom) tlCustom.style.display = tlSel.value === "custom" ? "" : "none";
+      this.fpTimelineElapsedMs = 0;
+      this.fpTimelineFired.clear();
+      this.fpTimelinePulseAccMs = 0;
+    });
+
+    // Perfect Clear Solver Button
+    document.getElementById("btn-fp-solve-pc")?.addEventListener("click", () => {
+      if (!this.isFreePlay) return;
+      const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+      const targetLines = Number((document.getElementById("fp-pc-lines") as HTMLSelectElement | null)?.value ?? "0");
+      const statusEl = document.getElementById("fp-pc-status");
+      const res = solvePerfectClear(snap, this.ruleset, targetLines, 6, 28000);
+      if (statusEl) statusEl.textContent = res.reason;
+      this.showCallout(res.feasible ? `${res.targetLines}L PC FOUND (${res.solutions.length})` : "NO PC FOUND");
+
+      const panel = document.getElementById("bot-scan-left-panel");
+      const titleEl = document.getElementById("bot-scan-title");
+      const subEl = document.getElementById("bot-scan-subtitle");
+      const listEl = document.getElementById("bot-scan-list");
+      const PC_STEP_COLORS = ["#38bdf8", "#a855f7", "#22c55e", "#facc15", "#f97316", "#ec4899", "#2dd4bf", "#fb7185"];
+      if (panel && titleEl && subEl && listEl) {
+        this.botScanMode = null;
+        this.botScanGhostPreview = null;
+        this.pcGhostPreviews = [];
+        panel.style.display = "block";
+        titleEl.textContent = `PC Solver (${res.targetLines}L)`;
+        subEl.textContent = res.reason;
+        listEl.innerHTML = "";
+        if (res.solutions.length === 0) {
+          listEl.innerHTML = `<div class="status-msg">${res.reason}</div>`;
+        } else {
+          // Immediately preview Solution #1's first step so the ghost is visible right away
+          const firstStep = res.solutions[0]?.steps[0];
+          if (firstStep) {
+            this.pcGhostPreviews = [
+              {
+                pieceIdx: firstStep.pieceIdx,
+                x: firstStep.x,
+                y: firstStep.y,
+                rot: firstStep.rot,
+                useHold: firstStep.useHold,
+                color: PC_STEP_COLORS[0],
+                styleLabel: `PC #1.1`,
+              },
+            ];
+          }
+          res.solutions.forEach((sol, sIdx) => {
+            const headRow = document.createElement("div");
+            headRow.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:4px;margin:6px 0 2px 0";
+            const head = document.createElement("div");
+            head.className = "mono-sm";
+            head.style.cssText = "font-weight:700;color:#38bdf8;flex:1";
+            head.textContent = `Sol #${sIdx + 1}: ${sol.steps.map((st) => (st.useHold ? `[H:${st.pieceName}]` : st.pieceName)).join(" → ")}`;
+            const allBtn = document.createElement("button");
+            allBtn.type = "button";
+            allBtn.className = "btn btn-sm";
+            allBtn.style.cssText = "padding:1px 5px;font-size:9px";
+            allBtn.textContent = "All";
+            allBtn.title = "Preview all steps of this PC solution together";
+            allBtn.addEventListener("click", () => {
+              this.pcGhostPreviews = sol.steps.map((st, idx) => ({
+                pieceIdx: st.pieceIdx,
+                x: st.x,
+                y: st.y,
+                rot: st.rot,
+                useHold: st.useHold,
+                color: PC_STEP_COLORS[idx % PC_STEP_COLORS.length],
+                styleLabel: `PC #${sIdx + 1}.${idx + 1}`,
+              }));
+            });
+            headRow.append(head, allBtn);
+            listEl.appendChild(headRow);
+            sol.steps.forEach((st, stepIdx) => {
+              const row = document.createElement("button");
+              row.type = "button";
+              row.className = "btn btn-sm";
+              row.style.cssText = "width:100%;justify-content:space-between;margin-bottom:2px;font-size:10px";
+              row.innerHTML = `<span>#${stepIdx + 1} ${st.useHold ? "HOLD " : ""}${st.pieceName} (r${st.rot}, x${st.x}, y${st.y})</span><span>Preview</span>`;
+              const showStep = () => {
+                this.pcGhostPreviews = [
+                  {
+                    pieceIdx: st.pieceIdx,
+                    x: st.x,
+                    y: st.y,
+                    rot: st.rot,
+                    useHold: st.useHold,
+                    color: PC_STEP_COLORS[stepIdx % PC_STEP_COLORS.length],
+                    styleLabel: `PC #${sIdx + 1}.${stepIdx + 1}`,
+                  },
+                ];
+              };
+              row.addEventListener("mouseenter", showStep);
+              row.addEventListener("click", showStep);
+              listEl.appendChild(row);
+            });
+          });
+        }
+      }
+    });
 
     document.getElementById("btn-fp-undo")!.addEventListener("click", () => this.undoLastPiece());
     document.getElementById("btn-fp-redo")!.addEventListener("click", () => this.redoLastPiece());
@@ -2301,6 +2646,7 @@ class AltFTetraApp {
       this.botScanMode = null;
       this.botScanCacheKey = "";
       this.botScanGhostPreview = null;
+      this.pcGhostPreviews = [];
       const panel = document.getElementById("bot-scan-left-panel");
       if (panel) panel.style.display = "none";
     });
@@ -2638,15 +2984,67 @@ class AltFTetraApp {
         ["very_frequent", "Very Frequent"],
       ];
       musicPlayer.tracks.forEach((track, idx) => {
+        const meta = musicPlayer.getTrackMeta(track);
         const row = document.createElement("div");
         row.className = `list-item-card${idx === musicPlayer.currentIndex ? " active-track" : ""}`;
         row.style.gap = "6px";
+        row.style.flexWrap = "wrap";
         row.innerHTML = `
-          <div style="flex:1;min-width:0">
+          <div style="flex:1;min-width:140px">
             <strong>${track.title}</strong>
-            <div class="status-msg" style="margin:0">${track.artist} · ${track.mood}</div>
+            <div class="status-msg" style="margin:0">${track.artist} · ${track.mood} · <span class="mono-sm" data-beat-lbl>${meta.bpm} BPM (${Math.round(meta.beatIntervalMs)}ms)</span></div>
           </div>
         `;
+        const beatLbl = row.querySelector<HTMLElement>("[data-beat-lbl]");
+
+        const bpmInput = document.createElement("input");
+        bpmInput.type = "number";
+        bpmInput.min = "40";
+        bpmInput.max = "300";
+        bpmInput.step = "0.5";
+        bpmInput.value = String(meta.bpm);
+        bpmInput.title = "Song BPM (used by Rhythm BPM Lock mode)";
+        bpmInput.style.cssText = "width:62px;padding:3px 5px;font-size:11px";
+
+        const offInput = document.createElement("input");
+        offInput.type = "number";
+        offInput.min = "-2000";
+        offInput.max = "2000";
+        offInput.step = "5";
+        offInput.value = String(meta.beatOffsetMs);
+        offInput.title = "Beat Offset (ms)";
+        offInput.style.cssText = "width:58px;padding:3px 5px;font-size:11px";
+
+        const syncMeta = () => {
+          musicPlayer.setTrackMeta(track.id, {
+            bpm: Number(bpmInput.value) || 128,
+            beatOffsetMs: Number(offInput.value) || 0,
+          });
+          const m = musicPlayer.getTrackMeta(track);
+          if (beatLbl) beatLbl.textContent = `${m.bpm} BPM (${Math.round(m.beatIntervalMs)}ms)`;
+        };
+        bpmInput.addEventListener("change", syncMeta);
+        offInput.addEventListener("change", syncMeta);
+
+        let tapTimes: number[] = [];
+        const tapBtn = document.createElement("button");
+        tapBtn.type = "button";
+        tapBtn.className = "btn btn-sm";
+        tapBtn.textContent = "Tap";
+        tapBtn.title = "Tap to measure BPM";
+        tapBtn.addEventListener("click", () => {
+          const now = performance.now();
+          if (tapTimes.length > 0 && now - tapTimes[tapTimes.length - 1] > 2200) tapTimes = [];
+          tapTimes.push(now);
+          if (tapTimes.length > 8) tapTimes.shift();
+          if (tapTimes.length >= 2) {
+            const avgMs = (tapTimes[tapTimes.length - 1] - tapTimes[0]) / (tapTimes.length - 1);
+            const estBpm = Math.max(40, Math.min(300, Math.round((60000 / avgMs) * 2) / 2));
+            bpmInput.value = String(estBpm);
+            syncMeta();
+          }
+        });
+
         const sel = document.createElement("select");
         sel.className = "music-freq-sel";
         sel.title = `Play frequency for ${track.title}`;
@@ -2661,13 +3059,13 @@ class AltFTetraApp {
         sel.addEventListener("change", () => {
           musicPlayer.setTrackFrequency(track.id, sel.value as MusicFrequency);
         });
-        row.appendChild(sel);
 
         const btn = document.createElement("button");
         btn.className = "btn btn-sm";
         btn.textContent = idx === musicPlayer.currentIndex && musicPlayer.playing ? "Playing" : "Play";
         btn.addEventListener("click", () => musicPlayer.play(idx));
-        row.appendChild(btn);
+
+        row.append(bpmInput, offInput, tapBtn, sel, btn);
         list.appendChild(row);
       });
     };
@@ -3533,9 +3931,53 @@ class AltFTetraApp {
       .map((i) => this.ruleset.pieces[i]?.name)
       .filter((n): n is string => Boolean(n));
     const holdName = snap.hold_piece !== null ? this.ruleset.pieces[snap.hold_piece]?.name ?? "" : "";
-    this.fpUndoStack.push({ cells: snap.cells.slice(), active: activeName, queue: qNames, hold: holdName });
+    const entry = { cells: snap.cells.slice(), active: activeName, queue: qNames, hold: holdName };
+    this.fpUndoStack.push(entry);
     if (this.fpUndoStack.length > 80) this.fpUndoStack.shift();
     this.fpRedoStack = [];
+
+    // Multi-line Branching Undo Tree
+    const nextId = this.fpUndoTree.length;
+    const parentId = this.fpUndoCurId;
+    const node = {
+      id: nextId,
+      parentId,
+      label: nextId === 0 ? "Root" : `${activeName || "#"}#${nextId}`,
+      entry,
+      children: [] as number[],
+    };
+    this.fpUndoTree.push(node);
+    if (parentId !== null && this.fpUndoTree[parentId]) {
+      this.fpUndoTree[parentId].children.push(nextId);
+    }
+    this.fpUndoCurId = nextId;
+    if (this.fpUndoTree.length > 60) {
+      this.fpUndoTree = this.fpUndoTree.slice(-60);
+    }
+    this.renderFreePlayUndoTree();
+  }
+
+  private renderFreePlayUndoTree(): void {
+    const el = document.getElementById("fp-undo-tree");
+    if (!el) return;
+    el.innerHTML = "";
+    const recent = this.fpUndoTree.slice(-18);
+    for (const node of recent) {
+      const parent = node.parentId !== null ? this.fpUndoTree.find((n) => n.id === node.parentId) : null;
+      const isBranchFork = parent && parent.children.length > 1 && parent.children[0] !== node.id;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `btn btn-sm${node.id === this.fpUndoCurId ? " primary" : ""}`;
+      btn.style.cssText = "padding:1px 5px;font-size:10px;min-height:20px";
+      btn.textContent = `${isBranchFork ? "↳" : ""}${node.label}`;
+      btn.title = `Jump to node ${node.label} (parent: ${node.parentId ?? "none"})`;
+      btn.addEventListener("click", () => {
+        this.fpUndoCurId = node.id;
+        this.applyFreePlaySnapshot(node.entry);
+        this.renderFreePlayUndoTree();
+      });
+      el.appendChild(btn);
+    }
   }
 
   private applyFreePlaySnapshot(entry: { cells: number[]; active: string; queue: string[]; hold: string }): void {
@@ -3739,7 +4181,113 @@ class AltFTetraApp {
     }, RESTART_COOLDOWN_MS);
   }
 
+  /** Trigger gameboard CSS state-change animations on #board-stage. */
+  private triggerBoardAnim(kind: "slide-in" | "fall-out" | "victory" | "reset" | "paused" | "resume" | "clear"): void {
+    const stage = document.getElementById("board-stage");
+    if (!stage) return;
+    if (kind === "paused") {
+      stage.classList.add("board-anim-paused");
+      const shield = !this.isFreePlay && !this.playbackMode && !this.matchOutcomeHandled;
+      stage.classList.toggle("pause-shielded", shield);
+      return;
+    }
+    if (kind === "resume") {
+      stage.classList.remove("board-anim-paused", "pause-shielded");
+      return;
+    }
+    stage.classList.remove(
+      "board-anim-slide-in",
+      "board-anim-fall-out",
+      "board-anim-victory",
+      "board-anim-reset",
+      "board-anim-paused",
+      "pause-shielded"
+    );
+    if (kind === "clear" || this.reducedMotion) return;
+    // Force reflow so re-triggering the same animation restarts cleanly
+    void stage.offsetWidth;
+    stage.classList.add(`board-anim-${kind}`);
+  }
+
+  /** Starts a 2-second countdown (2 -> 1 -> GO!) with copyright-free CC0 SFX when entering a non-FreePlay mode. */
+  private startModeCountdown(): void {
+    this.cancelModeCountdown();
+    this.countdownRemainingMs = 2000;
+    this.countdownLastSec = 2;
+    const overlay = document.getElementById("countdown-overlay");
+    const numEl = document.getElementById("countdown-num");
+    if (overlay && numEl) {
+      overlay.classList.remove("go-flash");
+      overlay.classList.add("active");
+      numEl.textContent = "2";
+      numEl.className = "countdown-num pop";
+    }
+    this.sfx.playCountdownTick(2);
+  }
+
+  private cancelModeCountdown(): void {
+    this.countdownRemainingMs = 0;
+    this.countdownLastSec = -1;
+    if (this.countdownGoHideTimer !== null) {
+      window.clearTimeout(this.countdownGoHideTimer);
+      this.countdownGoHideTimer = null;
+    }
+    const overlay = document.getElementById("countdown-overlay");
+    if (overlay) {
+      overlay.classList.remove("active", "go-flash");
+    }
+  }
+
+  private updateModeCountdown(dt: number): void {
+    if (this.countdownRemainingMs <= 0 || this.paused) return;
+    this.countdownRemainingMs = Math.max(0, this.countdownRemainingMs - dt);
+    const sec = Math.ceil(this.countdownRemainingMs / 1000);
+    if (sec !== this.countdownLastSec) {
+      this.countdownLastSec = sec;
+      const overlay = document.getElementById("countdown-overlay");
+      const numEl = document.getElementById("countdown-num");
+      if (sec === 1) {
+        if (overlay && numEl) {
+          overlay.classList.add("active");
+          numEl.className = "countdown-num";
+          void numEl.offsetWidth;
+          numEl.textContent = "1";
+          numEl.className = "countdown-num pop";
+        }
+        this.sfx.playCountdownTick(1);
+      } else if (sec <= 0) {
+        if (overlay && numEl) {
+          overlay.classList.add("active", "go-flash");
+          numEl.className = "countdown-num go";
+          void numEl.offsetWidth;
+          numEl.textContent = "GO!";
+          numEl.className = "countdown-num go pop";
+          this.countdownGoHideTimer = window.setTimeout(() => {
+            overlay.classList.remove("active", "go-flash");
+            this.countdownGoHideTimer = null;
+          }, 420);
+        }
+        this.sfx.playCountdownTick(0);
+        // Phase-lock Rhythm BPM mode cleanly to the downbeat right on GO!
+        if (this.activeRhythmMode && this.rhythmTrackId) {
+          musicPlayer.playTrackById(this.rhythmTrackId, true);
+          this.rhythmLastBeatIdx = -1;
+          this.rhythmPendingDrop = false;
+        }
+      }
+    }
+  }
+
   private performImmediateRestart(): void {
+    this.cancelModeCountdown();
+    this.triggerBoardAnim("reset");
+    if (this.activeRhythmMode && this.rhythmTrackId) {
+      this.rhythmLastBeatIdx = -1;
+      this.rhythmPendingDrop = false;
+      musicPlayer.playTrackById(this.rhythmTrackId, true);
+    } else if (!this.isFreePlay && !this.activeMission && !this.isTowerRun) {
+      musicPlayer.restartCurrent();
+    }
     if (this.isTowerRun) {
       this.startTowerClimb(this.towerIsDailyRun ? this.seedHex : undefined, this.towerIsDailyRun, this.towerIsLiveRoom);
       return;
@@ -3755,7 +4303,7 @@ class AltFTetraApp {
         null,
         null
       );
-      musicPlayer.playTrackById(this.activeMission.trackId);
+      musicPlayer.playTrackById(this.activeMission.trackId, true);
     } else if (this.activePuzzle) {
       const cfg = buildPuzzlePlayConfig(this.activePuzzle);
       this.resetMatch(
@@ -3776,6 +4324,28 @@ class AltFTetraApp {
         null,
         this.activeTraining
       );
+    } else if (this.activeOpener) {
+      const op = this.activeOpener;
+      this.openerStageIdx = 0;
+      this.openerPlacedInStage.clear();
+      this.openerPrevActiveName = "";
+      this.resetMatch(
+        randomSeedHex(),
+        undefined,
+        { initial_board: [], fixed_queue: op.buildableQueue() },
+        null,
+        null,
+        null
+      );
+      this.openerPrevCells = Array(this.ruleset.board.width * this.ruleset.board.height).fill(0);
+    } else if (this.isCheese100Run) {
+      const initRows = Math.min(this.cheeseVisibleHeight, this.cheeseTargetLines);
+      this.cheeseSpawnedRows = initRows;
+      this.cheeseLastHole = -1;
+      const freshCheese: ScenarioConfig = {
+        initial_board: makeCheeseRows(this.ruleset.board.width || 10, initRows, (Date.now() ^ Math.floor(Math.random() * 0xffff)) & 0xffff),
+      };
+      this.resetMatch(randomSeedHex(), undefined, freshCheese, null, null, null);
     } else {
       this.resetMatch(randomSeedHex(), undefined, this.currentScenario, null, null, null);
     }
@@ -3796,6 +4366,7 @@ class AltFTetraApp {
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
       if (this.keybinds.exit.includes(e.code)) {
+        if (document.querySelector(".frontier-modal.open, .postgame-modal.open")) return;
         e.preventDefault();
         if (this.activeTab === "play") {
           if (this.escHoldStart === null) {
@@ -3808,6 +4379,7 @@ class AltFTetraApp {
       }
 
       if (this.activeTab !== "play" || this.isRestarting) return;
+      if (document.querySelector(".frontier-modal.open, .postgame-modal.open")) return;
       if (!e.repeat && !proSettings.allowKeyPress(e.code)) return;
 
       // Replay keyboard transport shortcuts (Space / Pause = Pause/Play, Left/Right = Frame Step)
@@ -3845,15 +4417,34 @@ class AltFTetraApp {
       }
 
       if (this.keybinds.restart.includes(e.code) && !e.repeat) {
-        if (this.isTowerRun || this.activeMission) {
-          this.towerResetHoldStart = performance.now();
-        } else {
+        if (this.playbackMode && this.loadedReplay) {
           this.triggerRestartWithCooldown();
+          return;
+        }
+        if (this.inMultiplayerMatch) {
+          this.showCallout("NO RESTART IN MP (HOST: /ABORT)");
+          return;
+        }
+        if (this.instantReset) {
+          this.performImmediateRestart();
+        } else if (this.resetHoldStart === null) {
+          this.resetHoldStart = performance.now();
         }
         return;
       }
       if (this.keybinds.pause.includes(e.code) && !e.repeat) {
+        if (this.inMultiplayerMatch) {
+          this.showCallout("PAUSE DISABLED IN MULTIPLAYER");
+          return;
+        }
+        const nowMs = performance.now();
+        if (!this.isFreePlay && !this.paused && nowMs - this.lastPauseToggleAt < 1500) {
+          this.showCallout("PAUSE COOLDOWN");
+          return;
+        }
+        this.lastPauseToggleAt = nowMs;
         this.paused = !this.paused;
+        this.triggerBoardAnim(this.paused ? "paused" : "resume");
         if (this.paused) this.showCallout("PAUSED");
         return;
       }
@@ -3885,8 +4476,17 @@ class AltFTetraApp {
     });
 
     window.addEventListener("keyup", (e) => {
-      if (this.keybinds.restart.includes(e.code) && this.towerResetHoldStart !== null) {
-        this.towerResetHoldStart = null;
+      if (this.keybinds.restart.includes(e.code)) {
+        if (this.resetHoldStart !== null) {
+          const held = performance.now() - this.resetHoldStart;
+          this.resetHoldStart = null;
+          if (held < HOLD_RESET_MS) {
+            this.resetHintUntil = performance.now() + 900;
+          }
+        }
+        if (this.towerResetHoldStart !== null) {
+          this.towerResetHoldStart = null;
+        }
       }
       if (this.keybinds.exit.includes(e.code) && this.activeTab === "play") {
         if (this.escHoldStart !== null) {
@@ -3903,6 +4503,24 @@ class AltFTetraApp {
     window.addEventListener("blur", () => {
       this.pressedKeys.clear();
       this.escHoldStart = null;
+      this.resetHoldStart = null;
+      this.towerResetHoldStart = null;
+    });
+
+    // Auto-pause singleplayer non-FreePlay runs with opaque shield when tab is hidden to prevent background-tab slow-mo exploits
+    document.addEventListener("visibilitychange", () => {
+      if (
+        document.hidden &&
+        this.activeTab === "play" &&
+        !this.paused &&
+        !this.isFreePlay &&
+        !this.playbackMode &&
+        !this.inMultiplayerMatch &&
+        !this.matchOutcomeHandled
+      ) {
+        this.paused = true;
+        this.triggerBoardAnim("paused");
+      }
     });
   }
 
@@ -4359,6 +4977,15 @@ class AltFTetraApp {
     bindCheck("h-ihs", "ihs");
     bindCheck("h-cancel-das", "cancel_opposite_das");
 
+    const instantResetChk = document.getElementById("opt-instant-reset") as HTMLInputElement | null;
+    if (instantResetChk) {
+      instantResetChk.checked = this.instantReset;
+      instantResetChk.addEventListener("change", () => {
+        this.instantReset = instantResetChk.checked;
+        localStorage.setItem("alt-f-tetra.instantReset", this.instantReset ? "1" : "0");
+      });
+    }
+
     const palSel = document.getElementById("opt-palette") as HTMLSelectElement;
     palSel.value = this.palette;
     palSel.addEventListener("change", () => {
@@ -4558,7 +5185,7 @@ class AltFTetraApp {
 
   private persistHandling(): void {
     localStorage.setItem("alt-f-tetra.handling", JSON.stringify(this.handling));
-    this.translator.set_config(JSON.stringify(this.handling));
+    this.translator.set_config(JSON.stringify(this.getEffectiveHandling()));
   }
 
   private renderKeybindList(): void {
@@ -4708,8 +5335,28 @@ class AltFTetraApp {
    */
   private spawnFreePlayGarbage(lines: number, gType: string, messPct: number, perAttack: boolean): void {
     const count = Math.max(1, Math.min(12, Math.floor(lines)));
+    const w = this.ruleset.board.width || 10;
 
-    // Map all 28 garbage types (including standard with explicit messiness & per-attack hole logic)
+    // Route standard garbage through the Rust engine's real collision-safe garbage queue
+    // so rising garbage NEVER clips into the active falling piece or drops buffer rows!
+    if (gType === "standard") {
+      let holeCol = Math.floor(Math.random() * w);
+      if (perAttack) {
+        this.game.queue_garbage_at(count, holeCol);
+      } else {
+        for (let i = 0; i < count; i++) {
+          if (i > 0 && Math.random() * 100 < messPct) {
+            let nextHole = Math.floor(Math.random() * w);
+            if (nextHole === holeCol) nextHole = (nextHole + 1) % w;
+            holeCol = nextHole;
+          }
+          this.game.queue_garbage_at(1, holeCol);
+        }
+      }
+      return;
+    }
+
+    // Map special garbage types (armored/bomb/ice/heavy/spark/stealth/shift/special:*)
     let cellId = 65535;
     if (gType === "armored") cellId = 65534;
     else if (gType === "bomb") cellId = 65533;
@@ -4724,12 +5371,11 @@ class AltFTetraApp {
     }
 
     const snap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
-    const w = snap.width;
     const h = snap.height;
     const bufH = this.ruleset.board.buffer_height ?? 4;
     this.game.clear_board();
 
-    // Shift existing stack up by `count` rows (preserving rows pushed into buffer_height!)
+    // Shift existing stack up by `count` rows
     for (let y = h - 1; y >= 0; y--) {
       const destY = y + count;
       if (destY >= h + bufH) continue;
@@ -4749,6 +5395,168 @@ class AltFTetraApp {
         if (x !== holeCol) this.game.set_board_cell(x, y, cellId);
       }
     }
+
+    // Prevent active piece from clipping into newly shifted blocks
+    this.preventActivePieceClip(snap, count);
+  }
+
+  /** If shifting board rows up caused the active piece to overlap solid blocks, safely respawn it at the top. */
+  private preventActivePieceClip(prevSnap: RenderSnapshot, shiftedBy: number): void {
+    if (!prevSnap.active) return;
+    const pDef = this.ruleset.pieces[prevSnap.active.piece_idx];
+    if (!pDef) return;
+    const offs = pDef.orientations[prevSnap.active.rotation] ?? pDef.orientations[0];
+    if (!offs) return;
+    const afterSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+    const w = afterSnap.width;
+    const h = afterSnap.height;
+    let clipped = false;
+    for (const c of offs) {
+      const cx = prevSnap.active.x + c.x;
+      const cy = prevSnap.active.y + c.y;
+      if (cx >= 0 && cx < w && cy >= 0 && cy < h && (afterSnap.cells[cy * w + cx] ?? 0) !== 0) {
+        clipped = true;
+        break;
+      }
+    }
+    if (clipped || shiftedBy >= 4) {
+      this.game.set_active_by_name(pDef.name);
+      this.justSpawned = true;
+    }
+  }
+
+  /** Shared AI Director garbage sender (used by Free Play APM Sim & Efficiency Run 60 APM Assassin). */
+  private stepAiDirectorGarbage(
+    snap: RenderSnapshot,
+    dt: number,
+    apm: number,
+    dirStyle: string,
+    gType: string,
+    mess: number,
+    recordUndo: boolean
+  ): void {
+    this.fpDirectorElapsedMs += dt;
+    this.fpDirectorCooldownMs = Math.max(0, this.fpDirectorCooldownMs - dt);
+    const elapsedMin = Math.max(0.05, this.fpDirectorElapsedMs / 60000);
+    const playerLiveApm = Math.max(10, Math.min(240, Math.round(snap.stats.attack_sent / elapsedMin)));
+    const effectiveApm = dirStyle === "mirror" ? playerLiveApm : apm;
+    const maxBudget = Math.floor((effectiveApm / 60) * (this.fpDirectorElapsedMs / 1000)) + 2;
+    const avail = Math.max(0, maxBudget - this.fpDirectorSentLines);
+
+    if (avail < 1 || this.fpDirectorCooldownMs > 0) return;
+
+    let maxHeight = 0;
+    let holes = 0;
+    for (let x = 0; x < snap.width; x++) {
+      let seenBlock = false;
+      for (let y = snap.height - 1; y >= 0; y--) {
+        const filled = (snap.cells[y * snap.width + x] ?? 0) !== 0;
+        if (filled) {
+          if (!seenBlock) {
+            seenBlock = true;
+            if (y + 1 > maxHeight) maxHeight = y + 1;
+          }
+        } else if (seenBlock) {
+          holes++;
+        }
+      }
+    }
+    const pending = snap.pending_garbage ?? 0;
+    const dangerScore = maxHeight * 1.4 + holes * 1.8 + pending * 0.9;
+    const headroom = Math.max(0, snap.height - (maxHeight + pending));
+
+    let sendLines = 0;
+    let sendMess = mess;
+    let perAtkClean = true;
+
+    if (dirStyle === "cheese") {
+      sendLines = Math.min(avail, Math.max(1, Math.min(3, avail)));
+      sendMess = Math.max(mess, 85);
+      perAtkClean = false;
+      this.fpDirectorCooldownMs = 950;
+    } else if (dirStyle === "bruiser") {
+      if (avail >= 6 || (headroom <= 5 && avail >= 4)) {
+        sendLines = Math.min(avail, 8);
+        sendMess = Math.min(mess, 15);
+        perAtkClean = true;
+        this.fpDirectorCooldownMs = 2200;
+      }
+    } else if (headroom <= 6 && avail >= 2) {
+      sendLines = Math.min(avail, Math.max(3, Math.min(8, headroom + 2)));
+      sendMess = Math.min(mess, 10);
+      perAtkClean = true;
+      this.fpDirectorCooldownMs = 1100;
+    } else if (dangerScore >= 15 && avail >= 3) {
+      sendLines = Math.min(avail, Math.min(6, 3 + Math.floor(holes / 2)));
+      sendMess = Math.max(mess, 75);
+      perAtkClean = false;
+      this.fpDirectorCooldownMs = 1500;
+    } else if (avail >= 6) {
+      sendLines = Math.min(avail, 5);
+      sendMess = holes >= 3 ? Math.max(mess, 70) : Math.min(mess, 20);
+      perAtkClean = sendMess <= 30;
+      this.fpDirectorCooldownMs = 2000;
+    }
+
+    if (sendLines > 0) {
+      this.fpDirectorSentLines += sendLines;
+      this.spawnFreePlayGarbage(sendLines, gType, sendMess, perAtkClean);
+      if (recordUndo) this.pushFreePlayUndoSnapshot();
+    }
+  }
+
+  /** Regenerates proper 100%-messy cheese rows from the bottom in Cheese Dig so targetVisible rows stay active until all target lines are spawned. */
+  private stepCheeseRegen(snap: RenderSnapshot): void {
+    if (!this.isCheese100Run || this.cheeseSpawnedRows >= this.cheeseTargetLines) return;
+    const w = snap.width;
+    const h = snap.height;
+    let curGarbageRows = 0;
+    for (let y = 0; y < h; y++) {
+      let hasGarb = false;
+      for (let x = 0; x < w; x++) {
+        if ((snap.cells[y * w + x] ?? 0) === 65535) {
+          hasGarb = true;
+          break;
+        }
+      }
+      if (hasGarb) curGarbageRows++;
+    }
+    if (this.cheeseLastHole < 0) {
+      for (let x = 0; x < w; x++) {
+        if ((snap.cells[x] ?? 0) === 0) {
+          this.cheeseLastHole = x;
+          break;
+        }
+      }
+    }
+    const targetVisible = this.cheeseVisibleHeight;
+    if (curGarbageRows >= targetVisible) return;
+    const toSpawn = Math.min(targetVisible - curGarbageRows, this.cheeseTargetLines - this.cheeseSpawnedRows);
+    if (toSpawn <= 0) return;
+
+    const bufH = this.ruleset.board.buffer_height ?? 4;
+    this.game.clear_board();
+    for (let y = h - 1; y >= 0; y--) {
+      const destY = y + toSpawn;
+      if (destY >= h + bufH) continue;
+      for (let x = 0; x < w; x++) {
+        const v = snap.cells[y * w + x] ?? 0;
+        if (v !== 0) this.game.set_board_cell(x, destY, v);
+      }
+    }
+    // Fill bottom `toSpawn` rows from top-to-bottom so adjacent rows never share the same hole column
+    for (let y = toSpawn - 1; y >= 0; y--) {
+      let holeCol = Math.floor(Math.random() * w);
+      if (holeCol === this.cheeseLastHole) {
+        holeCol = (holeCol + 1 + Math.floor(Math.random() * Math.max(1, w - 1))) % w;
+      }
+      this.cheeseLastHole = holeCol;
+      for (let x = 0; x < w; x++) {
+        if (x !== holeCol) this.game.set_board_cell(x, y, 65535);
+      }
+    }
+    this.cheeseSpawnedRows += toSpawn;
+    this.preventActivePieceClip(snap, toSpawn);
   }
 
   private captureCurrentStreakLevelReplay(): void {
@@ -6282,7 +7090,7 @@ class AltFTetraApp {
   }
 
   private stepSimulation(): SimEvent[] {
-    if (this.paused || this.isRestarting || this.missionFailedReason) return [];
+    if (this.paused || this.isRestarting || this.missionFailedReason || this.countdownRemainingMs > 0) return [];
     if (this.chessTurnLimit > 0 && !this.isMyChessTurn) return [];
 
     let bits = 0;
@@ -6318,6 +7126,10 @@ class AltFTetraApp {
     } else {
       const raw = this.sampleRawInput();
       bits = this.translator.translate(JSON.stringify(raw), this.justSpawned);
+      if (this.activeRhythmMode && this.rhythmPendingDrop) {
+        bits |= 1 << 6; // Exact audio-clock-synced beat Hard Drop
+        this.rhythmPendingDrop = false;
+      }
       // Co-Pilot Shared-Agency Training Wheels (Auto-Hold / Auto-Spin-Finish)
       if (!this.inMultiplayerMatch && copilotController.mode !== "off") {
         const cpSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
@@ -6377,8 +7189,28 @@ class AltFTetraApp {
     for (const ev of events) {
       if (ev.type === "piece_locked") {
         kinematicsTracker.recordPieceLock();
+        this.afkIdleMs = 0;
+        this.afkWarned = false;
+        this.afkPenaltyAccMs = 0;
         const lockX = (ev as unknown as { x?: number }).x;
-        if (typeof lockX === "number") blindSpotTracker.recordColumnLock(lockX);
+        if (typeof lockX === "number") {
+          blindSpotTracker.recordColumnLock(lockX);
+          if (this.isFreePlay && lockX >= 0 && lockX < this.ruleset.board.width) {
+            this.fpHeatmapCounts[lockX] = (this.fpHeatmapCounts[lockX] ?? 0) + 1;
+          }
+        }
+        if (this.isFreePlay && this.freePlayQueueBuf.length > 0) {
+          const loopChk = document.getElementById("fp-loop-queue") as HTMLInputElement | null;
+          if (loopChk?.checked) {
+            const curSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
+            if (curSnap.next_queue.length <= 5) {
+              const curNames = curSnap.next_queue
+                .map((i) => this.ruleset.pieces[i]?.name)
+                .filter((n): n is string => Boolean(n));
+              this.game.set_queue_json(JSON.stringify([...curNames, ...this.freePlayQueueBuf]));
+            }
+          }
+        }
         proSettings.triggerHaptic(0.18, 22);
         this.translator.on_piece_lock();
         this.justSpawned = true;
@@ -6469,13 +7301,19 @@ class AltFTetraApp {
         this.showCallout("BOSS DEFEATED!");
       } else if (ev.type === "arrangement_completed") {
         const atk = ev.attack_sent ?? 0;
-        this.showCallout(`ARRANGEMENT #${ev.complexity ?? 1} · +${atk} ATK!`);
+        const comp = ev.complexity ?? 1;
+        const isBlueprint = Boolean(this.ruleset.mechanics?.colored_setup_mode);
+        this.sfx.playBlueprintForgeSfx(comp, isBlueprint && comp % 2 === 0);
+        this.showCallout(isBlueprint ? `BLUEPRINT #${comp} · +${atk} ATK!` : `ARRANGEMENT #${comp} · +${atk} ATK!`);
         if (atk > 0 && !this.playbackMode) this.onLocalAttackSent?.(atk);
       } else if (ev.type === "finesse_fault_repeat") {
         this.translator.on_piece_lock();
         this.justSpawned = true;
         const pIdx = ev.piece_idx ?? 0;
         const tx = ev.target_x ?? 3;
+        if (this.isFreePlay && tx >= 0 && tx < this.ruleset.board.width) {
+          this.fpHeatmapFaults[tx] = (this.fpHeatmapFaults[tx] ?? 0) + 1;
+        }
         const ty = ev.target_y ?? 0;
         const trot = ev.target_rot ?? 0;
         const used = ev.moves_used ?? 0;
@@ -6657,6 +7495,8 @@ class AltFTetraApp {
       gameplayFx.update(dt);
 
       if (this.activeTab === "play") {
+        this.updateModeCountdown(dt);
+        const resetKeyLabel = (this.keybinds.restart[0] ?? "KeyR").replace(/^Key/, "").replace(/^Digit/, "");
         if (this.escHoldStart !== null) {
           const progress = (now - this.escHoldStart) / HOLD_ESC_MS;
           this.updateHoldEscUI(progress, true, "Hold ESC to exit");
@@ -6664,22 +7504,19 @@ class AltFTetraApp {
             this.escHoldStart = null;
             this.switchTab(this.returnTab || "menu");
           }
-        } else if ((this.isTowerRun || this.activeMission) && this.towerResetHoldStart !== null) {
-          const heldMs = now - this.towerResetHoldStart;
-          const progress = heldMs / 3000;
-          const rem = Math.max(0, (3000 - heldMs) / 1000).toFixed(1);
-          this.updateHoldEscUI(progress, true, `Hold R to restart (${rem}s)`);
-          if (heldMs >= 3000) {
-            this.towerResetHoldStart = null;
+        } else if (this.resetHoldStart !== null) {
+          const heldMs = now - this.resetHoldStart;
+          const progress = heldMs / HOLD_RESET_MS;
+          this.updateHoldEscUI(progress, true, `Hold ${resetKeyLabel} to reset`);
+          if (heldMs >= HOLD_RESET_MS) {
+            this.resetHoldStart = null;
             this.updateHoldEscUI(0, false);
-            if (this.isTowerRun) {
-              this.startTowerClimb(undefined, false, this.towerIsLiveRoom);
-            } else {
-              this.triggerRestartWithCooldown();
-            }
+            this.performImmediateRestart();
           }
         } else if (now < this.escHintUntil) {
           this.updateHoldEscUI(0, true, "Hold ESC to exit");
+        } else if (now < this.resetHintUntil) {
+          this.updateHoldEscUI(0, true, `Hold ${resetKeyLabel} to reset`);
         } else {
           this.updateHoldEscUI(0, false);
         }
@@ -6753,8 +7590,126 @@ class AltFTetraApp {
           clockText = `CLK ${mins}:${remSec}`;
         }
 
-        // Free Play: Garbage APM Simulator (incl. AI Director) & Engine Live Coach
+        // Anti-AFK guard for active timed/competitive/versus modes (prevents 0G / survival / lobby stalling)
+        if (
+          !this.paused &&
+          !this.isFreePlay &&
+          !this.playbackMode &&
+          !this.activePuzzle &&
+          !this.activeTraining &&
+          !this.matchOutcomeHandled &&
+          this.countdownRemainingMs <= 0 &&
+          snap.status === "playing" &&
+          !(this.ruleset.mechanics && Array.isArray(this.ruleset.mechanics.sculptor_target_rows) && this.ruleset.mechanics.sculptor_target_rows.length > 0)
+        ) {
+          this.afkIdleMs += dt;
+          if (this.afkIdleMs >= 15000 && !this.afkWarned) {
+            this.afkWarned = true;
+            this.showCallout("AFK WARNING — PLACE A PIECE");
+          }
+          if (this.afkIdleMs >= 25000) {
+            if (this.inMultiplayerMatch) {
+              this.matchOutcomeHandled = true;
+              this.triggerBoardAnim("fall-out");
+              this.showCallout("AFK FORFEIT");
+              this.onLocalToppedOut?.();
+            } else {
+              this.afkPenaltyAccMs += dt;
+              if (this.afkPenaltyAccMs >= 3500) {
+                this.afkPenaltyAccMs = 0;
+                this.spawnFreePlayGarbage(3, "standard", 80, false);
+                this.showCallout("AFK PENALTY +3");
+              }
+            }
+          }
+        }
+
+        // Rhythm BPM Lock mode: exact audio-clock-synced beat auto-drop & beat pulse
+        if (this.activeRhythmMode && !this.paused && !this.playbackMode && this.countdownRemainingMs <= 0 && snap.status === "playing") {
+          const meta = musicPlayer.getTrackMeta(this.rhythmTrackId || undefined);
+          const bpm = this.rhythmCustomBpm > 0 ? this.rhythmCustomBpm : meta.bpm;
+          const intervalMs = (60000 / Math.max(40, bpm)) * Math.max(1, this.rhythmBeatsPerDrop);
+          const posMs = musicPlayer.getCurrentPlaybackMs() - meta.beatOffsetMs;
+          const beatIdx = Math.floor(posMs / intervalMs);
+          if (this.rhythmLastBeatIdx === -1) {
+            this.rhythmLastBeatIdx = beatIdx;
+          } else if (beatIdx > this.rhythmLastBeatIdx) {
+            this.rhythmLastBeatIdx = beatIdx;
+            this.rhythmPendingDrop = true;
+            if (!this.reducedMotion) this.nudgeY = 2.5;
+          }
+        }
+
+        // Cheese Dig (100L) regenerating proper cheese & Efficiency Run (60 APM AI Director Assassin, 240P APP)
+        if (!this.paused && !this.playbackMode && !this.matchOutcomeHandled && this.countdownRemainingMs <= 0 && snap.status === "playing") {
+          if (this.isCheese100Run) {
+            this.stepCheeseRegen(snap);
+          }
+          if (this.isEfficiencyRun) {
+            this.stepAiDirectorGarbage(snap, dt, this.efficiencyApm, this.efficiencyStyle, "standard", 30, false);
+            if (snap.stats.pieces_locked >= this.efficiencyTargetPieces) {
+              this.matchOutcomeHandled = true;
+              this.paused = true;
+              this.triggerBoardAnim("victory");
+              musicPlayer.playContext("victory");
+              const app = snap.stats.attack_sent / Math.max(1, snap.stats.pieces_locked);
+              if (this.efficiencyTargetPieces === 240 && this.efficiencyApm === 60 && this.efficiencyStyle === "assassin" && app > this.efficiencyBestApp) {
+                this.efficiencyBestApp = app;
+                localStorage.setItem("alt-f-tetra.efficiencyBestApp", app.toFixed(4));
+              }
+              this.showCallout(`EFFICIENCY: ${app.toFixed(3)} APP`);
+              this.openPostGameModal(
+                "EFFICIENCY RUN COMPLETE",
+                `Score: ${app.toFixed(3)} APP · ${snap.stats.attack_sent} ATK in ${snap.stats.pieces_locked} pieces (Best 240P/60APM: ${this.efficiencyBestApp.toFixed(3)} APP)`,
+                snap
+              );
+            }
+          }
+        }
+
+        // Free Play: Custom Attack Timeline Presets + Garbage APM Simulator + Engine Live Coach
         if (this.isFreePlay && !this.paused && !this.playbackMode) {
+          const tlPreset = (document.getElementById("fp-timeline-preset") as HTMLSelectElement | null)?.value ?? "none";
+          const gTypeTl = (document.getElementById("fp-garbage-type") as HTMLSelectElement)?.value ?? "standard";
+          if (tlPreset !== "none") {
+            this.fpTimelineElapsedMs += dt;
+            const sec = this.fpTimelineElapsedMs / 1000;
+            if (tlPreset === "clean4_5s") {
+              this.fpTimelinePulseAccMs += dt;
+              if (this.fpTimelinePulseAccMs >= 5000) {
+                this.fpTimelinePulseAccMs -= 5000;
+                this.spawnFreePlayGarbage(4, gTypeTl, 0, true);
+                this.pushFreePlayUndoSnapshot();
+              }
+            } else if (tlPreset === "opener10_40apm") {
+              if (sec >= 3.5 && !this.fpTimelineFired.has(1)) {
+                this.fpTimelineFired.add(1);
+                this.spawnFreePlayGarbage(10, gTypeTl, 10, true);
+                this.pushFreePlayUndoSnapshot();
+              } else if (sec > 3.5) {
+                this.stepAiDirectorGarbage(snap, dt, 40, "assassin", gTypeTl, 30, true);
+              }
+            } else if (tlPreset === "margin_ramp") {
+              const rampApm = Math.min(120, Math.round(40 + sec * 1.2));
+              this.stepAiDirectorGarbage(snap, dt, rampApm, "assassin", gTypeTl, 25, true);
+            } else if (tlPreset === "custom") {
+              const raw = (document.getElementById("fp-timeline-custom") as HTMLInputElement | null)?.value ?? "";
+              const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+              parts.forEach((p, idx) => {
+                if (this.fpTimelineFired.has(idx)) return;
+                const m = /^(\d+(?:\.\d+)?)\s*:\s*(\d+)\s*([cm])?$/i.exec(p);
+                if (!m) return;
+                const tSec = Number(m[1]);
+                const lines = Math.max(1, Math.min(12, Number(m[2])));
+                const clean = (m[3] ?? "c").toLowerCase() !== "m";
+                if (sec >= tSec) {
+                  this.fpTimelineFired.add(idx);
+                  this.spawnFreePlayGarbage(lines, gTypeTl, clean ? 0 : 100, clean);
+                  this.pushFreePlayUndoSnapshot();
+                }
+              });
+            }
+          }
           if (this.fpApmSimEnabled) {
             const apm = Math.max(5, Math.min(240, Number((document.getElementById("fp-apm-val") as HTMLInputElement)?.value) || 60));
             const mode = (document.getElementById("fp-apm-mode") as HTMLSelectElement)?.value ?? "ai_director";
@@ -6763,81 +7718,7 @@ class AltFTetraApp {
 
             if (mode === "ai_director") {
               const dirStyle = (document.getElementById("fp-director-style") as HTMLSelectElement | null)?.value ?? "assassin";
-              this.fpDirectorElapsedMs += dt;
-              this.fpDirectorCooldownMs = Math.max(0, this.fpDirectorCooldownMs - dt);
-              // Mirror Pace dynamically matches the player's own live APM
-              const elapsedMin = Math.max(0.05, this.fpDirectorElapsedMs / 60000);
-              const playerLiveApm = Math.max(10, Math.min(240, Math.round(snap.stats.attack_sent / elapsedMin)));
-              const effectiveApm = dirStyle === "mirror" ? playerLiveApm : apm;
-              // Strict APM budget cap: never exceed (effectiveApm / 60) * elapsedSec (+2 starter grace)
-              const maxBudget = Math.floor((effectiveApm / 60) * (this.fpDirectorElapsedMs / 1000)) + 2;
-              const avail = Math.max(0, maxBudget - this.fpDirectorSentLines);
-
-              if (avail >= 1 && this.fpDirectorCooldownMs <= 0) {
-                let maxHeight = 0;
-                let holes = 0;
-                for (let x = 0; x < snap.width; x++) {
-                  let seenBlock = false;
-                  for (let y = snap.height - 1; y >= 0; y--) {
-                    const filled = (snap.cells[y * snap.width + x] ?? 0) !== 0;
-                    if (filled) {
-                      if (!seenBlock) {
-                        seenBlock = true;
-                        if (y + 1 > maxHeight) maxHeight = y + 1;
-                      }
-                    } else if (seenBlock) {
-                      holes++;
-                    }
-                  }
-                }
-                const pending = snap.pending_garbage ?? 0;
-                const dangerScore = maxHeight * 1.4 + holes * 1.8 + pending * 0.9;
-                const headroom = Math.max(0, snap.height - (maxHeight + pending));
-
-                let sendLines = 0;
-                let sendMess = mess;
-                let perAtkClean = true;
-
-                if (dirStyle === "cheese") {
-                  // Cheesemonger: frequent high-messiness 1-3L staggered pressure
-                  sendLines = Math.min(avail, Math.max(1, Math.min(3, avail)));
-                  sendMess = Math.max(mess, 85);
-                  perAtkClean = false;
-                  this.fpDirectorCooldownMs = 950;
-                } else if (dirStyle === "bruiser") {
-                  // B2B Bruiser: banks big 6L+ clean bursts
-                  if (avail >= 6 || (headroom <= 5 && avail >= 4)) {
-                    sendLines = Math.min(avail, 8);
-                    sendMess = Math.min(mess, 15);
-                    perAtkClean = true;
-                    this.fpDirectorCooldownMs = 2200;
-                  }
-                } else if (headroom <= 6 && avail >= 2) {
-                  // Assassin / Mirror lethal kill-shot: clean spike to push player over the top!
-                  sendLines = Math.min(avail, Math.max(3, Math.min(8, headroom + 2)));
-                  sendMess = Math.min(mess, 10);
-                  perAtkClean = true;
-                  this.fpDirectorCooldownMs = 1100;
-                } else if (dangerScore >= 15 && avail >= 3) {
-                  // Punish high/holey stack with messy cheese to block downstacking
-                  sendLines = Math.min(avail, Math.min(6, 3 + Math.floor(holes / 2)));
-                  sendMess = Math.max(mess, 75);
-                  perAtkClean = false;
-                  this.fpDirectorCooldownMs = 1500;
-                } else if (avail >= 6) {
-                  // Banked enough budget: fire pressure burst so budget isn't wasted
-                  sendLines = Math.min(avail, 5);
-                  sendMess = holes >= 3 ? Math.max(mess, 70) : Math.min(mess, 20);
-                  perAtkClean = sendMess <= 30;
-                  this.fpDirectorCooldownMs = 2000;
-                }
-
-                if (sendLines > 0) {
-                  this.fpDirectorSentLines += sendLines;
-                  this.spawnFreePlayGarbage(sendLines, gType, sendMess, perAtkClean);
-                  this.pushFreePlayUndoSnapshot();
-                }
-              }
+              this.stepAiDirectorGarbage(snap, dt, apm, dirStyle, gType, mess, true);
             } else {
               const chunk = mode === "steady_1" ? 1 : mode === "heavy_4" ? 4 : mode === "per_line" ? 2 : 3;
               const intervalMs = (60000 / apm) * chunk;
@@ -6963,7 +7844,7 @@ class AltFTetraApp {
         let openerGhostPayload:
           | { branchLabel: string; activePieceName: string; targets: { piece: string; cells: [number, number][] }[] }
           | undefined;
-        if (this.activeOpener && !this.playbackMode) {
+        if (this.activeOpener && !this.playbackMode && !this.matchOutcomeHandled) {
           const curStageBranches =
             this.activeOpener.stages[Math.min(this.openerStageIdx, this.activeOpener.stages.length - 1)] ?? [];
           const activeName =
@@ -7002,19 +7883,22 @@ class AltFTetraApp {
                 (acc, e) => acc + (e.type === "lines_cleared" ? (e.count ?? 0) : 0),
                 0
               );
-              const ok = lockedName
-                ? checkOpenerPlacementMatch(
-                    selectedBranch,
-                    lockedName,
-                    this.openerPrevCells,
-                    snap.cells,
-                    snap.width,
-                    snap.height,
-                    clearedInStep,
-                    lockedAbsCells
+              // Check selected branch first, then any sibling branch in this stage so queue-lookahead shifts don't false-reject valid placements
+              const matchedBranch = lockedName
+                ? [selectedBranch, ...curStageBranches.filter((b) => b !== selectedBranch)].find((br) =>
+                    checkOpenerPlacementMatch(
+                      br,
+                      lockedName,
+                      this.openerPrevCells!,
+                      snap.cells,
+                      snap.width,
+                      snap.height,
+                      clearedInStep,
+                      lockedAbsCells
+                    )
                   )
-                : true;
-              if (!ok) {
+                : selectedBranch;
+              if (!matchedBranch) {
                 // Misplace detected -> Cancel placement (including piece #1!) and restore exact pre-lock state!
                 if (this.lockTickHistory.length > 0) {
                   this.lockTickHistory.pop();
@@ -7030,13 +7914,18 @@ class AltFTetraApp {
               } else if (lockedName) {
                 this.openerPlacedInStage.add(lockedName);
                 this.openerPrevCells = snap.cells.slice();
-                if (this.openerPlacedInStage.size >= selectedBranch.targets.length) {
+                if (this.openerPlacedInStage.size >= matchedBranch.targets.length) {
                   this.openerPlacedInStage.clear();
                   if (this.openerStageIdx + 1 < this.activeOpener.stages.length) {
                     this.openerStageIdx++;
                     this.showCallout(`NEXT STAGE: ${this.activeOpener.stages[this.openerStageIdx][0]?.label ?? ""}`);
                   } else {
+                    this.matchOutcomeHandled = true;
+                    this.paused = true;
+                    this.triggerBoardAnim("victory");
+                    musicPlayer.playContext("victory");
                     this.showCallout("OPENER COMPLETE!");
+                    this.openPostGameModal("OPENER COMPLETE", `${this.activeOpener.name} mastered!`, snap);
                   }
                 }
               }
@@ -7159,8 +8048,12 @@ class AltFTetraApp {
             botGhostsPayload = [...(botGhostsPayload ?? []), this.botScanGhostPreview];
           }
         }
+        if (this.pcGhostPreviews.length > 0 && this.isFreePlay) {
+          botGhostsPayload = [...(botGhostsPayload ?? []), ...this.pcGhostPreviews];
+        }
 
         const fpParity = this.isFreePlay && ((document.getElementById("fp-parity-toggle") as HTMLInputElement)?.checked ?? false);
+        const fpHeatmap = this.isFreePlay && ((document.getElementById("fp-heatmap-toggle") as HTMLInputElement)?.checked ?? false);
         const fpDsPath = this.isFreePlay && ((document.getElementById("fp-ds-path-toggle") as HTMLInputElement)?.checked ?? false);
         const fpKeyDisp = this.isFreePlay && ((document.getElementById("fp-keystroke-toggle") as HTMLInputElement)?.checked ?? false);
         const fpInvis = this.isFreePlay && ((document.getElementById("fp-invis-toggle") as HTMLInputElement)?.checked ?? false) && performance.now() > this.fpInvisPeekUntil;
@@ -7199,6 +8092,9 @@ class AltFTetraApp {
           highlighterStrokes: this.isFreePlay ? this.fpHighlightStrokes : undefined,
           parityOverlay: fpParity,
           downstackPath: fpDsPath,
+          heatmapCounts: fpHeatmap ? this.fpHeatmapCounts : undefined,
+          heatmapFaults: fpHeatmap ? this.fpHeatmapFaults : undefined,
+          diffRefCells: this.isFreePlay ? this.fpDiffRefCells : undefined,
           targetWellCol: fpWellCol,
           maskNextCount: fpMaskNext,
           invisibleStack: fpInvis,
@@ -7320,9 +8216,11 @@ class AltFTetraApp {
           if (this.isFreePlay && !this.inMultiplayerMatch) {
             // Free Play: auto-clear board seamlessly on top-out!
             this.game.clear_board();
+            this.triggerBoardAnim("reset");
             this.showCallout("BOARD CLEARED");
           } else {
             this.matchOutcomeHandled = true;
+            this.triggerBoardAnim("fall-out");
             this.onLocalToppedOut?.();
             if (this.isPuzzleStreak) {
               this.isPuzzleStreak = false;
@@ -7378,6 +8276,7 @@ class AltFTetraApp {
         // Victory handling -> Cipher music + save sequential progression + Post-Game modal
         if (!this.matchOutcomeHandled && snap.status === "won" && !this.missionFailedReason && !this.playbackMode) {
           this.matchOutcomeHandled = true;
+          this.triggerBoardAnim("victory");
           musicPlayer.playContext("victory");
 
           if (this.activeMission) {

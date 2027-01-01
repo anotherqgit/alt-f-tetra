@@ -247,6 +247,7 @@ export type SoloModeId =
   | "sprint-40"
   | "blitz-2m"
   | "cheese-20"
+  | "efficiency-run"
   | "master-20g"
   | "pentomino-chaos"
   | "daily-mutator"

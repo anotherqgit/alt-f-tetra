@@ -290,6 +290,9 @@ export interface BoardOverlayInfo {
   highlighterStrokes?: HighlighterStroke[];
   parityOverlay?: boolean;
   downstackPath?: boolean;
+  heatmapCounts?: number[];
+  heatmapFaults?: number[];
+  diffRefCells?: number[] | null;
   targetWellCol?: number; // -1 = off, 0..w-1
   maskNextCount?: number; // -1 = normal, 0..5
   invisibleStack?: boolean;
@@ -374,7 +377,24 @@ export interface BoardGraphicsConfig {
   boardBgImg: HTMLImageElement | null;
   statPrecision: number; // 1..3
   lockBarPosition: LockBarPosition;
+  motionBlur: "off" | "subtle" | "strong";
+  glowingPieces: "off" | "soft" | "neon";
+  ambientLighting: "off" | "subtle" | "vivid";
 }
+
+interface MotionTrailPose {
+  pieceIdx: number;
+  rot: number;
+  x: number;
+  y: number;
+  fill: string;
+  ts: number;
+}
+
+const motionTrailHistory: MotionTrailPose[] = [];
+let motionBlurCanvas: HTMLCanvasElement | null = null;
+let motionBlurCtx: CanvasRenderingContext2D | null = null;
+let motionBlurHasFrame = false;
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace("#", "").trim();
@@ -399,6 +419,9 @@ export const boardGraphics: BoardGraphicsConfig = {
   boardBgImg: null,
   statPrecision: Number(localStorage.getItem("alt-f-tetra.statPrecision") ?? String(hudDefaultsData.defaultStatPrecision)),
   lockBarPosition: ((localStorage.getItem("alt-f-tetra.lockBarPosition") as LockBarPosition) || (hudDefaultsData.defaultLockBarPosition as LockBarPosition)),
+  motionBlur: ((localStorage.getItem("alt-f-tetra.ppMotionBlur") as "off" | "subtle" | "strong") || "off"),
+  glowingPieces: ((localStorage.getItem("alt-f-tetra.ppGlow") as "off" | "soft" | "neon") || "off"),
+  ambientLighting: ((localStorage.getItem("alt-f-tetra.ppAmbient") as "off" | "subtle" | "vivid") || "off"),
 };
 
 export function setBoardBgImage(dataUrl: string | null): void {
@@ -682,7 +705,15 @@ export function renderGame(
             1
           )
         ) {
-          drawBevelCell(ctx, px, py, cellSize, fill, 1, palette === "colorblind" ? pieceIdx : -1, lockedMask);
+          if (boardGraphics.glowingPieces !== "off") {
+            ctx.save();
+            ctx.shadowColor = fill;
+            ctx.shadowBlur = boardGraphics.glowingPieces === "neon" ? 16 : 8;
+            drawBevelCell(ctx, px, py, cellSize, fill, 1, palette === "colorblind" ? pieceIdx : -1, lockedMask);
+            ctx.restore();
+          } else {
+            drawBevelCell(ctx, px, py, cellSize, fill, 1, palette === "colorblind" ? pieceIdx : -1, lockedMask);
+          }
         }
       }
     }
@@ -811,6 +842,49 @@ export function renderGame(
       const fill = pieceColor(piece, snap.active.piece_idx, palette);
       const pat = palette === "colorblind" ? snap.active.piece_idx : -1;
       const aMasks = computeOffsetNeighborMasks(offsets);
+
+      // Post-Processing: Motion Blur afterimage trail for moving/dropping active piece
+      if (!compact && boardGraphics.motionBlur !== "off") {
+        const nowTs = performance.now();
+        const last = motionTrailHistory[motionTrailHistory.length - 1];
+        if (!last || last.x !== snap.active.x || last.y !== snap.active.y || last.rot !== snap.active.rotation || last.pieceIdx !== snap.active.piece_idx) {
+          motionTrailHistory.push({
+            pieceIdx: snap.active.piece_idx,
+            rot: snap.active.rotation,
+            x: snap.active.x,
+            y: snap.active.y,
+            fill,
+            ts: nowTs,
+          });
+          const maxTrails = boardGraphics.motionBlur === "strong" ? 6 : 3;
+          while (motionTrailHistory.length > maxTrails) motionTrailHistory.shift();
+        }
+        const ttlMs = boardGraphics.motionBlur === "strong" ? 190 : 115;
+        const baseA = boardGraphics.motionBlur === "strong" ? 0.34 : 0.2;
+        ctx.save();
+        for (let tIdx = 0; tIdx < motionTrailHistory.length - 1; tIdx++) {
+          const pose = motionTrailHistory[tIdx];
+          const age = nowTs - pose.ts;
+          if (age > ttlMs) continue;
+          const pDef = ruleset.pieces[pose.pieceIdx];
+          const pOffs = pDef?.orientations[pose.rot] ?? pDef?.orientations[0];
+          if (!pOffs) continue;
+          const frac = (1 - age / ttlMs) * ((tIdx + 1) / motionTrailHistory.length);
+          ctx.globalAlpha = baseA * frac;
+          ctx.fillStyle = pose.fill;
+          for (const c of pOffs) {
+            const tx = pose.x + c.x;
+            const ty = pose.y + c.y;
+            if (ty >= 0 && ty < snap.height + 2 && tx >= 0 && tx < snap.width) {
+              ctx.fillRect(boardX + tx * cellSize + 1, boardY + (snap.height - 1 - ty) * cellSize + 1, cellSize - 2, cellSize - 2);
+            }
+          }
+        }
+        ctx.restore();
+      } else if (!compact && motionTrailHistory.length > 0) {
+        motionTrailHistory.length = 0;
+      }
+
       for (let i = 0; i < offsets.length; i++) {
         const c = offsets[i];
         const ax = snap.active.x + c.x;
@@ -831,11 +905,64 @@ export function renderGame(
               bufAlpha
             )
           ) {
-            drawBevelCell(ctx, px, py, cellSize, fill, bufAlpha, pat, aMasks[i]);
+            if (boardGraphics.glowingPieces !== "off") {
+              ctx.save();
+              ctx.shadowColor = fill;
+              ctx.shadowBlur = boardGraphics.glowingPieces === "neon" ? 20 : 10;
+              drawBevelCell(ctx, px, py, cellSize, fill, bufAlpha, pat, aMasks[i]);
+              ctx.restore();
+            } else {
+              drawBevelCell(ctx, px, py, cellSize, fill, bufAlpha, pat, aMasks[i]);
+            }
           }
         }
       }
     }
+  }
+
+  // Post-Processing: Ambient Lighting (casts live stack + active piece color glow across board & frame)
+  if (!compact && boardGraphics.ambientLighting !== "off") {
+    let rSum = 0, gSum = 0, bSum = 0, cnt = 0;
+    if (snap.active && ruleset.pieces[snap.active.piece_idx]) {
+      const [ar, ag, ab] = parseHexRgb(pieceColor(ruleset.pieces[snap.active.piece_idx], snap.active.piece_idx, palette));
+      rSum += ar * 4; gSum += ag * 4; bSum += ab * 4; cnt += 4;
+    }
+    for (let y = 0; y < snap.height; y += 2) {
+      for (let x = 0; x < snap.width; x += 2) {
+        const v = snap.cells[y * snap.width + x] ?? 0;
+        if (v > 0 && v < 65000) {
+          const pIdx = (v - 1) % Math.max(1, ruleset.pieces.length);
+          const pDef = ruleset.pieces[pIdx];
+          if (pDef) {
+            const [cr, cg, cb] = parseHexRgb(pieceColor(pDef, pIdx, palette));
+            rSum += cr; gSum += cg; bSum += cb; cnt++;
+          }
+        }
+      }
+    }
+    if (cnt > 0) {
+      const ar = Math.round(rSum / cnt);
+      const ag = Math.round(gSum / cnt);
+      const ab = Math.round(bSum / cnt);
+      const vivid = boardGraphics.ambientLighting === "vivid";
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      const cx = boardX + boardW * 0.5;
+      const cy = boardY + boardH * 0.55;
+      const grad = ctx.createRadialGradient(cx, cy, cellSize * 0.5, cx, cy, Math.max(boardW, boardH) * 0.78);
+      grad.addColorStop(0, `rgba(${ar},${ag},${ab},${vivid ? 0.22 : 0.1})`);
+      grad.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(boardX, boardY, boardW, boardH);
+      ctx.restore();
+      const stageEl = document.getElementById("board-stage");
+      if (stageEl) {
+        stageEl.style.boxShadow = `0 0 ${vivid ? 44 : 24}px rgba(${ar},${ag},${ab},${vivid ? 0.36 : 0.18})`;
+      }
+    }
+  } else if (!compact) {
+    const stageEl = document.getElementById("board-stage");
+    if (stageEl && stageEl.style.boxShadow) stageEl.style.boxShadow = "";
   }
 
   // Open U-shaped Diegetic Board Frame (left, bottom, right — theme-fitted & B2B-reactive)
@@ -1391,6 +1518,51 @@ export function renderGame(
       ctx.fillText(`PARITY: ${parityDiff >= 0 ? "+" : ""}${parityDiff}`, boardX + 10, boardY + boardH - 9);
       ctx.restore();
     }
+    if (overlayInfo?.diffRefCells && overlayInfo.diffRefCells.length === snap.cells.length) {
+      ctx.save();
+      for (let y = 0; y < snap.height; y++) {
+        for (let x = 0; x < snap.width; x++) {
+          const idx = y * snap.width + x;
+          const nowFilled = (snap.cells[idx] ?? 0) !== 0;
+          const refFilled = (overlayInfo.diffRefCells[idx] ?? 0) !== 0;
+          if (nowFilled === refFilled) continue;
+          const px = boardX + x * cellSize;
+          const py = boardY + (snap.height - 1 - y) * cellSize;
+          if (nowFilled && !refFilled) {
+            ctx.strokeStyle = "#4ade80";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
+          } else {
+            ctx.strokeStyle = "rgba(248,113,113,0.85)";
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([3, 3]);
+            ctx.strokeRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
+            ctx.setLineDash([]);
+          }
+        }
+      }
+      ctx.restore();
+    }
+    if (overlayInfo?.heatmapCounts && overlayInfo.heatmapCounts.length > 0) {
+      ctx.save();
+      const maxC = Math.max(1, ...overlayInfo.heatmapCounts);
+      for (let x = 0; x < Math.min(snap.width, overlayInfo.heatmapCounts.length); x++) {
+        const cnt = overlayInfo.heatmapCounts[x] ?? 0;
+        const flt = overlayInfo.heatmapFaults?.[x] ?? 0;
+        const ratio = cnt / maxC;
+        const barH = Math.max(2, Math.round(ratio * cellSize * 2.2));
+        const px = boardX + x * cellSize;
+        ctx.fillStyle = flt > 0 ? `rgba(244,63,94,${(0.28 + ratio * 0.45).toFixed(2)})` : `rgba(56,189,248,${(0.18 + ratio * 0.45).toFixed(2)})`;
+        ctx.fillRect(px + 2, boardY + boardH - barH, cellSize - 4, barH);
+        if (cnt > 0) {
+          ctx.fillStyle = flt > 0 ? "#fda4af" : "#bae6fd";
+          ctx.font = "700 9px 'JetBrains Mono', monospace";
+          ctx.textAlign = "center";
+          ctx.fillText(flt > 0 ? `${cnt}/${flt}!` : String(cnt), px + cellSize * 0.5, boardY + boardH - 4);
+        }
+      }
+      ctx.restore();
+    }
     if (overlayInfo?.downstackPath) {
       ctx.save();
       const holePts: [number, number][] = [];
@@ -1562,4 +1734,33 @@ export function renderGame(
   }
 
   ctx.restore();
+
+  // Full-Gameboard Temporal Motion Blur (blends every element on the gameboard: stack, pieces, garbage, VFX, Hold/Next, shake)
+  if (!compact && boardGraphics.motionBlur !== "off") {
+    if (!motionBlurCanvas) {
+      motionBlurCanvas = document.createElement("canvas");
+      motionBlurCtx = motionBlurCanvas.getContext("2d");
+    }
+    if (motionBlurCanvas && motionBlurCtx) {
+      if (motionBlurCanvas.width !== W || motionBlurCanvas.height !== H) {
+        motionBlurCanvas.width = W;
+        motionBlurCanvas.height = H;
+        motionBlurHasFrame = false;
+      }
+      if (motionBlurHasFrame) {
+        ctx.save();
+        ctx.globalAlpha = boardGraphics.motionBlur === "strong" ? 0.56 : 0.30;
+        ctx.drawImage(motionBlurCanvas, 0, 0);
+        ctx.restore();
+      }
+      motionBlurCtx.clearRect(0, 0, W, H);
+      motionBlurCtx.drawImage(ctx.canvas, 0, 0);
+      motionBlurHasFrame = true;
+    }
+  } else if (!compact && motionBlurHasFrame) {
+    motionBlurHasFrame = false;
+    if (motionBlurCtx && motionBlurCanvas) {
+      motionBlurCtx.clearRect(0, 0, motionBlurCanvas.width, motionBlurCanvas.height);
+    }
+  }
 }

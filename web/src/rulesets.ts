@@ -92,12 +92,14 @@ function makeRegularRulesets(): Record<string, Ruleset> {
 
 const modernWithApm = structuredClone(standardModern as unknown as Ruleset);
 modernWithApm.hud_stats = ["time", "lines", "apm", "pps", "b2b", "combo"];
+const hypermodernWithApm = structuredClone(hypermodern as unknown as Ruleset);
+hypermodernWithApm.hud_stats = ["time", "lines", "apm", "pps", "b2b", "combo"];
 const tlWithApm = structuredClone(tetraLeagueS2 as unknown as Ruleset);
 tlWithApm.hud_stats = ["time", "lines", "apm", "pps", "b2b", "combo"];
 
 export const BUILTIN_RULESETS: Record<string, Ruleset> = {
   "standard-modern": modernWithApm,
-  "hypermodern": hypermodern as unknown as Ruleset,
+  "hypermodern": hypermodernWithApm,
   "tetra-league-s2": tlWithApm,
   ...makeRegularRulesets(),
   "classic-heavy": classicHeavy as unknown as Ruleset,
@@ -242,7 +244,7 @@ export function describeRulesetDiff(rs: Ruleset): string {
   return diffs.length > 0 ? diffs.join(" · ") : "Standard Modern rules";
 }
 
-function makeCheeseRows(width: number, rows: number, seedNum: number): string[] {
+export function makeCheeseRows(width: number, rows: number, seedNum: number): string[] {
   const out: string[] = [];
   let s = seedNum >>> 0;
   let lastHole = -1;
@@ -266,10 +268,6 @@ export async function buildSoloModeConfig(mode: SoloModeId): Promise<{
 }> {
   if (BUILTIN_RULESETS[mode]) {
     const rs = structuredClone(BUILTIN_RULESETS[mode]);
-    // Enforced handling is multiplayer-only (not enforced in Singleplayer Guideline Classic!)
-    if (mode === "guideline-classic" && rs.mechanics) {
-      rs.mechanics.enforce_handling = false;
-    }
     return { ruleset: rs, label: rs.name };
   }
 
@@ -289,13 +287,23 @@ export async function buildSoloModeConfig(mode: SoloModeId): Promise<{
     }
     case "cheese-20": {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
-      rs.name = "Cheese Dig (10L)";
+      rs.name = "Cheese Dig (100L)";
       rs.combat.garbage_messiness = 100;
-      rs.win_condition = { type: "cheese_race", target_garbage_lines: 10 };
+      rs.win_condition = { type: "cheese_race", target_garbage_lines: 100 };
       return {
         ruleset: rs,
         scenario: { initial_board: makeCheeseRows(10, 10, Date.now() & 0xffff) },
-        label: "Cheese Dig (10L)",
+        label: "Cheese Dig (100L)",
+      };
+    }
+    case "efficiency-run": {
+      const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
+      rs.name = "Efficiency Run (240P · 60 APM)";
+      rs.win_condition = { type: "survival" };
+      rs.hud_stats = ["time", "attack", "pieces", "apm", "pps", "b2b"];
+      return {
+        ruleset: rs,
+        label: "Efficiency Run (240 Pieces)",
       };
     }
     case "master-20g": {

@@ -67,54 +67,570 @@ export class MenuReworkController {
     if (!ctx) return;
     const w = cv.width;
     const h = cv.height;
+    const t = frame * 0.08;
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = "rgba(8, 8, 12, 0.72)";
+    ctx.fillStyle = "rgba(8, 10, 15, 0.85)";
     ctx.fillRect(0, 0, w, h);
 
-    // Draw signature visual motif per mechanic family
-    if (modeId.includes("mobius") || modeId.includes("cylinder")) {
-      const px = ((frame * 1.4) % (w + 16)) - 8;
-      ctx.fillStyle = "#38bdf8";
-      ctx.fillRect(px, 14, 12, 6);
-      if (px + 12 > w) ctx.fillRect(px - w, 14, 12, 6);
-      ctx.strokeStyle = "rgba(56,189,248,0.5)";
-      ctx.strokeRect(1, 1, w - 2, h - 2);
-    } else if (modeId.includes("nexus")) {
-      for (let i = 0; i < 16; i++) {
-        const gx = 12 + (i % 4) * 8;
-        const gy = 3 + Math.floor(i / 4) * 8;
-        const on = ((i + Math.floor(frame / 12)) % 5) === 0;
-        ctx.fillStyle = on ? "#38bdf8" : "rgba(255,255,255,0.12)";
-        ctx.fillRect(gx, gy, 6, 6);
+    switch (modeId) {
+      case "free-play": {
+        // Sandbox grid + painting brush placing colored cells
+        ctx.strokeStyle = "rgba(255,255,255,0.1)";
+        for (let x = 8; x < w; x += 8) {
+          ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+        }
+        for (let y = 8; y < h; y += 8) {
+          ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+        }
+        const cells = [[1, 3, "#00f0f0"], [2, 3, "#00f0f0"], [3, 2, "#a000f0"], [4, 3, "#f0a000"], [5, 2, "#00f000"]] as const;
+        const vis = 2 + (Math.floor(frame / 14) % cells.length);
+        for (let i = 0; i < Math.min(vis, cells.length); i++) {
+          ctx.fillStyle = cells[i][2];
+          ctx.fillRect(cells[i][0] * 8 + 1, cells[i][1] * 8 + 1, 6, 6);
+        }
+        // Cursor sparkle
+        const cur = cells[Math.min(vis - 1, cells.length - 1)];
+        ctx.strokeStyle = "#ffffff";
+        ctx.strokeRect(cur[0] * 8, cur[1] * 8, 8, 8);
+        break;
       }
-    } else if (modeId.includes("lava") || modeId.includes("ceiling")) {
-      const drop = 4 + ((frame * 0.25) % 14);
-      ctx.fillStyle = "rgba(239,68,68,0.65)";
-      ctx.fillRect(0, 0, w, drop);
-      ctx.fillStyle = "#f8fafc";
-      ctx.fillRect(20, 24, 16, 6);
-    } else if (modeId.includes("chrono")) {
-      ctx.strokeStyle = "#a855f7";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(6, 18);
-      ctx.lineTo(26, 18);
-      ctx.lineTo(48, 8);
-      ctx.moveTo(26, 18);
-      ctx.lineTo(48, 28);
-      ctx.stroke();
-      const dotX = 6 + ((frame * 1.1) % 42);
-      ctx.fillStyle = "#e9d5ff";
-      ctx.fillRect(dotX, dotX < 26 ? 16 : 6 + (dotX - 26) * 0.1, 4, 4);
-    } else {
-      // Classic / physics / combat stack bars
-      for (let c = 0; c < 7; c++) {
-        const bh = 6 + ((c * 7 + Math.floor(frame / 18)) % 18);
-        ctx.fillStyle = PIECE_COLORS[c % PIECE_COLORS.length];
-        ctx.globalAlpha = 0.78;
-        ctx.fillRect(4 + c * 7, h - bh, 5, bh);
+      case "sprint-40": {
+        // Speedrun 40L cyan progress bar + streaking speed lines
+        ctx.fillStyle = "#38bdf8";
+        const pct = ((frame * 1.3) % 44) / 44;
+        ctx.fillRect(6, 22, 44 * pct, 6);
+        ctx.strokeStyle = "rgba(56,189,248,0.5)";
+        ctx.strokeRect(6, 22, 44, 6);
+        ctx.fillStyle = "#e0f2fe";
+        ctx.font = "bold 10px monospace";
+        ctx.fillText("40L", 18, 15);
+        for (let i = 0; i < 3; i++) {
+          const sx = (frame * 2.5 + i * 19) % w;
+          ctx.fillStyle = "rgba(56,189,248,0.45)";
+          ctx.fillRect(sx, 4 + i * 4, 8, 1.5);
+        }
+        break;
       }
-      ctx.globalAlpha = 1;
+      case "blitz-2m": {
+        // Glowing 2:00 amber stopwatch ring + score burst
+        ctx.strokeStyle = "rgba(250,204,21,0.25)";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.arc(28, 19, 12, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = "#facc15";
+        const sweep = ((frame * 0.06) % (Math.PI * 2));
+        ctx.beginPath(); ctx.arc(28, 19, 12, -Math.PI / 2, -Math.PI / 2 + sweep); ctx.stroke();
+        ctx.fillStyle = "#fef08a";
+        ctx.font = "bold 8px monospace";
+        ctx.fillText("2M", 22, 22);
+        ctx.lineWidth = 1;
+        break;
+      }
+      case "cheese-20": {
+        // Regenerating 100L Swiss-cheese garbage rows with staggered holes
+        const holes = [2, 6, 1, 4, 7, 3];
+        const shift = Math.floor(frame / 18) % holes.length;
+        for (let r = 0; r < 5; r++) {
+          const hole = holes[(r + shift) % holes.length];
+          for (let c = 0; c < 8; c++) {
+            if (c === hole) continue;
+            ctx.fillStyle = r === 0 ? "#fbbf24" : "#94a3b8";
+            ctx.fillRect(4 + c * 6, h - 6 - r * 5, 5, 4);
+          }
+        }
+        // Downstack arrow
+        ctx.fillStyle = "#facc15";
+        const ay = 3 + (frame % 16) * 0.3;
+        ctx.fillRect(26, ay, 4, 5);
+        break;
+      }
+      case "efficiency-run": {
+        // Assassin crimson crosshair + rising APP efficiency meter
+        ctx.strokeStyle = "#f43f5e";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.arc(17, 18, 9, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(17, 6); ctx.lineTo(17, 30); ctx.moveTo(5, 18); ctx.lineTo(29, 18); ctx.stroke();
+        const barH = 8 + ((Math.sin(t) + 1) * 9);
+        ctx.fillStyle = "#38bdf8";
+        ctx.fillRect(35, h - 5 - barH, 6, barH);
+        ctx.fillStyle = "#fb7185";
+        ctx.fillRect(44, h - 5 - barH * 0.75, 6, barH * 0.75);
+        ctx.lineWidth = 1;
+        break;
+      }
+      case "marathon-endurance": {
+        // 150L escalating gravity curve stairs
+        for (let i = 0; i < 6; i++) {
+          const bh = 4 + i * 4;
+          const active = (Math.floor(frame / 10) % 6) === i;
+          ctx.fillStyle = active ? "#38bdf8" : "rgba(56,189,248,0.45)";
+          ctx.fillRect(5 + i * 8, h - 4 - bh, 6, bh);
+        }
+        break;
+      }
+      case "master-20g": {
+        // Instant 20G vertical laser drop streaks
+        for (let i = 0; i < 4; i++) {
+          const col = 7 + i * 12;
+          const active = (Math.floor(frame / 8) % 4) === i;
+          ctx.fillStyle = active ? "rgba(239,68,68,0.75)" : "rgba(239,68,68,0.2)";
+          ctx.fillRect(col, 2, 6, h - 8);
+          ctx.fillStyle = active ? "#ffffff" : "#ef4444";
+          ctx.fillRect(col, h - 8, 6, 6);
+        }
+        break;
+      }
+      case "guideline-classic": {
+        // Pure classic SRS T-piece fitting into a T-slot
+        ctx.fillStyle = "#475569";
+        ctx.fillRect(8, 22, 14, 10);
+        ctx.fillRect(34, 22, 14, 10);
+        ctx.fillRect(8, 16, 10, 6);
+        const dropY = 4 + ((frame * 0.5) % 14);
+        ctx.fillStyle = "#a855f7";
+        ctx.fillRect(22, dropY, 12, 5);
+        ctx.fillRect(26, dropY + 5, 4, 5);
+        break;
+      }
+      case "tgm-arcade": {
+        // Retro CRT scanlines + golden GM badge
+        ctx.fillStyle = "rgba(250,204,21,0.14)";
+        for (let y = 2; y < h; y += 4) ctx.fillRect(0, y, w, 1);
+        ctx.strokeStyle = "#facc15";
+        ctx.strokeRect(10, 7, 36, 22);
+        ctx.fillStyle = "#facc15";
+        ctx.font = "bold 11px monospace";
+        ctx.fillText("GM", 21, 22);
+        break;
+      }
+      case "altrs-ospin": {
+        // Golden O-piece morphing/spinning into T/I
+        const phase = Math.floor(frame / 18) % 3;
+        ctx.fillStyle = "#facc15";
+        if (phase === 0) ctx.fillRect(21, 11, 14, 14);
+        else if (phase === 1) { ctx.fillRect(14, 16, 28, 6); }
+        else { ctx.fillRect(19, 17, 18, 6); ctx.fillRect(25, 11, 6, 6); }
+        ctx.strokeStyle = "rgba(250,204,21,0.5)";
+        ctx.beginPath(); ctx.arc(28, 18, 14, t, t + Math.PI * 1.2); ctx.stroke();
+        break;
+      }
+      case "no-ghost-pro": {
+        // Piece falling with dashed/crossed ghost outline
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillRect(20, 4 + ((frame * 0.6) % 12), 16, 5);
+        ctx.strokeStyle = "rgba(239,68,68,0.6)";
+        ctx.setLineDash([2, 2]);
+        ctx.strokeRect(20, 26, 16, 5);
+        ctx.setLineDash([]);
+        break;
+      }
+      case "quickdraw-modern": {
+        // Crisp lightning bolt speed icon
+        ctx.fillStyle = "#38bdf8";
+        ctx.beginPath();
+        ctx.moveTo(31, 4); ctx.lineTo(18, 19); ctx.lineTo(27, 19);
+        ctx.lineTo(23, 32); ctx.lineTo(38, 16); ctx.lineTo(29, 16);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case "combo-lite": {
+        // Clean capped low combo bars
+        for (let i = 0; i < 5; i++) {
+          const bh = Math.min(14, 5 + i * 3);
+          ctx.fillStyle = "#22d3ee";
+          ctx.fillRect(6 + i * 9, h - 4 - bh, 7, bh);
+        }
+        ctx.strokeStyle = "#facc15";
+        ctx.beginPath(); ctx.moveTo(4, h - 19); ctx.lineTo(w - 4, h - 19); ctx.stroke();
+        break;
+      }
+      case "four-wide": {
+        // Iconic 4-column center well with solid outer walls
+        ctx.fillStyle = "#334155";
+        ctx.fillRect(4, 4, 14, 28);
+        ctx.fillRect(38, 4, 14, 28);
+        for (let r = 0; r < 3; r++) {
+          ctx.fillStyle = PIECE_COLORS[(r + Math.floor(frame / 12)) % 7];
+          ctx.fillRect(20, 26 - r * 5, 16, 4);
+        }
+        break;
+      }
+      case "sculptor": {
+        // Glowing pyramid target silhouette
+        ctx.strokeStyle = "#38bdf8";
+        ctx.strokeRect(14, 24, 28, 6);
+        ctx.strokeRect(20, 18, 16, 6);
+        ctx.strokeRect(25, 12, 6, 6);
+        ctx.fillStyle = "rgba(56,189,248,0.45)";
+        ctx.fillRect(15, 25, 26, 4);
+        if ((Math.floor(frame / 15) % 2) === 0) ctx.fillRect(21, 19, 14, 4);
+        break;
+      }
+      case "zero-rot-sculptor": {
+        // Crossed-out rotation circle
+        ctx.strokeStyle = "#94a3b8";
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(28, 18, 10, 0.4, Math.PI * 1.8); ctx.stroke();
+        ctx.strokeStyle = "#ef4444";
+        ctx.beginPath(); ctx.moveTo(16, 6); ctx.lineTo(40, 30); ctx.stroke();
+        ctx.lineWidth = 1;
+        break;
+      }
+      case "arrangement-rush": {
+        // Glowing 3x2 pattern tiles lighting up in sequence
+        const idx = Math.floor(frame / 10) % 6;
+        for (let i = 0; i < 6; i++) {
+          ctx.fillStyle = i <= idx ? "#38bdf8" : "rgba(255,255,255,0.12)";
+          ctx.fillRect(12 + (i % 3) * 12, 8 + Math.floor(i / 3) * 12, 9, 9);
+        }
+        break;
+      }
+      case "blueprint-forge": {
+        // Colored blueprint schematic grid
+        ctx.fillStyle = "rgba(30,58,138,0.65)";
+        ctx.fillRect(4, 4, w - 8, h - 8);
+        ctx.fillStyle = "#00f0f0"; ctx.fillRect(10, 22, 16, 4);
+        ctx.fillStyle = "#a000f0"; ctx.fillRect(28, 18, 12, 4); ctx.fillRect(32, 14, 4, 4);
+        ctx.fillStyle = "#f0a000"; ctx.fillRect(14, 14, 8, 4);
+        break;
+      }
+      case "reverse-brain": {
+        // Left/Right mirrored flip arrows
+        const flip = (Math.floor(frame / 20) % 2) === 0;
+        ctx.fillStyle = flip ? "#f43f5e" : "#38bdf8";
+        ctx.font = "bold 14px monospace";
+        ctx.fillText(flip ? "⇄" : "⇆", 22, 23);
+        break;
+      }
+      case "tetra-league-s2": {
+        // Competitive TL S2 emblem + purple B2B Surge bar
+        ctx.fillStyle = "#a855f7";
+        ctx.fillRect(8, 25, 40 * (0.4 + 0.6 * ((Math.sin(t) + 1) * 0.5)), 4);
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "bold 10px monospace";
+        ctx.fillText("S2", 21, 18);
+        ctx.strokeStyle = "#a855f7";
+        ctx.strokeRect(14, 6, 28, 16);
+        break;
+      }
+      case "armored-siege": {
+        // 2-hit metallic silver armored shield rows
+        for (let r = 0; r < 3; r++) {
+          ctx.fillStyle = "#cbd5e1";
+          ctx.fillRect(6, 12 + r * 7, 44, 5);
+          ctx.fillStyle = "#334155";
+          ctx.fillRect(24, 12 + r * 7, 6, 5);
+        }
+        break;
+      }
+      case "adrenaline-duel": {
+        // Red ECG heartbeat pulse line
+        ctx.strokeStyle = "#ef4444";
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(4, 20); ctx.lineTo(16, 20); ctx.lineTo(21, 8);
+        ctx.lineTo(27, 29); ctx.lineTo(33, 14); ctx.lineTo(38, 20); ctx.lineTo(52, 20);
+        ctx.stroke();
+        ctx.lineWidth = 1;
+        break;
+      }
+      case "vampire-surge": {
+        // Crimson heal drain rising from garbage
+        ctx.fillStyle = "#64748b";
+        ctx.fillRect(6, 24, 44, 8);
+        ctx.fillStyle = "#f43f5e";
+        const hy = 22 - ((frame * 0.4) % 14);
+        ctx.fillRect(18, hy, 4, 4); ctx.fillRect(34, hy + 2, 4, 4);
+        ctx.fillRect(26, hy - 3, 4, 4);
+        break;
+      }
+      case "hazard-gauntlet": {
+        // 5 distinct colored hazard garbage rows
+        const cols = ["#38bdf8", "#f97316", "#facc15", "#64748b", "#a855f7"];
+        for (let i = 0; i < 5; i++) {
+          ctx.fillStyle = cols[i];
+          ctx.fillRect(6, 6 + i * 5, 44, 4);
+        }
+        break;
+      }
+      case "survival-drip": {
+        // Steady rising 2-hole drip waves
+        const rise = (frame * 0.25) % 10;
+        ctx.fillStyle = "#94a3b8";
+        ctx.fillRect(4, h - 10 - rise, 14, 8);
+        ctx.fillRect(24, h - 10 - rise, 10, 8);
+        ctx.fillRect(40, h - 10 - rise, 12, 8);
+        break;
+      }
+      case "grid-run": {
+        // 3 roguelike draft perk cards
+        const hi = Math.floor(frame / 16) % 3;
+        for (let i = 0; i < 3; i++) {
+          ctx.fillStyle = i === hi ? "#38bdf8" : "rgba(148,163,184,0.35)";
+          ctx.fillRect(7 + i * 15, i === hi ? 6 : 10, 12, 20);
+        }
+        break;
+      }
+      case "kriegsspiel-ghost": {
+        // EW radar sweep + ghost blocks
+        ctx.strokeStyle = "#22c55e";
+        ctx.beginPath(); ctx.arc(28, 18, 12, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(28, 18);
+        ctx.lineTo(28 + Math.cos(t) * 12, 18 + Math.sin(t) * 12); ctx.stroke();
+        break;
+      }
+      case "phantom-invisible": {
+        // Fading ghost blocks
+        const alpha = 0.15 + 0.7 * Math.abs(Math.sin(t * 0.7));
+        ctx.fillStyle = `rgba(226,232,240,${alpha.toFixed(2)})`;
+        ctx.fillRect(10, 22, 12, 8); ctx.fillRect(24, 16, 12, 14); ctx.fillRect(38, 20, 10, 10);
+        break;
+      }
+      case "singularity-cascade": {
+        // Overhang cantilever island tipping over purple singularity
+        ctx.fillStyle = "#7e22ce";
+        ctx.beginPath(); ctx.arc(28, 30, 7, 0, Math.PI * 2); ctx.fill();
+        ctx.save();
+        ctx.translate(28, 18);
+        ctx.rotate(Math.sin(t) * 0.45);
+        ctx.fillStyle = "#38bdf8";
+        ctx.fillRect(-14, -4, 28, 6);
+        ctx.restore();
+        break;
+      }
+      case "cascade-bombs": {
+        // Glowing red bomb detonating 3x3 blast
+        ctx.fillStyle = "#ef4444";
+        ctx.beginPath(); ctx.arc(28, 20, 6, 0, Math.PI * 2); ctx.fill();
+        const r = 7 + ((frame * 0.5) % 10);
+        ctx.strokeStyle = "rgba(250,204,21,0.75)";
+        ctx.beginPath(); ctx.arc(28, 20, r, 0, Math.PI * 2); ctx.stroke();
+        break;
+      }
+      case "circuit-railgun": {
+        // Left-to-right electric conduit railgun beam
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(2, 18); ctx.lineTo(16, 12); ctx.lineTo(28, 24); ctx.lineTo(42, 14); ctx.lineTo(54, 18);
+        ctx.stroke();
+        ctx.lineWidth = 1;
+        break;
+      }
+      case "earthquake-shift": {
+        // Horizontal shifting tectonic rows
+        const dx = Math.round(Math.sin(t * 1.4) * 5);
+        ctx.fillStyle = "#f97316";
+        ctx.fillRect(10 + dx, 10, 34, 5);
+        ctx.fillStyle = "#fb923c";
+        ctx.fillRect(10 - dx, 18, 34, 5);
+        ctx.fillStyle = "#fdba74";
+        ctx.fillRect(10 + dx, 26, 34, 5);
+        break;
+      }
+      case "ice-finesse": {
+        // Slippery ice floor + sliding cyan block
+        ctx.fillStyle = "#7dd3fc";
+        ctx.fillRect(4, 28, 48, 4);
+        const sx = 8 + ((Math.sin(t) + 1) * 16);
+        ctx.fillStyle = "#e0f2fe";
+        ctx.fillRect(sx, 20, 10, 7);
+        break;
+      }
+      case "gravity-pulse": {
+        // Oscillating 0G / 20G block pulse
+        const py = 5 + ((Math.sin(t * 1.2) + 1) * 10);
+        ctx.fillStyle = py > 18 ? "#ef4444" : "#38bdf8";
+        ctx.fillRect(22, py, 12, 8);
+        ctx.strokeStyle = "rgba(255,255,255,0.25)";
+        ctx.strokeRect(18, 4, 20, 28);
+        break;
+      }
+      case "chaos-decay": {
+        // Dissolving crumbling pixel blocks
+        for (let i = 0; i < 12; i++) {
+          const on = ((i * 7 + Math.floor(frame / 8)) % 3) !== 0;
+          if (!on) continue;
+          ctx.fillStyle = i % 2 === 0 ? "#a855f7" : "#f43f5e";
+          ctx.fillRect(8 + (i % 6) * 7, 14 + Math.floor(i / 6) * 9, 5, 5);
+        }
+        break;
+      }
+      case "pentomino-chaos": {
+        // 5-cell plus (+) pentomino
+        ctx.fillStyle = "#22c55e";
+        ctx.fillRect(24, 6, 8, 24);
+        ctx.fillRect(16, 14, 24, 8);
+        break;
+      }
+      case "randomizer-chaos": {
+        // Chaotic "?" randomizer icon
+        ctx.fillStyle = PIECE_COLORS[Math.floor(frame / 10) % 7];
+        ctx.font = "bold 20px monospace";
+        ctx.fillText("?", 22, 25);
+        break;
+      }
+      case "daily-mutator": {
+        // Calendar tile with golden daily star
+        ctx.strokeStyle = "#facc15";
+        ctx.strokeRect(13, 6, 30, 24);
+        ctx.fillStyle = "#facc15";
+        ctx.fillRect(13, 6, 30, 6);
+        ctx.font = "bold 11px monospace";
+        ctx.fillText("★", 23, 25);
+        break;
+      }
+      case "cylinder-wrap": {
+        // Seamless horizontal wrap-around piece
+        const px = ((frame * 1.4) % (w + 14)) - 7;
+        ctx.fillStyle = "#38bdf8";
+        ctx.fillRect(px, 14, 14, 7);
+        if (px + 14 > w) ctx.fillRect(px - w, 14, 14, 7);
+        ctx.strokeStyle = "rgba(56,189,248,0.5)";
+        ctx.strokeRect(1, 1, w - 2, h - 2);
+        break;
+      }
+      case "mobius-circuit": {
+        // Möbius edge wrap + electric railgun spark
+        const px = ((frame * 1.5) % (w + 12)) - 6;
+        ctx.fillStyle = "#c084fc";
+        ctx.fillRect(px, px > w * 0.5 ? 19 : 11, 12, 6);
+        ctx.strokeStyle = "#38bdf8";
+        ctx.beginPath(); ctx.moveTo(2, 18); ctx.lineTo(54, 18); ctx.stroke();
+        break;
+      }
+      case "mobius-cross": {
+        // Dual-axis horizontal + vertical cross-well clear
+        ctx.fillStyle = "rgba(56,189,248,0.55)";
+        ctx.fillRect(4, 15, 48, 6);
+        ctx.fillStyle = "rgba(168,85,247,0.55)";
+        ctx.fillRect(25, 3, 6, 30);
+        break;
+      }
+      case "nexus-architect": {
+        // 4x4 Nexus micro-well matrix
+        for (let i = 0; i < 16; i++) {
+          const gx = 12 + (i % 4) * 8;
+          const gy = 3 + Math.floor(i / 4) * 8;
+          const on = ((i + Math.floor(frame / 10)) % 5) === 0;
+          ctx.fillStyle = on ? "#38bdf8" : "rgba(255,255,255,0.14)";
+          ctx.fillRect(gx, gy, 6, 6);
+        }
+        break;
+      }
+      case "twin-wells": {
+        // Indestructible center wall splitting two wells
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillRect(26, 3, 4, 30);
+        ctx.fillStyle = "#00f0f0"; ctx.fillRect(8, 22, 14, 10);
+        ctx.fillStyle = "#f0a000"; ctx.fillRect(34, 18, 14, 14);
+        break;
+      }
+      case "glass-ceiling": {
+        // High-altitude glass line with 2x glow above
+        ctx.fillStyle = "rgba(56,189,248,0.22)";
+        ctx.fillRect(4, 4, 48, 14);
+        ctx.fillStyle = "#bae6fd";
+        ctx.fillRect(4, 18, 48, 2);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 9px monospace";
+        ctx.fillText("2×", 22, 14);
+        break;
+      }
+      case "lava-squeeze": {
+        // Descending molten lava roof
+        const drop = 4 + ((frame * 0.25) % 14);
+        ctx.fillStyle = "rgba(239,68,68,0.75)";
+        ctx.fillRect(0, 0, w, drop);
+        ctx.fillStyle = "#facc15";
+        ctx.fillRect(0, drop - 2, w, 2);
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillRect(20, 26, 16, 6);
+        break;
+      }
+      case "chrono-gauntlet":
+      case "chrono-fork": {
+        // Branching purple multiverse timeline fork
+        ctx.strokeStyle = "#a855f7";
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(6, 18); ctx.lineTo(26, 18); ctx.lineTo(48, 8);
+        ctx.moveTo(26, 18); ctx.lineTo(48, 28);
+        ctx.stroke();
+        const dotX = 6 + ((frame * 1.1) % 42);
+        ctx.fillStyle = "#e9d5ff";
+        ctx.fillRect(dotX, dotX < 26 ? 16 : 6 + (dotX - 26) * 0.1, 4, 4);
+        ctx.lineWidth = 1;
+        break;
+      }
+      case "rhythm-pulse": {
+        // BPM audio equalizer bars
+        for (let i = 0; i < 6; i++) {
+          const bh = 6 + Math.abs(Math.sin(t + i * 0.9)) * 20;
+          ctx.fillStyle = i % 2 === 0 ? "#ec4899" : "#38bdf8";
+          ctx.fillRect(6 + i * 8, h - 4 - bh, 5, bh);
+        }
+        break;
+      }
+      case "instant-lock-blitz": {
+        // 0-tick yellow impact flash
+        ctx.fillStyle = "#facc15";
+        ctx.fillRect(16, 25, 24, 6);
+        ctx.fillStyle = (Math.floor(frame / 8) % 2) === 0 ? "#ffffff" : "rgba(250,204,21,0.35)";
+        ctx.fillRect(10, 23, 36, 2);
+        break;
+      }
+      case "lock-shrink": {
+        // Shrinking lock-delay bar
+        const bw = Math.max(4, 44 - ((frame * 0.8) % 42));
+        ctx.strokeStyle = "rgba(255,255,255,0.25)";
+        ctx.strokeRect(6, 15, 44, 6);
+        ctx.fillStyle = bw < 14 ? "#ef4444" : "#38bdf8";
+        ctx.fillRect(6, 15, bw, 6);
+        break;
+      }
+      case "market-blitz": {
+        // Green/red stock market ticker line
+        ctx.strokeStyle = "#22c55e";
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(4, 28); ctx.lineTo(15, 22); ctx.lineTo(24, 25); ctx.lineTo(36, 12); ctx.lineTo(50, 7);
+        ctx.stroke();
+        ctx.lineWidth = 1;
+        break;
+      }
+      case "darwin-endless": {
+        // DNA double-helix + cross
+        for (let i = 0; i < 6; i++) {
+          const x = 8 + i * 8;
+          const y1 = 18 + Math.sin(t + i * 0.9) * 9;
+          const y2 = 18 - Math.sin(t + i * 0.9) * 9;
+          ctx.fillStyle = "#22c55e"; ctx.fillRect(x, y1, 3, 3);
+          ctx.fillStyle = "#38bdf8"; ctx.fillRect(x, y2, 3, 3);
+        }
+        break;
+      }
+      case "market-nexus": {
+        // Left: stock ticker, Right: 2x2 Nexus grid
+        ctx.strokeStyle = "#22c55e";
+        ctx.beginPath(); ctx.moveTo(4, 26); ctx.lineTo(14, 16); ctx.lineTo(24, 10); ctx.stroke();
+        for (let i = 0; i < 4; i++) {
+          ctx.fillStyle = i === (Math.floor(frame / 10) % 4) ? "#38bdf8" : "rgba(56,189,248,0.28)";
+          ctx.fillRect(32 + (i % 2) * 9, 10 + Math.floor(i / 2) * 9, 7, 7);
+        }
+        break;
+      }
+      default: {
+        // Custom / fallback stack bars
+        for (let c = 0; c < 7; c++) {
+          const bh = 6 + ((c * 7 + Math.floor(frame / 18)) % 18);
+          ctx.fillStyle = PIECE_COLORS[c % PIECE_COLORS.length];
+          ctx.globalAlpha = 0.78;
+          ctx.fillRect(4 + c * 7, h - bh, 5, bh);
+        }
+        ctx.globalAlpha = 1;
+        break;
+      }
     }
   }
 

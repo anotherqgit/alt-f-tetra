@@ -41,11 +41,26 @@ export class RollbackTimeline {
   ): { game: WasmGame; rolledBack: boolean; evJson: string } {
     // Sender reports 1-based `game.tick()` after stepping; normalize to 0-based step index
     const safeTick = Math.max(0, Math.floor(tick) - 1);
+    const safeGarb = Math.max(0, Math.min(24, Math.floor(garbageQueued)));
     const prevBits = this.confirmedInputs.get(safeTick);
     const prevGarb = this.confirmedGarbage.get(safeTick) ?? 0;
+
+    // Ignore exact duplicate packets for already-simulated ticks
+    if (safeTick < this.latestSimTick && prevBits === bits && prevGarb === safeGarb) {
+      return { game: currentGame, rolledBack: false, evJson: "[]" };
+    }
+
+    // Guard against corrupted/runaway future ticks freezing the main thread
+    const MAX_GAP_TICKS = 600;
+    if (safeTick - this.latestSimTick > MAX_GAP_TICKS) {
+      return { game: currentGame, rolledBack: false, evJson: "[]" };
+    }
+
     this.confirmedInputs.set(safeTick, bits);
-    if (garbageQueued > 0) {
-      this.confirmedGarbage.set(safeTick, prevGarb + garbageQueued);
+    if (safeGarb > 0) {
+      this.confirmedGarbage.set(safeTick, safeGarb);
+    } else if (this.confirmedGarbage.has(safeTick)) {
+      this.confirmedGarbage.delete(safeTick);
     }
 
     if (safeTick >= this.latestSimTick) {
@@ -56,41 +71,40 @@ export class RollbackTimeline {
         currentGame.step(this.confirmedInputs.get(this.latestSimTick) ?? 0);
         this.latestSimTick++;
       }
-      if (garbageQueued > 0) currentGame.queue_garbage(garbageQueued);
+      if (safeGarb > 0) currentGame.queue_garbage(safeGarb);
       const evJson = currentGame.step(bits);
       this.latestSimTick = safeTick + 1;
       return { game: currentGame, rolledBack: false, evJson };
     }
 
     // Late/mismatched input for a past tick -> O(k) deterministic StateDag rollback!
-    if (prevBits === bits && garbageQueued === 0) {
-      return { game: currentGame, rolledBack: false, evJson: "[]" };
-    }
     const framesRolledBack = this.latestSimTick - safeTick;
     this.totalRollbacks++;
 
     // Engine #2: Attempt O(k) StateDag ring-buffer rollback directly inside WasmGame
     const restoredTick = Number(currentGame.rollback_to_tick(BigInt(safeTick)));
     if (restoredTick >= 0 && restoredTick <= safeTick) {
-      let lastEv = "[]";
+      let targetEv = "[]";
       for (let t = restoredTick; t < this.latestSimTick; t++) {
         const g = this.confirmedGarbage.get(t) ?? 0;
         if (g > 0) currentGame.queue_garbage(g);
         const b = this.confirmedInputs.get(t) ?? 0;
-        lastEv = currentGame.step(b);
+        const ev = currentGame.step(b);
+        if (t === safeTick) targetEv = ev;
       }
       eventBus.emit("mp:rollback", { pubkey: this.pubkey, framesRolledBack });
-      return { game: currentGame, rolledBack: true, evJson: lastEv };
+      return { game: currentGame, rolledBack: true, evJson: targetEv };
     }
 
     // Fallback when rollback exceeds the 256-tick ring buffer: full deterministic replay
     const fresh = new WasmGame(this.rulesetJson, this.seedHex);
-    let lastEv = "[]";
+    let targetEv = "[]";
     for (let t = 0; t < this.latestSimTick; t++) {
       const g = this.confirmedGarbage.get(t) ?? 0;
       if (g > 0) fresh.queue_garbage(g);
       const b = this.confirmedInputs.get(t) ?? 0;
-      lastEv = fresh.step(b);
+      const ev = fresh.step(b);
+      if (t === safeTick) targetEv = ev;
     }
     try {
       currentGame.free();
@@ -98,6 +112,6 @@ export class RollbackTimeline {
       // ignore if already freed
     }
     eventBus.emit("mp:rollback", { pubkey: this.pubkey, framesRolledBack });
-    return { game: fresh, rolledBack: true, evJson: lastEv };
+    return { game: fresh, rolledBack: true, evJson: targetEv };
   }
 }
