@@ -269,7 +269,7 @@ body.has-custom-bg {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.15s ease;
-  z-index: 30;
+  z-index: 950;
 }
 
 .hold-esc-bar.visible {
@@ -2028,7 +2028,7 @@ summary {
 .touch-controls-layer {
   position: fixed;
   inset: 0;
-  z-index: 45;
+  z-index: var(--z-touch, 920);
   pointer-events: none;
   touch-action: none;
   user-select: none;
@@ -2065,6 +2065,11 @@ summary {
   transform: translate(-50%, -50%) scale(0.92);
 }
 
+.touch-btn.holding {
+  border-color: #f87171;
+  box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.45), 0 4px 16px rgba(0, 0, 0, 0.5);
+}
+
 .touch-edit-bar {
   position: fixed;
   top: 14px;
@@ -2097,19 +2102,7 @@ summary {
   border: 1px solid var(--border);
 }
 
-.painter-grid {
-  display: grid;
-  grid-template-columns: repeat(10, 18px);
-  grid-template-rows: repeat(12, 18px);
-  gap: 1px;
-}
-
-.painter-cell {
-  width: 18px;
-  height: 18px;
-}
-
-@media (max-width: 980px) {
+@media (max-width: 1140px) {
   .puzzle-obj-panel {
     position: static;
     transform: none;
@@ -2138,7 +2131,14 @@ summary {
 .menu-card:focus-visible,
 .mode-card:focus-visible,
 .btn:focus-visible,
-.fh-btn:focus-visible {
+.fh-btn:focus-visible,
+.sector-tab:focus-visible,
+.region-node-btn:focus-visible,
+.tower-mod-btn:focus-visible,
+.bot-scan-row:focus-visible,
+.cmd-item:focus-visible,
+summary:focus-visible,
+input[type="checkbox"]:focus-visible {
   outline: 2px solid var(--white);
   outline-offset: 2px;
 }
@@ -2147,7 +2147,7 @@ summary {
   position: fixed;
   top: 52px;
   right: 18px;
-  z-index: 9999;
+  z-index: var(--z-toast, 1350);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2466,7 +2466,9 @@ input[type="number"]:focus {
 body.frontier-tunnel-vision .boss-strip,
 body.frontier-tunnel-vision .frontier-hud-strip,
 body.frontier-tunnel-vision .mp-score-banner,
-body.frontier-tunnel-vision .play-side-panel {
+body.frontier-tunnel-vision .play-side-panel,
+body.frontier-tunnel-vision #freeplay-tools,
+body.frontier-tunnel-vision .puzzle-obj-panel {
   opacity: 0.32;
   transition: opacity 0.2s ease;
 }

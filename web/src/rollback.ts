@@ -20,6 +20,17 @@ export class RollbackTimeline {
     private seedHex: string
   ) {}
 
+  private pruneOldHistory(currentTick: number): void {
+    const minTick = currentTick - 600;
+    if (minTick <= 0) return;
+    for (const k of this.confirmedInputs.keys()) {
+      if (k < minTick) this.confirmedInputs.delete(k);
+    }
+    for (const k of this.confirmedGarbage.keys()) {
+      if (k < minTick) this.confirmedGarbage.delete(k);
+    }
+  }
+
   public reset(rulesetJson: string, seedHex: string): void {
     this.rulesetJson = rulesetJson;
     this.seedHex = seedHex;
@@ -74,6 +85,7 @@ export class RollbackTimeline {
       if (safeGarb > 0) currentGame.queue_garbage(safeGarb);
       const evJson = currentGame.step(bits);
       this.latestSimTick = safeTick + 1;
+      this.pruneOldHistory(this.latestSimTick);
       return { game: currentGame, rolledBack: false, evJson };
     }
 

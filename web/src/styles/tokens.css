@@ -1,0 +1,312 @@
+@layer reset, tokens, base, components, archetypes, overrides;
+
+@layer tokens {
+  :root {
+    /* Z-Index Scale */
+    --z-hud: 900;
+    --z-touch: 920;
+    --z-drawer: 1050;
+    --z-modal: 1150;
+    --z-palette: 1250;
+    --z-toast: 1350;
+
+    /* Default (Orbital) Archetype Tokens */
+    --surface-0: #060913;
+    --surface-1: rgba(14, 21, 38, 0.86);
+    --surface-2: rgba(24, 34, 58, 0.92);
+    --surface-3: rgba(36, 50, 82, 0.96);
+    --border-subtle: rgba(148, 163, 184, 0.18);
+    --border-strong: rgba(56, 189, 248, 0.45);
+    --text-primary: #f1f5f9;
+    --text-muted: #94a3b8;
+    --accent-primary: #38bdf8;
+    --accent-secondary: #818cf8;
+    --accent-ok: #34d399;
+    --accent-warn: #fbbf24;
+    --accent-danger: #f87171;
+    --blur-panel: 16px;
+    --radius-sm: 6px;
+    --radius-md: 12px;
+    --radius-lg: 18px;
+    --shadow-panel: 0 18px 48px rgba(0, 0, 0, 0.55);
+    --font-ui: "Rajdhani", system-ui, -apple-system, sans-serif;
+    --font-mono-ui: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+}
+
+@layer archetypes {
+  :root[data-archetype="orbital"] {
+    --surface-0: #060913;
+    --surface-1: rgba(14, 21, 38, 0.86);
+    --surface-2: rgba(24, 34, 58, 0.92);
+    --surface-3: rgba(36, 50, 82, 0.96);
+    --border-subtle: rgba(148, 163, 184, 0.2);
+    --border-strong: rgba(56, 189, 248, 0.52);
+    --accent-primary: #38bdf8;
+    --accent-secondary: #a78bfa;
+    --blur-panel: 16px;
+    --radius-md: 12px;
+  }
+
+  :root[data-archetype="obsidian"] {
+    --surface-0: #050507;
+    --surface-1: rgba(14, 14, 18, 0.94);
+    --surface-2: rgba(24, 24, 30, 0.96);
+    --surface-3: rgba(38, 38, 46, 0.98);
+    --border-subtle: rgba(255, 255, 255, 0.1);
+    --border-strong: rgba(226, 232, 240, 0.32);
+    --accent-primary: #e2e8f0;
+    --accent-secondary: #94a3b8;
+    --blur-panel: 6px;
+    --radius-md: 8px;
+  }
+
+  :root[data-archetype="crt"] {
+    --surface-0: #040b06;
+    --surface-1: rgba(6, 20, 10, 0.94);
+    --surface-2: rgba(10, 32, 16, 0.96);
+    --surface-3: rgba(16, 48, 24, 0.98);
+    --border-subtle: rgba(74, 222, 128, 0.24);
+    --border-strong: rgba(74, 222, 128, 0.65);
+    --text-primary: #dcfce7;
+    --text-muted: #86efac;
+    --accent-primary: #4ade80;
+    --accent-secondary: #22d3ee;
+    --blur-panel: 2px;
+    --radius-md: 4px;
+  }
+
+  :root[data-archetype="tournament"] {
+    --surface-0: #000000;
+    --surface-1: #0b0d12;
+    --surface-2: #141822;
+    --surface-3: #1e2433;
+    --border-subtle: rgba(255, 255, 255, 0.28);
+    --border-strong: #facc15;
+    --text-primary: #ffffff;
+    --text-muted: #cbd5e1;
+    --accent-primary: #facc15;
+    --accent-secondary: #38bdf8;
+    --blur-panel: 0px;
+    --radius-md: 4px;
+  }
+}
+
+@layer components {
+  .hm-overlay-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-modal);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(2, 6, 16, 0.68);
+    backdrop-filter: blur(var(--blur-panel));
+    padding: 16px;
+  }
+
+  .hm-overlay-backdrop--palette {
+    z-index: var(--z-palette);
+    align-items: flex-start;
+    padding-top: 12vh;
+  }
+
+  .hm-overlay-card {
+    width: min(540px, 94vw);
+    max-height: 82vh;
+    overflow: auto;
+    background: var(--surface-1);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-panel);
+    font-family: var(--font-ui);
+    padding: 18px 20px;
+  }
+
+  .hm-overlay-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .hm-overlay-title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+  }
+
+  .hm-btn {
+    appearance: none;
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-2);
+    color: var(--text-primary);
+    border-radius: var(--radius-sm);
+    padding: 6px 12px;
+    font-family: var(--font-ui);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+
+  .hm-btn:hover {
+    border-color: var(--border-strong);
+    background: var(--surface-3);
+  }
+
+  .hm-btn--active {
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+  }
+
+  .hm-palette-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    background: var(--surface-2);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    font-family: var(--font-mono-ui);
+    font-size: 13px;
+    outline: none;
+  }
+
+  .hm-palette-input:focus {
+    border-color: var(--accent-primary);
+  }
+
+  .hm-palette-section-label {
+    font-size: 11px;
+    font-family: var(--font-mono-ui);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    margin: 10px 0 6px;
+  }
+
+  .hm-archetype-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  .hm-palette-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .hm-palette-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    text-align: left;
+    padding: 8px 12px;
+    background: var(--surface-2);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    font-family: var(--font-ui);
+    font-size: 14px;
+  }
+
+  .hm-palette-item:hover {
+    border-color: var(--accent-primary);
+    background: var(--surface-3);
+  }
+
+  .hm-palette-meta {
+    font-family: var(--font-mono-ui);
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .hm-toast-stack {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    z-index: var(--z-toast);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+    max-width: 340px;
+  }
+
+  .hm-toast {
+    pointer-events: auto;
+    padding: 10px 14px;
+    background: var(--surface-2);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    border-left: 3px solid var(--accent-primary);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-panel);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    line-height: 1.35;
+  }
+
+  .hm-toast--ok {
+    border-left-color: var(--accent-ok);
+  }
+
+  .hm-toast--warn {
+    border-left-color: var(--accent-warn);
+  }
+
+  .hm-toast--danger {
+    border-left-color: var(--accent-danger);
+  }
+}
+
+@layer overrides {
+  html[data-hud-compact="true"] .frontier-hud-strip {
+    padding: 3px 8px;
+    gap: 8px;
+    font-size: 11px;
+  }
+
+  html[data-hud-compact="true"] .hud-stat {
+    padding: 2px 6px;
+    font-size: 11px;
+  }
+
+  html[data-hud-compact="true"] .play-toolbar {
+    padding: 4px 8px;
+    gap: 6px;
+    transform: scale(0.92);
+    transform-origin: top center;
+  }
+
+  html[data-reduced-motion="true"] *,
+  html[data-reduced-motion="true"] *::before,
+  html[data-reduced-motion="true"] *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}

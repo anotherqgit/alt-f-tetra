@@ -85,9 +85,44 @@ function buildRustConfigJson(cartridge: NeuralBotCartridge, nodeBudget?: number)
   });
 }
 
+function applyPlacementToBitboard(
+  rows: Uint32Array,
+  width: number,
+  height: number,
+  ruleset: Ruleset,
+  pieceIdx: number,
+  x: number,
+  y: number,
+  rot: number
+): Uint32Array {
+  const after = new Uint32Array(rows);
+  const piece = ruleset.pieces[pieceIdx];
+  const orient = piece?.orientations[((rot % 4) + 4) % 4];
+  if (orient) {
+    for (const o of orient) {
+      const cx = x + o.x;
+      const cy = y + o.y;
+      if (cx >= 0 && cx < width && cy >= 0 && cy < after.length) {
+        after[cy] |= 1 << cx;
+      }
+    }
+  }
+  const fullMask = width >= 32 ? 0xffffffff : (1 << width) - 1;
+  const compacted = new Uint32Array(after.length);
+  let dst = 0;
+  for (let row = 0; row < Math.min(height, after.length); row++) {
+    if ((after[row] & fullMask) !== fullMask) {
+      compacted[dst++] = after[row];
+    }
+  }
+  return compacted;
+}
+
 function mapWasmOutputToCandidate(
   out: WasmFuturesSearchOutput,
   snap: RenderSnapshot,
+  ruleset: Ruleset,
+  rows: Uint32Array,
   cartridge: NeuralBotCartridge
 ): EngineMoveCandidate {
   const [hSurv, hAtk, hB2b, hDs, hPc] = out.eval.heads;
@@ -140,7 +175,16 @@ function mapWasmOutputToCandidate(
     isTuckOrSpin: out.is_spin,
     clearedLines: out.cleared_lines,
     score: Math.round(out.score * 10) / 10,
-    afterGrid: cellsToBitboard(snap.cells, snap.width, snap.height),
+    afterGrid: applyPlacementToBitboard(
+      rows,
+      snap.width,
+      snap.height,
+      ruleset,
+      out.piece_idx,
+      out.x,
+      out.y,
+      out.rot
+    ),
     inputPath: out.input_path,
     pv: out.pv,
     spinChainCount: out.spin_chain_count,
@@ -189,7 +233,7 @@ export function runWasmNeuralFuturesSync(
     );
     const parsed = JSON.parse(rawJson) as WasmFuturesSearchOutput | null;
     if (!parsed) return null;
-    return mapWasmOutputToCandidate(parsed, snap, cfg);
+    return mapWasmOutputToCandidate(parsed, snap, ruleset, rows, cfg);
   } catch {
     return null;
   }

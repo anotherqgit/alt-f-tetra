@@ -141,11 +141,17 @@ export class UIEngineController {
   private suppressPop = false;
   private gamepadRaf: number | null = null;
   private lastPadDirMs = 0;
+  private readonly onGamepadConnected = () => this.startGamepadNavLoop();
+  private readonly onGamepadDisconnected = () => {
+    const pads = typeof navigator.getGamepads === "function" ? navigator.getGamepads() : [];
+    const anyConnected = Array.from(pads).some((p) => Boolean(p));
+    if (!anyConnected) this.stopGamepadNavLoop();
+  };
 
   constructor(private onNavigate: (screenId: string) => void) {
     this.installPopState();
     this.installKeyboardNav();
-    this.startGamepadNavLoop();
+    this.installGamepadListeners();
   }
 
   public recordNavigation(target: string): void {
@@ -242,7 +248,24 @@ export class UIEngineController {
     });
   }
 
+  private installGamepadListeners(): void {
+    window.addEventListener("gamepadconnected", this.onGamepadConnected);
+    window.addEventListener("gamepaddisconnected", this.onGamepadDisconnected);
+    if (typeof navigator.getGamepads === "function") {
+      const anyConnected = Array.from(navigator.getGamepads()).some((p) => Boolean(p));
+      if (anyConnected) this.startGamepadNavLoop();
+    }
+  }
+
+  private stopGamepadNavLoop(): void {
+    if (this.gamepadRaf !== null) {
+      cancelAnimationFrame(this.gamepadRaf);
+      this.gamepadRaf = null;
+    }
+  }
+
   private startGamepadNavLoop(): void {
+    if (this.gamepadRaf !== null) return;
     const poll = () => {
       if (this.currentScreen.get() !== "play" && typeof navigator.getGamepads === "function") {
         const pads = navigator.getGamepads();
@@ -274,6 +297,8 @@ export class UIEngineController {
   }
 
   public dispose(): void {
-    if (this.gamepadRaf !== null) cancelAnimationFrame(this.gamepadRaf);
+    this.stopGamepadNavLoop();
+    window.removeEventListener("gamepadconnected", this.onGamepadConnected);
+    window.removeEventListener("gamepaddisconnected", this.onGamepadDisconnected);
   }
 }

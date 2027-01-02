@@ -283,6 +283,13 @@ pub struct GameState {
     pub last_railgun_path: Vec<(usize, usize)>,
     /// 7σ Engine #5: Fuel consumed by Mechanics VM on the most recent trigger.
     pub last_vm_fuel: u32,
+    /// Runtime overrides so `self.ruleset` remains strictly immutable during simulation.
+    pub effective_garbage_messiness: Option<u8>,
+    pub effective_cascade_gravity: Option<bool>,
+    pub effective_garbage_holes_per_line: Option<u8>,
+    pub effective_max_lock_resets: Option<u32>,
+    pub effective_topology: Option<BoardTopology>,
+    pub effective_wrap_x: Option<bool>,
     pub stats: GameStats,
     pub sentinel: Option<SentinelState>,
     piece_rng: DeterministicRng,
@@ -447,6 +454,12 @@ impl GameState {
             nexus_well: NexusWellState::default(),
             last_railgun_path: Vec::new(),
             last_vm_fuel: 0,
+            effective_garbage_messiness: None,
+            effective_cascade_gravity: None,
+            effective_garbage_holes_per_line: None,
+            effective_max_lock_resets: None,
+            effective_topology: None,
+            effective_wrap_x: None,
             stats: GameStats::default(),
             sentinel,
             piece_rng,
@@ -731,16 +744,28 @@ impl GameState {
         let mut input = input;
         if self.ew_scramble_ticks > 0 {
             self.ew_scramble_ticks = self.ew_scramble_ticks.saturating_sub(1);
-            // Swap left (bit 0) and right (bit 1) movement inputs while scrambled
+            // Swap left/right and sonic-left/sonic-right movement inputs while scrambled
             let bits = input.bits();
-            let left = (bits & 1) != 0;
-            let right = (bits & 2) != 0;
-            let mut swapped = bits & !3;
-            if left {
-                swapped |= 2;
+            let move_l = (bits & InputFrame::MOVE_LEFT) != 0;
+            let move_r = (bits & InputFrame::MOVE_RIGHT) != 0;
+            let sonic_l = (bits & InputFrame::SONIC_LEFT) != 0;
+            let sonic_r = (bits & InputFrame::SONIC_RIGHT) != 0;
+            let mut swapped = bits
+                & !(InputFrame::MOVE_LEFT
+                    | InputFrame::MOVE_RIGHT
+                    | InputFrame::SONIC_LEFT
+                    | InputFrame::SONIC_RIGHT);
+            if move_l {
+                swapped |= InputFrame::MOVE_RIGHT;
             }
-            if right {
-                swapped |= 1;
+            if move_r {
+                swapped |= InputFrame::MOVE_LEFT;
+            }
+            if sonic_l {
+                swapped |= InputFrame::SONIC_RIGHT;
+            }
+            if sonic_r {
+                swapped |= InputFrame::SONIC_LEFT;
             }
             input = InputFrame::new(swapped);
         }
@@ -813,7 +838,7 @@ impl GameState {
                         boss.wave_timer = interval;
                         boss.wave_interval = interval;
                         if let Some(m) = messiness_override {
-                            self.ruleset.combat.garbage_messiness = m.min(100);
+                            self.effective_garbage_messiness = Some(m.min(100));
                         }
                         if lines > 0 {
                             let delay = self.ruleset.combat.garbage_delay_ticks;
@@ -1416,10 +1441,41 @@ impl GameState {
     }
 
     #[inline]
-    pub(crate) fn effective_wrap_x(&self) -> bool {
-        self.ruleset.mechanics.wrap_x
+    pub fn effective_garbage_messiness(&self) -> u8 {
+        self.effective_garbage_messiness
+            .unwrap_or(self.ruleset.combat.garbage_messiness)
+    }
+
+    #[inline]
+    pub fn effective_cascade_gravity(&self) -> bool {
+        self.effective_cascade_gravity
+            .unwrap_or(self.ruleset.mechanics.cascade_gravity)
+    }
+
+    #[inline]
+    pub fn effective_garbage_holes_per_line(&self) -> u8 {
+        self.effective_garbage_holes_per_line
+            .unwrap_or(self.ruleset.mechanics.garbage_holes_per_line)
+    }
+
+    #[inline]
+    pub fn effective_max_lock_resets(&self) -> u32 {
+        self.effective_max_lock_resets
+            .unwrap_or(self.ruleset.lock.max_lock_resets)
+    }
+
+    #[inline]
+    pub fn effective_topology(&self) -> BoardTopology {
+        self.effective_topology
+            .unwrap_or(self.ruleset.mechanics.topology)
+    }
+
+    #[inline]
+    pub fn effective_wrap_x(&self) -> bool {
+        self.effective_wrap_x
+            .unwrap_or(self.ruleset.mechanics.wrap_x)
             || matches!(
-                self.ruleset.mechanics.topology,
+                self.effective_topology(),
                 BoardTopology::Cylinder | BoardTopology::Mobius | BoardTopology::Torus
             )
     }
@@ -1439,7 +1495,7 @@ impl GameState {
         };
         let ny = active.y + dy;
         // 7σ Gameplay #2 (Möbius Topology): Crossing horizontal seam flips piece 180°!
-        let next_rot = if wrapped_edge && self.ruleset.mechanics.topology == BoardTopology::Mobius {
+        let next_rot = if wrapped_edge && self.effective_topology() == BoardTopology::Mobius {
             (active.rotation + 2) % 4
         } else {
             active.rotation
@@ -1449,6 +1505,7 @@ impl GameState {
             return false;
         }
         let was_grounded = self.is_active_grounded();
+        let max_resets = self.effective_max_lock_resets();
         let active = self.active.as_mut().unwrap();
         active.x = nx;
         active.y = ny;
@@ -1458,7 +1515,7 @@ impl GameState {
         self.piece_actions_count = self.piece_actions_count.saturating_add(1);
 
         if was_grounded && self.ruleset.lock.reset_mode == LockResetMode::MoveReset {
-            if active.lock_resets < self.ruleset.lock.max_lock_resets {
+            if active.lock_resets < max_resets {
                 active.lock_ticks = 0;
                 active.lock_resets += 1;
             }
@@ -1539,6 +1596,7 @@ impl GameState {
                         };
                         let ny = orig_y + kick.y;
                         if self.board.can_place_ex(new_offsets, nx, ny, wrap, ceil) {
+                            let max_resets = self.effective_max_lock_resets();
                             let active = self.active.as_mut().unwrap();
                             active.piece_idx = new_idx;
                             active.x = nx;
@@ -1550,7 +1608,7 @@ impl GameState {
                             self.piece_actions_count = self.piece_actions_count.saturating_add(1);
                             self.piece_rotations_count = self.piece_rotations_count.saturating_add(1);
                             if was_grounded && self.ruleset.lock.reset_mode == LockResetMode::MoveReset {
-                                if active.lock_resets < self.ruleset.lock.max_lock_resets {
+                                if active.lock_resets < max_resets {
                                     active.lock_ticks = 0;
                                     active.lock_resets += 1;
                                 }
@@ -1584,6 +1642,7 @@ impl GameState {
             if self.board.can_place_ex(target_offsets, nx, ny, wrap, ceil) {
                 let kick_u8 = kick_idx as u8;
                 let spin = self.detect_spin(piece_idx, nx, ny, to, kick_u8);
+                let max_resets = self.effective_max_lock_resets();
 
                 let active = self.active.as_mut().unwrap();
                 active.x = nx;
@@ -1599,7 +1658,7 @@ impl GameState {
                 }
 
                 if was_grounded && self.ruleset.lock.reset_mode == LockResetMode::MoveReset {
-                    if active.lock_resets < self.ruleset.lock.max_lock_resets {
+                    if active.lock_resets < max_resets {
                         active.lock_ticks = 0;
                         active.lock_resets += 1;
                     }
@@ -1708,19 +1767,19 @@ impl GameState {
             }
         }
 
-        // Evaluate pre-lock 4-direction immobility BEFORE writing piece cells to the board!
-        let pre_lock_immobile = if self.ruleset.rotation.spin_detection
+        // Evaluate pre-lock immobility via `spins.rs` single source of truth BEFORE writing piece cells!
+        let pre_lock_immobile_spin = if self.ruleset.rotation.spin_detection
             == SpinDetectionMode::ImmobileAllPieces
         {
-            let wrap = self.effective_wrap_x();
-            let ceil = self.effective_ceiling;
-            let can_up = self.board.can_place_ex(offsets, active.x, active.y + 1, wrap, ceil);
-            let can_down = self.board.can_place_ex(offsets, active.x, active.y - 1, wrap, ceil);
-            let can_left = self.board.can_place_ex(offsets, active.x - 1, active.y, wrap, ceil);
-            let can_right = self.board.can_place_ex(offsets, active.x + 1, active.y, wrap, ceil);
-            !can_up && !can_down && !can_left && !can_right
+            self.detect_spin(
+                active.piece_idx,
+                active.x,
+                active.y,
+                active.rotation,
+                active.last_kick_index,
+            )
         } else {
-            false
+            SpinKind::None
         };
 
         self.board.lock_piece_ex(
@@ -1854,7 +1913,7 @@ impl GameState {
             }
         }
 
-        if self.ruleset.mechanics.topology == BoardTopology::CrossWell {
+        if self.effective_topology() == BoardTopology::CrossWell {
             let cols = self.board.clear_full_columns();
             if !cols.is_empty() {
                 let col_atk = (cols.len() as u32) * 3;
@@ -1894,8 +1953,8 @@ impl GameState {
         } else {
             SpinKind::None
         };
-        if spin == SpinKind::None && pre_lock_immobile {
-            spin = SpinKind::Full;
+        if spin == SpinKind::None && pre_lock_immobile_spin != SpinKind::None {
+            spin = pre_lock_immobile_spin;
         }
 
         // Colored Premade Piece Setups (Blueprint Forge) PRIORITIZED OVER regular line clears!
@@ -1955,7 +2014,7 @@ impl GameState {
         let (mut cleared_rows, mut garbage_cleared, mut color_matches) =
             self.board.clear_full_lines_ex();
         let mut cascade_chains = 0u32;
-        if self.ruleset.mechanics.cascade_gravity && !cleared_rows.is_empty() {
+        if self.effective_cascade_gravity() && !cleared_rows.is_empty() {
             loop {
                 if !self.board.apply_cascade_gravity() {
                     break;
@@ -2244,7 +2303,7 @@ impl GameState {
             }
 
             // Torus topology vertical wrap-clearing bonus
-            if self.ruleset.mechanics.topology == BoardTopology::Torus
+            if self.effective_topology() == BoardTopology::Torus
                 && (cleared_rows.contains(&0) || count >= 2)
             {
                 raw_attack = raw_attack.saturating_add(1);
@@ -2476,12 +2535,12 @@ impl GameState {
                 }
             }
             if let Some(topo) = next_boss_topology {
-                self.ruleset.mechanics.topology = topo;
+                self.effective_topology = Some(topo);
                 if matches!(
                     topo,
                     BoardTopology::Cylinder | BoardTopology::Mobius | BoardTopology::Torus
                 ) {
-                    self.ruleset.mechanics.wrap_x = true;
+                    self.effective_wrap_x = Some(true);
                 }
             }
             if boss_reflect_lines > 0 {
@@ -2742,8 +2801,8 @@ impl GameState {
             return;
         }
 
-        let messiness = self.ruleset.combat.garbage_messiness as u32;
-        let holes_per_line = (self.ruleset.mechanics.garbage_holes_per_line as usize)
+        let messiness = self.effective_garbage_messiness() as u32;
+        let holes_per_line = (self.effective_garbage_holes_per_line() as usize)
             .max(1)
             .min(width.saturating_sub(1).max(1));
         let armor_pct = self.ruleset.mechanics.armored_garbage_chance_pct as u32;
@@ -3013,6 +3072,85 @@ impl GameState {
         h.update(self.stats.attack_sent.to_le_bytes());
         h.update(self.stats.garbage_received.to_le_bytes());
         h.update(self.stats.garbage_canceled.to_le_bytes());
+        h.update(self.stats.spins_full.to_le_bytes());
+        h.update(self.stats.spins_mini.to_le_bytes());
+        h.update(self.stats.perfect_clears.to_le_bytes());
+        h.update(self.stats.max_combo.to_le_bytes());
+        h.update(self.stats.max_b2b.to_le_bytes());
+
+        // Complete state coverage for all remaining mutable gameplay fields & runtime overrides
+        h.update(self.clean_board_shield.to_le_bytes());
+        h.update([self.tempo_charges]);
+        h.update(self.piece_actions_count.to_le_bytes());
+        h.update(self.piece_rotations_count.to_le_bytes());
+        h.update(self.finesse_inputs.to_le_bytes());
+        h.update([self.finesse_last_move_dir as u8]);
+        h.update(self.finesse_last_move_tick.to_le_bytes());
+        h.update([self.finesse_das_active as u8, self.finesse_tuck_used as u8]);
+        match self.quantum_alt_piece_idx {
+            None => h.update([0u8]),
+            Some(idx) => {
+                h.update([1u8]);
+                h.update((idx as u32).to_le_bytes());
+            }
+        }
+        h.update([self.colored_setup_tier]);
+        h.update(self.chrono_charges.to_le_bytes());
+        h.update(self.piece_economy.credits.to_le_bytes());
+        h.update((self.piece_economy.prices.len() as u32).to_le_bytes());
+        for &p in &self.piece_economy.prices {
+            h.update(p.to_le_bytes());
+        }
+        h.update((self.piece_economy.short_contracts.len() as u32).to_le_bytes());
+        for &(locks_left, p_idx, count) in &self.piece_economy.short_contracts {
+            h.update(locks_left.to_le_bytes());
+            h.update((p_idx as u32).to_le_bytes());
+            h.update(count.to_le_bytes());
+        }
+        h.update([self.ew_mode_active as u8, self.ew_trojan_active as u8]);
+        h.update(self.ew_spoof_ticks.to_le_bytes());
+        h.update(self.ew_scramble_ticks.to_le_bytes());
+        h.update(self.nexus_well.micro_cells);
+        h.update(self.nexus_well.charge.to_le_bytes());
+        h.update([self.nexus_well.active_dive as u8]);
+        h.update(self.nexus_well.detonations.to_le_bytes());
+        h.update(self.tetrio_rngex.to_le_bytes());
+        match self.effective_garbage_messiness {
+            None => h.update([0u8]),
+            Some(v) => h.update([1u8, v]),
+        }
+        match self.effective_cascade_gravity {
+            None => h.update([0u8]),
+            Some(v) => h.update([1u8, v as u8]),
+        }
+        match self.effective_garbage_holes_per_line {
+            None => h.update([0u8]),
+            Some(v) => h.update([1u8, v]),
+        }
+        match self.effective_max_lock_resets {
+            None => h.update([0u8]),
+            Some(v) => {
+                h.update([1u8]);
+                h.update(v.to_le_bytes());
+            }
+        }
+        match self.effective_topology {
+            None => h.update([0u8]),
+            Some(t) => h.update([
+                1u8,
+                match t {
+                    BoardTopology::Standard => 0u8,
+                    BoardTopology::Cylinder => 1u8,
+                    BoardTopology::Mobius => 2u8,
+                    BoardTopology::CrossWell => 3u8,
+                    BoardTopology::Torus => 4u8,
+                },
+            ]),
+        }
+        match self.effective_wrap_x {
+            None => h.update([0u8]),
+            Some(v) => h.update([1u8, v as u8]),
+        }
 
         match &self.sentinel {
             None => h.update([0u8]),
@@ -3156,19 +3294,19 @@ impl GameState {
             self.vanguard_shield_left = 3;
         }
         if self.has_cmod(98) {
-            self.ruleset.mechanics.cascade_gravity = true;
+            self.effective_cascade_gravity = Some(true);
         }
-        if self.has_cmod(123) && self.ruleset.mechanics.garbage_holes_per_line < 2 {
-            self.ruleset.mechanics.garbage_holes_per_line = 2;
+        if self.has_cmod(123) && self.effective_garbage_holes_per_line() < 2 {
+            self.effective_garbage_holes_per_line = Some(2);
         }
         if self.has_cmod(40) {
-            self.ruleset.lock.max_lock_resets = self.ruleset.lock.max_lock_resets.min(5);
+            self.effective_max_lock_resets = Some(self.effective_max_lock_resets().min(5));
         }
         if self.has_cmod(67) {
-            self.ruleset.lock.max_lock_resets = 0;
+            self.effective_max_lock_resets = Some(0);
         }
         if self.has_cmod(133) {
-            self.ruleset.lock.max_lock_resets = self.ruleset.lock.max_lock_resets.min(8);
+            self.effective_max_lock_resets = Some(self.effective_max_lock_resets().min(8));
         }
         if self.has_cmod(71) && w >= 8 {
             // Twin Pillars
@@ -3874,12 +4012,12 @@ impl GameState {
                         self.status = MatchStatus::Won;
                     }
                     if let Some(topo) = next_topo {
-                        self.ruleset.mechanics.topology = topo;
+                        self.effective_topology = Some(topo);
                         if matches!(
                             topo,
                             BoardTopology::Cylinder | BoardTopology::Mobius | BoardTopology::Torus
                         ) {
-                            self.ruleset.mechanics.wrap_x = true;
+                            self.effective_wrap_x = Some(true);
                         }
                     }
                 }
@@ -3925,6 +4063,9 @@ impl GameState {
 
     /// 7σ Gameplay #5: Spend market credits to inject a priority piece at the front of `next_queue`.
     pub fn economy_buy_piece(&mut self, piece_idx: usize) -> bool {
+        if self.status != MatchStatus::Playing {
+            return false;
+        }
         if !self.ruleset.mechanics.piece_economy || piece_idx >= self.piece_economy.prices.len() {
             return false;
         }
@@ -3942,6 +4083,9 @@ impl GameState {
     /// 7σ Gameplay #5: Short-sell — immediately inject 2 awkward pieces (S/Z if present) to earn
     /// configurable credits and lock in a guaranteed T-piece payout after N locks!
     pub fn economy_short_sell(&mut self) -> bool {
+        if self.status != MatchStatus::Playing {
+            return false;
+        }
         if !self.ruleset.mechanics.piece_economy || self.ruleset.pieces.is_empty() {
             return false;
         }

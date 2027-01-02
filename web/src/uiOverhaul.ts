@@ -1,7 +1,12 @@
 import soloCatalog from "../../data/solo-catalog.json";
-import botProfiles from "./botProfiles.json";
-import { gpuSdfBoard, saveBoardTheme, type BoardMaterialId } from "./gpuBoardEngine";
-import { loadSoundManifest, saveSoundManifest, SOUND_SCALES, type SoundManifest } from "./soundManifest";
+import botProfilesData from "../../data/bot-profiles.json";
+import {
+  getBoardTheme,
+  setArchetype,
+  setBoardTheme,
+  settingsSignal,
+  type BoardMaterialId,
+} from "./state/settingsStore";
 import type { Ruleset, SoloModeId } from "./types";
 
 /**
@@ -28,17 +33,17 @@ export interface SoloCatalogItem {
 }
 
 export const SOLO_CATALOG: SoloCatalogItem[] = soloCatalog as SoloCatalogItem[];
-export const BOT_PROFILE_MANIFEST = botProfiles as Record<
+export const BOT_PROFILE_MANIFEST = botProfilesData.profiles as Record<
   string,
   {
-    label: string;
-    holePenalty: number;
-    heightPenalty: number;
-    bumpinessPenalty: number;
-    b2bWeight: number;
-    spinWeight: number;
-    quadWeight: number;
-    downstackWeight: number;
+    label?: string;
+    holePenalty?: number;
+    heightPenalty?: number;
+    bumpinessPenalty?: number;
+    b2bWeight?: number;
+    spinWeight?: number;
+    quadWeight?: number;
+    downstackWeight?: number;
   }
 >;
 
@@ -69,7 +74,6 @@ export class UiOverhaulController {
   private drawerEl: HTMLElement | null = null;
   private diffBarEl: HTMLDivElement | null = null;
   public archetype: UiArchetypeId = "orbital";
-  public soundManifest: SoundManifest = loadSoundManifest();
 
   public init(onSelectSolo: (id: SoloModeId) => void): void {
     this.archetype = this.loadArchetype();
@@ -92,20 +96,13 @@ export class UiOverhaulController {
   }
 
   private loadArchetype(): UiArchetypeId {
-    try {
-      const saved = localStorage.getItem(ARCHETYPE_KEY) as UiArchetypeId | null;
-      if (saved === "orbital" || saved === "obsidian" || saved === "crt" || saved === "tournament") {
-        return saved;
-      }
-    } catch {
-      // ignore
-    }
-    return "orbital";
+    return settingsSignal.value.archetype;
   }
 
   public applyArchetype(id: UiArchetypeId): void {
     this.archetype = id;
     document.body.dataset.uiArchetype = id;
+    setArchetype(id);
     try {
       localStorage.setItem(ARCHETYPE_KEY, id);
     } catch {
@@ -140,6 +137,7 @@ export class UiOverhaulController {
     header.insertAdjacentElement("afterend", bar);
 
     const FLAGSHIP_IDS = new Set<string>([
+      "sandbox",
       "free-play",
       "sprint-40",
       "blitz-2m",
@@ -262,20 +260,12 @@ export class UiOverhaulController {
           </select>
         </label>
         <label class="field checkbox"><input type="checkbox" id="orb-autotile" checked /><span>Connected-Mino Autotiling</span></label>
-        <label>Procedural DSP Scale
-          <select id="orb-scale">
-            <option value="pentatonic">Pentatonic</option>
-            <option value="lydian">Lydian Bright</option>
-            <option value="phrygian">Phrygian Dark</option>
-            <option value="hirajoshi">Hirajoshi</option>
-          </select>
-        </label>
         <div class="orb-bot-inspector">
           <div class="mono-sm" style="font-weight:700;margin-bottom:4px">Bot Profile Manifest</div>
           ${Object.entries(BOT_PROFILE_MANIFEST)
             .map(
               ([k, p]) =>
-                `<div class="mono-sm" style="opacity:0.85;margin-bottom:2px"><strong>${p.label}</strong> (${k}): hole ${p.holePenalty}, spin ${p.spinWeight}, b2b ${p.b2bWeight}, ds ${p.downstackWeight}</div>`
+                `<div class="mono-sm" style="opacity:0.85;margin-bottom:2px"><strong>${p.label ?? k}</strong> (${k}): hole ${p.holePenalty ?? 0}, spin ${p.spinWeight ?? 0}, b2b ${p.b2bWeight ?? 0}, ds ${p.downstackWeight ?? 0}</div>`
             )
             .join("")}
         </div>
@@ -288,27 +278,18 @@ export class UiOverhaulController {
     const archSel = el.querySelector<HTMLSelectElement>("#orb-archetype")!;
     const matSel = el.querySelector<HTMLSelectElement>("#orb-material")!;
     const autoChk = el.querySelector<HTMLInputElement>("#orb-autotile")!;
-    const scaleSel = el.querySelector<HTMLSelectElement>("#orb-scale")!;
 
+    const curTheme = getBoardTheme();
     archSel.value = this.archetype;
-    matSel.value = gpuSdfBoard.theme.material;
-    autoChk.checked = gpuSdfBoard.theme.connectedAutotile;
-    scaleSel.value = this.soundManifest.scaleName;
+    matSel.value = curTheme.material;
+    autoChk.checked = curTheme.connectedAutotile;
 
     archSel.addEventListener("change", () => this.applyArchetype(archSel.value as UiArchetypeId));
     matSel.addEventListener("change", () => {
-      gpuSdfBoard.theme.material = matSel.value as BoardMaterialId;
-      saveBoardTheme(gpuSdfBoard.theme);
+      setBoardTheme({ material: matSel.value as BoardMaterialId });
     });
     autoChk.addEventListener("change", () => {
-      gpuSdfBoard.theme.connectedAutotile = autoChk.checked;
-      saveBoardTheme(gpuSdfBoard.theme);
-    });
-    scaleSel.addEventListener("change", () => {
-      const sc = scaleSel.value as SoundManifest["scaleName"];
-      this.soundManifest.scaleName = sc;
-      this.soundManifest.columnHz = SOUND_SCALES[sc] ?? SOUND_SCALES.pentatonic;
-      saveSoundManifest(this.soundManifest);
+      setBoardTheme({ connectedAutotile: autoChk.checked });
     });
     el.querySelector("#orb-reset-hud")?.addEventListener("click", () => {
       localStorage.removeItem(HUD_POS_KEY);

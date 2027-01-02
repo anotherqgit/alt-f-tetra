@@ -1,8 +1,18 @@
 services:
   relay-primary:
     build: .
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - PORT=8080
     ports:
       - "8080:8080"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
     command:
       - "--bind"
       - "0.0.0.0:8080"
@@ -13,8 +23,18 @@ services:
 
   relay-peer:
     build: .
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - PORT=8081
     ports:
       - "8081:8081"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
     command:
       - "--bind"
       - "0.0.0.0:8081"

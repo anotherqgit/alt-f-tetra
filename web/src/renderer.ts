@@ -2,7 +2,7 @@ import themesData from "../../data/themes.json";
 import hudDefaultsData from "../../data/hud-defaults.json";
 import { assetPacks } from "./packs";
 import { gameplayFx } from "./fxEngine";
-import { gpuSdfBoard } from "./gpuBoardEngine";
+import { getBoardTheme, type BoardMaterialId } from "./state/settingsStore";
 import { REVERSE_PIECE_SHAPES, type SolutionStep } from "./reversePuzzleEngine";
 import type { PaletteId, PieceDef, RenderSnapshot, Ruleset } from "./types";
 
@@ -46,6 +46,44 @@ function tintHex(hex: string, amount: number): string {
   return `rgb(${nr},${ng},${nb})`;
 }
 
+interface CachedCellColors {
+  main: string;
+  tint: string;
+  shade: string;
+  lightRim: string;
+  darkRim: string;
+  obsidianBase: string;
+  patternHash: number;
+}
+
+const cellColorCache = new Map<string, CachedCellColors>();
+
+function getCachedCellColors(fill: string, mat: BoardMaterialId): CachedCellColors {
+  const key = `${fill}|${mat}`;
+  let entry = cellColorCache.get(key);
+  if (!entry) {
+    let hash = 0;
+    for (let i = 0; i < fill.length; i++) hash += fill.charCodeAt(i);
+    entry = {
+      main: fill,
+      tint: tintHex(fill, mat === "neon" ? 0.48 : 0.3),
+      shade: shadeHex(fill, mat === "neon" ? 0.72 : 0.64),
+      lightRim:
+        mat === "neon"
+          ? tintHex(fill, 0.68)
+          : mat === "matte"
+            ? tintHex(fill, 0.24)
+            : tintHex(fill, 0.46),
+      darkRim: mat === "neon" ? shadeHex(fill, 0.68) : shadeHex(fill, 0.58),
+      obsidianBase: shadeHex(fill, 0.22),
+      patternHash: Math.abs(hash) % 4,
+    };
+    if (cellColorCache.size > 512) cellColorCache.clear();
+    cellColorCache.set(key, entry);
+  }
+  return entry;
+}
+
 function drawBevelCell(
   ctx: CanvasRenderingContext2D,
   px: number,
@@ -54,10 +92,13 @@ function drawBevelCell(
   fill: string,
   alpha = 1,
   patternIdx = -1,
-  neighborMask = 0
+  neighborMask = 0,
+  semanticPatterns = false
 ): void {
-  const mat = gpuSdfBoard.theme.material;
-  const connected = gpuSdfBoard.theme.connectedAutotile;
+  const boardTheme = getBoardTheme();
+  const mat = boardTheme.material;
+  const connected = boardTheme.connectedAutotile;
+  const colors = getCachedCellColors(fill, mat);
   // neighborMask bits: 1=Up, 2=Right, 4=Down, 8=Left
   const hasU = connected && (neighborMask & 1) !== 0;
   const hasR = connected && (neighborMask & 2) !== 0;
@@ -69,47 +110,35 @@ function drawBevelCell(
 
   // 1. Full-bleed colorified mino fill (zero black borders / zero dark trenches between cells!)
   if (mat === "matte") {
-    ctx.fillStyle = fill;
+    ctx.fillStyle = colors.main;
     ctx.fillRect(px, py, size, size);
   } else if (mat === "obsidian") {
-    ctx.fillStyle = shadeHex(fill, 0.22);
+    ctx.fillStyle = colors.obsidianBase;
     ctx.fillRect(px, py, size, size);
     if (!hasU) {
-      ctx.fillStyle = fill;
+      ctx.fillStyle = colors.main;
       ctx.fillRect(px, py, size, Math.max(2, Math.floor(size * 0.24)));
     }
   } else {
-    ctx.fillStyle = fill;
+    ctx.fillStyle = colors.main;
     ctx.fillRect(px, py, size, size);
     // Color-matched luminous top sheen & rich deep-hue bottom bevel ONLY on exposed edges (zero black mud!)
     if (size >= 12) {
       const edgeH = Math.max(2, Math.floor(size * 0.14));
       if (!hasU) {
-        ctx.fillStyle = tintHex(fill, mat === "neon" ? 0.48 : 0.3);
+        ctx.fillStyle = colors.tint;
         ctx.fillRect(px, py, size, edgeH);
       }
       if (!hasD) {
-        ctx.fillStyle = shadeHex(fill, mat === "neon" ? 0.72 : 0.64);
+        ctx.fillStyle = colors.shade;
         ctx.fillRect(px, py + size - edgeH, size, edgeH);
       }
     }
   }
 
   // 2. Colorified crisp outer border on exposed edges (light-tinted top/left, deep-colored bottom/right — NO black!)
-  const lightRim =
-    alpha < 0.5
-      ? fill
-      : mat === "neon"
-        ? tintHex(fill, 0.68)
-        : mat === "matte"
-          ? tintHex(fill, 0.24)
-          : tintHex(fill, 0.46);
-  const darkRim =
-    alpha < 0.5
-      ? fill
-      : mat === "neon"
-        ? shadeHex(fill, 0.68)
-        : shadeHex(fill, 0.58);
+  const lightRim = alpha < 0.5 ? colors.main : colors.lightRim;
+  const darkRim = alpha < 0.5 ? colors.main : colors.darkRim;
 
   ctx.lineWidth = 1;
   if (!hasU || !hasL) {
@@ -154,12 +183,7 @@ function drawBevelCell(
   }
 
   // 3. Semantic shape-pattern overlay (enabled by colorblind palette OR Pro Settings Semantic Patterns)
-  const effectivePat =
-    patternIdx >= 0
-      ? patternIdx
-      : typeof document !== "undefined" && document.body.classList.contains("semantic-patterns-on")
-        ? Math.abs(fill.split("").reduce((a, c) => a + c.charCodeAt(0), 0)) % 4
-        : -1;
+  const effectivePat = patternIdx >= 0 ? patternIdx : semanticPatterns ? colors.patternHash : -1;
   if (effectivePat >= 0 && alpha > 0.5 && size >= 14) {
     ctx.strokeStyle = "rgba(0,0,0,0.55)";
     ctx.lineWidth = 1.5;
@@ -216,7 +240,8 @@ function drawMiniPiece(
   boxY: number,
   boxW: number,
   boxH: number,
-  alpha = 1
+  alpha = 1,
+  semanticPatterns = false
 ): void {
   const cells = piece.orientations[0];
   if (!cells || cells.length === 0) return;
@@ -248,7 +273,7 @@ function drawMiniPiece(
     const cx = startX + (c.x - minX) * cellSize;
     const cy = startY + (maxY - c.y) * cellSize;
     if (!assetPacks.drawTexturedCell(ctx, cx, cy, cellSize, "piece", piece.name, pieceIdx, alpha)) {
-      drawBevelCell(ctx, cx, cy, cellSize, fill, alpha, pat, masks[i]);
+      drawBevelCell(ctx, cx, cy, cellSize, fill, alpha, pat, masks[i], semanticPatterns);
     }
   }
 }
@@ -479,8 +504,12 @@ export function renderGame(
   nudgeY = 0,
   overlayInfo?: BoardOverlayInfo
 ): void {
-  const W = ctx.canvas.width;
-  const H = ctx.canvas.height;
+  const dpr = !compact && ctx.canvas.width > 560 ? ctx.canvas.width / 560 : 1;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const W = ctx.canvas.width / dpr;
+  const H = ctx.canvas.height / dpr;
+  const semanticPatterns =
+    typeof document !== "undefined" && document.body.classList.contains("semantic-patterns-on");
   const theme = getBoardThemeColors();
   ctx.clearRect(0, 0, W, H);
   if (compact || boardGraphics.boardBgOpacity > 0.01) {
@@ -637,7 +666,7 @@ export function renderGame(
         if (isStealthRow && snap.status === "playing") {
           const px = boardX + x * cellSize;
           const py = boardY + (snap.height - 1 - y) * cellSize;
-          drawBevelCell(ctx, px, py, cellSize, "#1e293b", 0.92);
+          drawBevelCell(ctx, px, py, cellSize, "#1e293b", 0.92, -1, 0, semanticPatterns);
         }
         continue;
       }
@@ -646,44 +675,44 @@ export function renderGame(
       const py = boardY + (snap.height - 1 - y) * cellSize;
       if (val >= 65501 && val <= 65520) {
         // 20 Extended Special Garbage Types (loaded from data/themes.json)
-        drawBevelCell(ctx, px, py, cellSize, SPECIAL_GARBAGE_COLORS[val - 65501] ?? "#6e7681");
+        drawBevelCell(ctx, px, py, cellSize, SPECIAL_GARBAGE_COLORS[val - 65501] ?? "#6e7681", 1, -1, 0, semanticPatterns);
       } else if (val === 65527) {
         // Frozen Ice Garbage (2-hit thaw + slippery)
-        drawBevelCell(ctx, px, py, cellSize, "#67e8f9");
+        drawBevelCell(ctx, px, py, cellSize, "#67e8f9", 1, -1, 0, semanticPatterns);
         ctx.strokeStyle = "#ecfeff";
         ctx.strokeRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
       } else if (val === 65528) {
         // Heavy Gravity-Well Garbage (2x gravity while present)
-        drawBevelCell(ctx, px, py, cellSize, "#581c87");
+        drawBevelCell(ctx, px, py, cellSize, "#581c87", 1, -1, 0, semanticPatterns);
       } else if (val === 65529) {
         // Spark Counter Garbage (+1 bonus counter-attack)
-        drawBevelCell(ctx, px, py, cellSize, "#eab308");
+        drawBevelCell(ctx, px, py, cellSize, "#eab308", 1, -1, 0, semanticPatterns);
       } else if (val === 65530) {
         // Stealth Phantom Garbage
-        drawBevelCell(ctx, px, py, cellSize, "#1e293b");
+        drawBevelCell(ctx, px, py, cellSize, "#1e293b", 1, -1, 0, semanticPatterns);
       } else if (val === 65531) {
         // Shifting-Hole Garbage
-        drawBevelCell(ctx, px, py, cellSize, "#d97706");
+        drawBevelCell(ctx, px, py, cellSize, "#d97706", 1, -1, 0, semanticPatterns);
       } else if (val === 65532) {
         // Split-board indestructible Divider
-        drawBevelCell(ctx, px, py, cellSize, "#27272a");
+        drawBevelCell(ctx, px, py, cellSize, "#27272a", 1, -1, 0, semanticPatterns);
       } else if (val === 65533) {
         // Bomb core block
-        drawBevelCell(ctx, px, py, cellSize, "#dc2626");
+        drawBevelCell(ctx, px, py, cellSize, "#dc2626", 1, -1, 0, semanticPatterns);
         ctx.fillStyle = "#ffffff";
         ctx.beginPath();
         ctx.arc(px + cellSize / 2, py + cellSize / 2, cellSize * 0.22, 0, Math.PI * 2);
         ctx.fill();
       } else if (val === 65534) {
         // 2-hit Armored Garbage
-        drawBevelCell(ctx, px, py, cellSize, "#9ca3af");
+        drawBevelCell(ctx, px, py, cellSize, "#9ca3af", 1, -1, 0, semanticPatterns);
         ctx.strokeStyle = "#ffffff";
         ctx.lineWidth = 2;
         ctx.strokeRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
         ctx.lineWidth = 1;
       } else if (val === 65535) {
         if (!assetPacks.drawTexturedCell(ctx, px, py, cellSize, "garbage", "G", 7, 1)) {
-          drawBevelCell(ctx, px, py, cellSize, "#6e7681");
+          drawBevelCell(ctx, px, py, cellSize, "#6e7681", 1, -1, 0, semanticPatterns);
         }
       } else {
         const pieceIdx = val - 1;
@@ -710,10 +739,10 @@ export function renderGame(
             ctx.save();
             ctx.shadowColor = fill;
             ctx.shadowBlur = boardGraphics.glowingPieces === "neon" ? 16 : 8;
-            drawBevelCell(ctx, px, py, cellSize, fill, 1, palette === "colorblind" ? pieceIdx : -1, lockedMask);
+            drawBevelCell(ctx, px, py, cellSize, fill, 1, palette === "colorblind" ? pieceIdx : -1, lockedMask, semanticPatterns);
             ctx.restore();
           } else {
-            drawBevelCell(ctx, px, py, cellSize, fill, 1, palette === "colorblind" ? pieceIdx : -1, lockedMask);
+            drawBevelCell(ctx, px, py, cellSize, fill, 1, palette === "colorblind" ? pieceIdx : -1, lockedMask, semanticPatterns);
           }
         }
       }
@@ -831,6 +860,25 @@ export function renderGame(
       ctx.fillRect(boardX, barY, boardW, barH);
       ctx.fillStyle = lockFrac > 0.72 ? "#ef4444" : lockFrac > 0.45 ? "#facc15" : "#00f5ff";
       ctx.fillRect(boardX + (boardW - remW) * 0.5, barY, remW, barH);
+      const maxResets = Math.min(20, Math.max(0, ruleset.lock.max_lock_resets ?? 0));
+      if (!compact && maxResets > 0 && typeof snap.active.lock_resets === "number") {
+        const used = Math.max(0, Math.min(maxResets, snap.active.lock_resets));
+        const remaining = maxResets - used;
+        const pipGap = 3;
+        const pipW = Math.max(4, Math.min(10, Math.floor((boardW - (maxResets - 1) * pipGap) / maxResets)));
+        const totalW = maxResets * pipW + (maxResets - 1) * pipGap;
+        const startX = boardX + (boardW - totalW) * 0.5;
+        const pipY = barY + barH + 3;
+        for (let i = 0; i < maxResets; i++) {
+          ctx.fillStyle =
+            i < remaining
+              ? remaining <= 3
+                ? "#ef4444"
+                : "#38bdf8"
+              : "rgba(255, 255, 255, 0.14)";
+          ctx.fillRect(startX + i * (pipW + pipGap), pipY, pipW, 3);
+        }
+      }
       ctx.restore();
     }
   }
@@ -910,10 +958,10 @@ export function renderGame(
               ctx.save();
               ctx.shadowColor = fill;
               ctx.shadowBlur = boardGraphics.glowingPieces === "neon" ? 20 : 10;
-              drawBevelCell(ctx, px, py, cellSize, fill, bufAlpha, pat, aMasks[i]);
+              drawBevelCell(ctx, px, py, cellSize, fill, bufAlpha, pat, aMasks[i], semanticPatterns);
               ctx.restore();
             } else {
-              drawBevelCell(ctx, px, py, cellSize, fill, bufAlpha, pat, aMasks[i]);
+              drawBevelCell(ctx, px, py, cellSize, fill, bufAlpha, pat, aMasks[i], semanticPatterns);
             }
           }
         }
@@ -1003,6 +1051,24 @@ export function renderGame(
   ctx.moveTo(boardX + 1, boardY + 0.5);
   ctx.lineTo(boardX + boardW - 1, boardY + 0.5);
   ctx.stroke();
+  if (!compact && highestRow >= snap.height - 4) {
+    ctx.setLineDash([]);
+    ctx.strokeStyle = "rgba(239, 68, 68, 0.78)";
+    ctx.lineWidth = 1.6;
+    const minCol = Math.max(0, Math.min(3, snap.width - 1));
+    const maxCol = Math.min(snap.width - 1, 6);
+    const pad = Math.max(4, Math.floor(cellSize * 0.25));
+    for (let col = minCol; col <= maxCol; col++) {
+      const cx = boardX + col * cellSize;
+      const cy = boardY;
+      ctx.beginPath();
+      ctx.moveTo(cx + pad, cy + pad);
+      ctx.lineTo(cx + cellSize - pad, cy + cellSize - pad);
+      ctx.moveTo(cx + cellSize - pad, cy + pad);
+      ctx.lineTo(cx + pad, cy + cellSize - pad);
+      ctx.stroke();
+    }
+  }
   ctx.restore();
 
   // Diegetic Electronic Warfare Jamming Indicator (compact-safe with maxWidth clamp)
@@ -1082,7 +1148,8 @@ export function renderGame(
         holdY + 16,
         boxW,
         boxH - 18,
-        snap.hold_used ? 0.35 : 1
+        snap.hold_used ? 0.35 : 1,
+        semanticPatterns
       );
     } else {
       ctx.fillStyle = "rgba(255, 255, 255, 0.18)";
@@ -1125,7 +1192,7 @@ export function renderGame(
         const fill = piece ? pieceColor(piece, pIdx, palette) : "#38bdf8";
         const cx = ox + dx * cSz;
         const cy = oy + (maxDy - dy) * cSz;
-        drawBevelCell(ctx, cx, cy, cSz, fill, 1, palette === "colorblind" ? pIdx : -1);
+        drawBevelCell(ctx, cx, cy, cSz, fill, 1, palette === "colorblind" ? pIdx : -1, 0, semanticPatterns);
       }
       statY = bpY + bpH + 22;
     }
@@ -1136,8 +1203,9 @@ export function renderGame(
         ? ruleset.hud_stats
         : DEFAULT_HUD_STATS;
     const rightEdge = holdX + boxW - 2;
+    const maxStatY = boardY + boardH - 88;
 
-    if (overlayInfo?.ftText) {
+    if (overlayInfo?.ftText && statY + 18 <= maxStatY) {
       ctx.fillStyle = "#ffffff";
       ctx.font = "700 14px 'JetBrains Mono', monospace";
       ctx.textAlign = "right";
@@ -1145,7 +1213,7 @@ export function renderGame(
       statY += 25;
     }
 
-    if (overlayInfo?.clockText) {
+    if (overlayInfo?.clockText && statY + 18 <= maxStatY) {
       ctx.fillStyle = "#f4f4f5";
       ctx.font = "700 15px 'JetBrains Mono', monospace";
       ctx.textAlign = "right";
@@ -1153,7 +1221,7 @@ export function renderGame(
       statY += 28;
     }
 
-    if ((snap.surge_bank ?? 0) > 0) {
+    if ((snap.surge_bank ?? 0) > 0 && statY + 18 <= maxStatY) {
       ctx.fillStyle = "#ffffff";
       ctx.font = "700 14px 'JetBrains Mono', monospace";
       ctx.textAlign = "right";
@@ -1161,7 +1229,7 @@ export function renderGame(
       statY += 25;
     }
 
-    if ((snap.charge_meter ?? 0) > 0) {
+    if ((snap.charge_meter ?? 0) > 0 && statY + 18 <= maxStatY) {
       ctx.fillStyle = "#d4d4d8";
       ctx.font = "700 14px 'JetBrains Mono', monospace";
       ctx.textAlign = "right";
@@ -1169,7 +1237,7 @@ export function renderGame(
       statY += 25;
     }
 
-    if ((snap.vanguard_shield_left ?? 0) > 0) {
+    if ((snap.vanguard_shield_left ?? 0) > 0 && statY + 18 <= maxStatY) {
       ctx.fillStyle = "#38bdf8";
       ctx.font = "700 14px 'JetBrains Mono', monospace";
       ctx.textAlign = "right";
@@ -1177,7 +1245,7 @@ export function renderGame(
       statY += 25;
     }
 
-    if (snap.celestial_ward_ready) {
+    if (snap.celestial_ward_ready && statY + 18 <= maxStatY) {
       ctx.fillStyle = "#fde047";
       ctx.font = "700 13px 'JetBrains Mono', monospace";
       ctx.textAlign = "right";
@@ -1188,7 +1256,7 @@ export function renderGame(
     for (const key of statKeys) {
       const formatted = formatHudStat(key, snap, ruleset);
       if (!formatted) continue;
-      if (statY + 32 > boardY + boardH) break;
+      if (statY + 32 > maxStatY) break;
       const [label, val] = formatted;
       const isZeroStreak = (key === "b2b" || key === "combo") && val === "0";
       const isHotB2b = key === "b2b" && Number(val) > 0;
@@ -1209,7 +1277,7 @@ export function renderGame(
       statY += 42;
     }
 
-    if (overlayInfo?.failRule && statY + 22 <= boardY + boardH) {
+    if (overlayInfo?.failRule && statY + 22 <= maxStatY) {
       ctx.textAlign = "right";
       ctx.fillStyle = "#f87171";
       ctx.font = "700 13px 'JetBrains Mono', monospace";
@@ -1241,14 +1309,14 @@ export function renderGame(
         // Highlighted Next #1 slot
         ctx.fillStyle = "rgba(255, 255, 255, 0.035)";
         ctx.fillRect(nextX + 1, boardY + 20, nextW - 2, firstSlotH);
-        drawMiniPiece(ctx, piece, pIdx, palette, nextX, boardY + 20, nextW, firstSlotH - 2, 1);
+        drawMiniPiece(ctx, piece, pIdx, palette, nextX, boardY + 20, nextW, firstSlotH - 2, 1, semanticPatterns);
         if (visibleNext > 1) {
           ctx.fillStyle = "rgba(255, 255, 255, 0.1)";
           ctx.fillRect(nextX + 6, boardY + 20 + firstSlotH, nextW - 12, 1);
         }
       } else {
         const sy = boardY + 22 + firstSlotH + (i - 1) * restSlotH;
-        drawMiniPiece(ctx, piece, pIdx, palette, nextX + 4, sy, nextW - 8, restSlotH - 4, 0.9);
+        drawMiniPiece(ctx, piece, pIdx, palette, nextX + 4, sy, nextW - 8, restSlotH - 4, 0.9, semanticPatterns);
       }
     }
   }
@@ -1776,18 +1844,19 @@ export function renderGame(
       motionBlurCtx = motionBlurCanvas.getContext("2d");
     }
     if (motionBlurCanvas && motionBlurCtx) {
-      if (motionBlurCanvas.width !== W || motionBlurCanvas.height !== H) {
-        motionBlurCanvas.width = W;
-        motionBlurCanvas.height = H;
+      if (motionBlurCanvas.width !== ctx.canvas.width || motionBlurCanvas.height !== ctx.canvas.height) {
+        motionBlurCanvas.width = ctx.canvas.width;
+        motionBlurCanvas.height = ctx.canvas.height;
         motionBlurHasFrame = false;
       }
       if (motionBlurHasFrame) {
         ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.globalAlpha = boardGraphics.motionBlur === "strong" ? 0.56 : 0.30;
         ctx.drawImage(motionBlurCanvas, 0, 0);
         ctx.restore();
       }
-      motionBlurCtx.clearRect(0, 0, W, H);
+      motionBlurCtx.clearRect(0, 0, motionBlurCanvas.width, motionBlurCanvas.height);
       motionBlurCtx.drawImage(ctx.canvas, 0, 0);
       motionBlurHasFrame = true;
     }

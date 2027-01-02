@@ -2,7 +2,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{verify_ed25519, PlayerIdentity, ProtocolError};
+use crate::{verify_ed25519, PlayerIdentity, ProtocolError, PROTOCOL_VERSION};
+
+/// Maximum number of accepted gossip events retained in memory per mesh.
+pub const MAX_GOSSIP_EVENTS: usize = 4_096;
+/// Maximum number of slashing records retained in memory per mesh.
+pub const MAX_SLASHING_LOG: usize = 512;
+
+#[inline]
+fn update_len_prefixed(h: &mut Sha256, field: &[u8]) {
+    h.update((field.len() as u32).to_le_bytes());
+    h.update(field);
+}
 
 /// 7σ Engine #6: Signed Causal-DAG / CRDT Gossip Event for serverless Byzantine-resilient P2P meshes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,17 +67,20 @@ pub fn gossip_signing_payload(
     payload_json: &str,
     state_hash: &str,
 ) -> Vec<u8> {
+    let normalized_author = author_pubkey.to_ascii_lowercase();
     let mut h = Sha256::new();
-    h.update(b"alt-f-tetra:gossip:v1");
-    h.update(author_pubkey.as_bytes());
+    h.update(b"alt-f-tetra:gossip");
+    h.update(PROTOCOL_VERSION.to_le_bytes());
+    update_len_prefixed(&mut h, normalized_author.as_bytes());
     h.update(seq.to_le_bytes());
     h.update(tick.to_le_bytes());
+    h.update((parents.len() as u32).to_le_bytes());
     for p in parents {
-        h.update(p.as_bytes());
+        update_len_prefixed(&mut h, p.as_bytes());
     }
-    h.update(kind.as_bytes());
-    h.update(payload_json.as_bytes());
-    h.update(state_hash.as_bytes());
+    update_len_prefixed(&mut h, kind.as_bytes());
+    update_len_prefixed(&mut h, payload_json.as_bytes());
+    update_len_prefixed(&mut h, state_hash.as_bytes());
     h.finalize().to_vec()
 }
 
@@ -80,7 +94,7 @@ impl GossipEvent {
         payload_json: impl Into<String>,
         state_hash: impl Into<String>,
     ) -> Self {
-        let author_pubkey = identity.pubkey_hex();
+        let author_pubkey = identity.pubkey_hex().to_ascii_lowercase();
         let kind = kind.into();
         let payload_json = payload_json.into();
         let state_hash = state_hash.into();
@@ -93,7 +107,7 @@ impl GossipEvent {
             &payload_json,
             &state_hash,
         );
-        let event_id = hex::encode(&digest[..16]);
+        let event_id = hex::encode(&digest);
         let signature = identity.sign_hex(&digest);
         Self {
             event_id,
@@ -109,8 +123,9 @@ impl GossipEvent {
     }
 
     pub fn verify_signature(&self) -> Result<(), ProtocolError> {
+        let normalized_author = self.author_pubkey.to_ascii_lowercase();
         let digest = gossip_signing_payload(
-            &self.author_pubkey,
+            &normalized_author,
             self.seq,
             self.tick,
             &self.parents,
@@ -118,13 +133,13 @@ impl GossipEvent {
             &self.payload_json,
             &self.state_hash,
         );
-        let expected_id = hex::encode(&digest[..16]);
+        let expected_id = hex::encode(&digest);
         if expected_id != self.event_id {
             return Err(ProtocolError::InvalidSignature(String::from(
                 "gossip event_id digest mismatch",
             )));
         }
-        verify_ed25519(&self.author_pubkey, &digest, &self.signature)
+        verify_ed25519(&normalized_author, &digest, &self.signature)
     }
 }
 
@@ -136,7 +151,8 @@ impl GossipMeshState {
     /// Merges an incoming signed `GossipEvent` into the CRDT DAG.
     /// Returns `Ok(true)` if newly inserted, `Ok(false)` if duplicate or author already slashed.
     /// Detects double-signing/equivocation at the same `(author, seq)` and slashes the offender!
-    pub fn merge_event(&mut self, ev: GossipEvent) -> Result<bool, ProtocolError> {
+    pub fn merge_event(&mut self, mut ev: GossipEvent) -> Result<bool, ProtocolError> {
+        ev.author_pubkey = ev.author_pubkey.to_ascii_lowercase();
         ev.verify_signature()?;
         if self.slashed_peers.contains(&ev.author_pubkey) {
             return Ok(false);
@@ -149,6 +165,9 @@ impl GossipMeshState {
             if existing_id != &ev.event_id {
                 // Byzantine equivocation detected! Slash & quarantine peer.
                 self.slashed_peers.insert(ev.author_pubkey.clone());
+                if self.slashing_log.len() >= MAX_SLASHING_LOG {
+                    self.slashing_log.remove(0);
+                }
                 self.slashing_log.push(SlashingRecord {
                     offender_pubkey: ev.author_pubkey.clone(),
                     reason: String::from("equivocation: conflicting signed events at same seq"),
@@ -157,6 +176,21 @@ impl GossipMeshState {
                     detected_at_seq: ev.seq,
                 });
                 return Ok(false);
+            }
+        }
+
+        // Enforce bounded memory on events and author_seq_index
+        if self.events.len() >= MAX_GOSSIP_EVENTS {
+            if let Some(oldest_id) = self
+                .events
+                .values()
+                .min_by_key(|e| (e.tick, e.seq))
+                .map(|e| e.event_id.clone())
+            {
+                if let Some(removed) = self.events.remove(&oldest_id) {
+                    self.author_seq_index
+                        .remove(&(removed.author_pubkey, removed.seq));
+                }
             }
         }
 
@@ -200,10 +234,19 @@ mod tests {
         assert!(mesh.merge_event(ev1.clone()).unwrap());
         assert!(!mesh.merge_event(ev1).unwrap()); // idempotent
 
-        // Equivocation: Alice signs a DIFFERENT event at seq=1 -> slashed!
-        let ev1_evil = GossipEvent::sign_new(&alice, 1, 60, vec![], "attack", "{\"lines\":99}", "hash_evil");
+        // Equivocation: Alice signs a DIFFERENT event at seq=1 with uppercase pubkey -> still slashed!
+        let mut ev1_evil = GossipEvent::sign_new(&alice, 1, 60, vec![], "attack", "{\"lines\":99}", "hash_evil");
+        assert_eq!(ev1_evil.event_id.len(), 64);
+        ev1_evil.author_pubkey = ev1_evil.author_pubkey.to_uppercase();
         assert!(!mesh.merge_event(ev1_evil).unwrap());
         assert!(mesh.slashed_peers.contains(&alice.pubkey_hex()));
         assert_eq!(mesh.slashing_log.len(), 1);
+    }
+
+    #[test]
+    fn gossip_signing_payload_prevents_field_collision() {
+        let a = gossip_signing_payload("aa", 1, 10, &[], "att", "ack", "hash");
+        let b = gossip_signing_payload("aa", 1, 10, &[], "at", "tack", "hash");
+        assert_ne!(a, b);
     }
 }

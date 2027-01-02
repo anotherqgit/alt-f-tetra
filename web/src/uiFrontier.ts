@@ -1,6 +1,4 @@
-import { webGpuSim, type MonteCarloOdds } from "./webgpuSim";
 import { kinematicsTracker } from "./kinematics";
-import { psychoAudio } from "./psychoAudio";
 import type { RenderSnapshot } from "./types";
 
 /**
@@ -89,8 +87,7 @@ export class FrontierUiController {
   private dagEl: HTMLDivElement | null = null;
   private vmModalEl: HTMLDivElement | null = null;
   private coachLabEl: HTMLDivElement | null = null;
-  private lastOddsTick = -999;
-  private lastOdds: MonteCarloOdds | null = null;
+  private lastNexusSig = "";
   private tunnelVisionEnabled = true;
   private onNexusStamp: ((mx: number, my: number) => void) | null = null;
   private onDagCheckout: ((tick: number) => void) | null = null;
@@ -190,16 +187,8 @@ export class FrontierUiController {
       document.body.classList.remove("frontier-tunnel-vision");
     }
 
-    // 4. WebGPU Monte-Carlo Survival Ribbon (async every 20 ticks)
-    if (Math.abs(snap.tick - this.lastOddsTick) >= 20) {
-      this.lastOddsTick = snap.tick;
-      void webGpuSim.evaluateLiveOdds(snap, 1024).then((odds) => {
-        this.lastOdds = odds;
-        this.renderHudStrip(snap, parity, odds);
-      });
-    } else {
-      this.renderHudStrip(snap, parity, this.lastOdds);
-    }
+    // 4. HUD Strip Telemetry
+    this.renderHudStrip(snap, parity);
 
     // 8. Board-Inside-Board Nexus 4×4 Micro-Well PiP
     this.renderNexusPip(snap);
@@ -281,14 +270,15 @@ export class FrontierUiController {
     this.hudStripEl = el;
   }
 
-  private renderHudStrip(snap: RenderSnapshot, parity: ParityTelemetry, odds: MonteCarloOdds | null): void {
+  private renderHudStrip(snap: RenderSnapshot, parity: ParityTelemetry): void {
     if (!this.hudStripEl) return;
     const oddsEl = this.hudStripEl.querySelector("#fh-odds");
     const parityEl = this.hudStripEl.querySelector("#fh-parity");
     const dnaEl = this.hudStripEl.querySelector("#fh-dna");
 
-    if (oddsEl && odds) {
-      oddsEl.textContent = `${odds.recommendedPlan} · DS ${odds.downstackSurvivalPct}% / CS ${odds.counterspikeSurvivalPct}%`;
+    if (oddsEl) {
+      const pressure = parity.topRow >= 13 || snap.pending_garbage >= 6 ? "HIGH PRESSURE" : "STABLE";
+      oddsEl.textContent = `${pressure} · H${parity.topRow} · G${snap.pending_garbage}`;
     }
     if (parityEl) {
       const iWarn = parity.iDependencyCols > 0 ? ` · ${parity.iDependencyCols}× I-DEP` : "";
@@ -298,8 +288,7 @@ export class FrontierUiController {
     }
     if (dnaEl) {
       const dna = kinematicsTracker.computeDna();
-      const audioTag = psychoAudio.enabled ? "DSP ON" : "DSP OFF";
-      dnaEl.textContent = `${dna.archetype} · ENT ${dna.humanEntropyScore} · ${audioTag}`;
+      dnaEl.textContent = `${dna.archetype} · ENT ${dna.humanEntropyScore}`;
     }
   }
 
@@ -317,9 +306,15 @@ export class FrontierUiController {
     if (!this.nexusPipEl) return;
     const nw = snap.nexus_well;
     if (!nw || (nw.charge === 0 && nw.detonations === 0)) {
-      this.nexusPipEl.classList.add("hidden");
+      if (this.lastNexusSig !== "hidden") {
+        this.lastNexusSig = "hidden";
+        this.nexusPipEl.classList.add("hidden");
+      }
       return;
     }
+    const sig = `${nw.charge}:${nw.detonations}:${nw.micro_cells.join(",")}`;
+    if (sig === this.lastNexusSig) return;
+    this.lastNexusSig = sig;
     this.nexusPipEl.classList.remove("hidden");
     const cellsHtml = nw.micro_cells
       .map((val, idx) => {

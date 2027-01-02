@@ -17,7 +17,6 @@ import { encodeAltftReplay } from "./replayCodec";
 import { RollbackTimeline } from "./rollback";
 import { BUILTIN_RULESETS } from "./rulesets";
 import type { RenderSnapshot, Ruleset, ScenarioConfig } from "./types";
-import { predictWinProbXGBoost } from "./xgboost";
 
 export interface PlayerConfig {
   callsign: string;
@@ -2302,17 +2301,9 @@ export class MultiplayerController {
             break;
           }
         }
-        const wp = predictWinProbXGBoost({
-          myHeight: this.latestLocalHeight,
-          oppHeight: oppH,
-          myB2b: 0,
-          oppB2b: snap.b2b_count,
-          myPending: 0,
-          oppPending: snap.pending_garbage,
-          myAttack: 0,
-          oppAttack: snap.stats.attack_sent,
-        });
-        wpEl.textContent = `XGBoost Live Win Probability: ${wp}%`;
+        const advantage = (oppH - this.latestLocalHeight) * 2.8 + snap.pending_garbage * 1.5 - snap.b2b_count * 1.2;
+        const wp = Math.max(5, Math.min(95, Math.round(50 + advantage)));
+        wpEl.textContent = `Live Win Estimate: ${wp}%`;
         wpEl.style.display = "block";
       }
     }

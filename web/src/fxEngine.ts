@@ -108,13 +108,13 @@ function loadVfxSettings(): VfxSettings {
     const raw = localStorage.getItem(VFX_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<VfxSettings>;
-      return { ...VFX_PRESETS.arcade, ...parsed };
+      return { ...VFX_PRESETS.pro, ...parsed };
     }
   } catch {
     // ignore
   }
   const legacyMinimal = localStorage.getItem("alt-f-tetra.fxMode") === "minimal";
-  return { ...(legacyMinimal ? VFX_PRESETS.tournament : VFX_PRESETS.arcade) };
+  return { ...(legacyMinimal ? VFX_PRESETS.tournament : VFX_PRESETS.pro) };
 }
 
 interface Particle {

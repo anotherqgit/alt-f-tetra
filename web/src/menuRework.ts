@@ -1,4 +1,4 @@
-import { gpuSdfBoard } from "./gpuBoardEngine";
+import { getBoardTheme } from "./state/settingsStore";
 
 /**
  * 7σ Menus & Workbench Rework Controller:
@@ -22,6 +22,7 @@ const MINI_SHAPES: Array<Array<[number, number]>> = [
 
 export class MenuReworkController {
   private rafId: number | null = null;
+  private configObserver: MutationObserver | null = null;
   private settingsPiece = { idx: 0, x: 3, y: 2 };
 
   public init(opts: { onPostGameShortcut?: (key: "r" | "w" | "z") => void }): void {
@@ -29,7 +30,7 @@ export class MenuReworkController {
     this.mountSettingsSandbox();
     this.mountStudioWorkbench();
     this.mountShortcuts(opts.onPostGameShortcut);
-    this.startLoop();
+    this.observeConfigTab();
   }
 
   /** 2. Interactive Mode Gallery: hover-animated micro-preview canvas on solo mode cards. */
@@ -48,6 +49,7 @@ export class MenuReworkController {
       let hoverRaf: number | null = null;
       let t = 0;
       card.addEventListener("mouseenter", () => {
+        if (hoverRaf !== null) cancelAnimationFrame(hoverRaf);
         const tick = () => {
           t += 1;
           this.drawModeMicroPreview(cv, id, t);
@@ -73,6 +75,7 @@ export class MenuReworkController {
     ctx.fillRect(0, 0, w, h);
 
     switch (modeId) {
+      case "sandbox":
       case "free-play": {
         // Sandbox grid + painting brush placing colored cells
         ctx.strokeStyle = "rgba(255,255,255,0.1)";
@@ -765,6 +768,16 @@ export class MenuReworkController {
   private mountShortcuts(onPostGameShortcut?: (key: "r" | "w" | "z") => void): void {
     window.addEventListener("keydown", (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (
+        activeEl &&
+        (activeEl.tagName === "INPUT" ||
+          activeEl.tagName === "TEXTAREA" ||
+          activeEl.tagName === "SELECT" ||
+          activeEl.isContentEditable)
+      ) {
+        return;
+      }
       const pg = document.getElementById("postgame-modal");
       if (!pg || !pg.classList.contains("open")) return;
       const k = e.key.toLowerCase();
@@ -772,18 +785,52 @@ export class MenuReworkController {
         e.preventDefault();
         onPostGameShortcut?.(k);
       } else if (e.key === "Escape") {
-        pg.classList.remove("open");
+        e.preventDefault();
+        const backBtn = document.getElementById("btn-pg-back") as HTMLButtonElement | null;
+        if (backBtn) {
+          backBtn.click();
+        } else {
+          pg.classList.remove("open");
+        }
       }
     });
   }
 
+  private observeConfigTab(): void {
+    const tabConfig = document.getElementById("tab-config");
+    if (!tabConfig) return;
+    const syncLoop = () => {
+      if (tabConfig.classList.contains("active")) {
+        this.startLoop();
+      } else {
+        this.stopLoop();
+      }
+    };
+    this.configObserver?.disconnect();
+    this.configObserver = new MutationObserver(syncLoop);
+    this.configObserver.observe(tabConfig, { attributes: true, attributeFilter: ["class"] });
+    syncLoop();
+  }
+
   private startLoop(): void {
+    if (this.rafId !== null) return;
     const step = () => {
       const cfgActive = document.getElementById("tab-config")?.classList.contains("active");
-      if (cfgActive) this.renderSettingsSandboxFrame();
+      if (!cfgActive) {
+        this.rafId = null;
+        return;
+      }
+      this.renderSettingsSandboxFrame();
       this.rafId = requestAnimationFrame(step);
     };
     this.rafId = requestAnimationFrame(step);
+  }
+
+  private stopLoop(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
   }
 
   private renderSettingsSandboxFrame(): void {
@@ -792,8 +839,9 @@ export class MenuReworkController {
     const ctx = cv.getContext("2d");
     if (!ctx) return;
 
-    const mat = gpuSdfBoard.theme.material;
-    const connected = gpuSdfBoard.theme.connectedAutotile;
+    const theme = getBoardTheme();
+    const mat = theme.material;
+    const connected = theme.connectedAutotile;
     const semantic = document.body.classList.contains("semantic-patterns-on");
 
     ctx.clearRect(0, 0, cv.width, cv.height);

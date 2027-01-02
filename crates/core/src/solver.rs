@@ -63,15 +63,31 @@ pub fn synthesize_puzzle(ruleset: &Ruleset, spec: &PuzzleSynthesisSpec) -> Resul
     let mut queue_names: Vec<String> = Vec::new();
 
     for step in 0..count {
-        // Collect all valid carve candidates (piece_idx, rot, x, y) whose cells are ALL currently filled
-        // and whose top exposure allows physical entry (either open above or overhang if requested).
+        // Collect all valid carve candidates (piece_idx, rot, x, y, has_overhang) whose cells are ALL currently filled
+        // and whose cells satisfy vertical drop clearance (or 1-cell lateral tuck clearance when overhang is requested).
+        let is_drop_clear_at = |grid: &[bool], orient: &[crate::ruleset::Coord], ox: i32, oy: i32| -> bool {
+            for c in orient {
+                let cx = ox + c.x;
+                let cy = oy + c.y;
+                if cx < 0 || cx >= w as i32 || cy < 0 || cy >= target_rows as i32 {
+                    return false;
+                }
+                for ay in (cy + 1)..(target_rows as i32) {
+                    let part_of_self = orient.iter().any(|o| ox + o.x == cx && oy + o.y == ay);
+                    if !part_of_self && grid[(ay as usize) * w + (cx as usize)] {
+                        return false;
+                    }
+                }
+            }
+            true
+        };
+
         let mut candidates: Vec<(usize, u8, i32, i32, bool)> = Vec::new();
         for (p_idx, piece) in ruleset.pieces.iter().enumerate() {
             for (rot_idx, orient) in piece.orientations.iter().enumerate() {
                 for y in 0..target_rows as i32 {
                     for x in 0..w as i32 {
                         let mut fits = true;
-                        let mut has_open_top = false;
                         let mut has_overhang = false;
                         for c in orient {
                             let cx = x + c.x;
@@ -84,19 +100,36 @@ pub fn synthesize_puzzle(ruleset: &Ruleset, spec: &PuzzleSynthesisSpec) -> Resul
                                 fits = false;
                                 break;
                             }
-                            // Check cell directly above
                             let above_y = cy + 1;
-                            if above_y >= target_rows as i32 || !grid[(above_y as usize) * w + (cx as usize)] {
-                                has_open_top = true;
-                            } else {
-                                // Above cell is filled — check if it's outside this piece
+                            if above_y < target_rows as i32 && grid[(above_y as usize) * w + (cx as usize)] {
                                 let part_of_self = orient.iter().any(|o| x + o.x == cx && y + o.y == above_y);
                                 if !part_of_self {
                                     has_overhang = true;
                                 }
                             }
                         }
-                        if fits && has_open_top {
+                        if !fits {
+                            continue;
+                        }
+                        let drop_clear = is_drop_clear_at(&grid, orient, x, y);
+                        // For overhang carving on step 0, allow a 1-cell lateral tuck if adjacent column is drop-clear
+                        let tuck_clear = !drop_clear
+                            && spec.require_overhang
+                            && step == 0
+                            && [-1i32, 1i32].iter().any(|&dx| {
+                                let sx = x + dx;
+                                orient.iter().all(|c| {
+                                    let cx = sx + c.x;
+                                    let cy = y + c.y;
+                                    cx >= 0
+                                        && cx < w as i32
+                                        && cy >= 0
+                                        && cy < target_rows as i32
+                                        && (!grid[(cy as usize) * w + (cx as usize)]
+                                            || orient.iter().any(|o| x + o.x == cx && y + o.y == cy))
+                                }) && is_drop_clear_at(&grid, orient, sx, y)
+                            });
+                        if drop_clear || tuck_clear {
                             candidates.push((p_idx, rot_idx as u8, x, y, has_overhang));
                         }
                     }
@@ -162,7 +195,7 @@ pub fn synthesize_puzzle(ruleset: &Ruleset, spec: &PuzzleSynthesisSpec) -> Resul
             tetrio_rngex_seed: None,
         },
         solution_steps: placements,
-        estimated_solution_count: estimated_solution_count.max(1),
+        estimated_solution_count,
         target_clear_rows: target_rows,
     })
 }
@@ -184,21 +217,30 @@ fn count_forward_solutions(
     };
     let mut total = 0u32;
     for orient in &piece.orientations {
-        for x in 0..w as i32 {
-            // Drop from top until resting on floor or filled cell
+        for x in -2..(w as i32) {
+            // Drop from open sky above `h` until resting on floor or filled cell
             let mut valid_y: Option<i32> = None;
-            for y in (0..h as i32).rev() {
-                let mut ok = true;
+            for y in (-2..=(h as i32)).rev() {
+                let mut can_pass = true;
+                let mut inside_box = true;
                 for c in orient {
                     let cx = x + c.x;
                     let cy = y + c.y;
-                    if cx < 0 || cx >= w as i32 || cy < 0 || cy >= h as i32 || grid[(cy as usize) * w + (cx as usize)] {
-                        ok = false;
+                    if cx < 0 || cx >= w as i32 || cy < 0 {
+                        can_pass = false;
+                        break;
+                    }
+                    if cy >= h as i32 {
+                        inside_box = false;
+                    } else if grid[(cy as usize) * w + (cx as usize)] {
+                        can_pass = false;
                         break;
                     }
                 }
-                if ok {
-                    valid_y = Some(y);
+                if can_pass {
+                    if inside_box {
+                        valid_y = Some(y);
+                    }
                 } else {
                     break;
                 }

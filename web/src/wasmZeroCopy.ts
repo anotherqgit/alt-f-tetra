@@ -18,6 +18,14 @@ export function readBoardCellsZeroCopy(
   return game.snapshot_cells_u16();
 }
 
+export interface BinaryActivePiece {
+  pieceIdx: number;
+  x: number;
+  y: number;
+  rotation: number;
+  lockTicks: number;
+}
+
 export interface BinaryRenderView {
   width: number;
   height: number;
@@ -25,6 +33,8 @@ export interface BinaryRenderView {
   b2b: number;
   combo: number;
   pendingGarbage: number;
+  active: BinaryActivePiece | null;
+  ghostY: number | null;
   cells: Uint16Array;
   neighborMasks: Uint16Array;
 }
@@ -41,6 +51,21 @@ export function readBinaryRenderAbi(
   const height = buf[1];
   const vis = width * height;
   if (len < 16 + vis * 2) return null;
+
+  const activeFlag = buf[6];
+  const active: BinaryActivePiece | null =
+    activeFlag > 0
+      ? {
+          pieceIdx: activeFlag - 1,
+          x: buf[7] - 128,
+          y: buf[8] - 128,
+          rotation: buf[9],
+          lockTicks: buf[10],
+        }
+      : null;
+  const ghostRaw = buf[11];
+  const ghostY = active && ghostRaw > 0 ? ghostRaw - 128 : null;
+
   return {
     width,
     height,
@@ -48,6 +73,8 @@ export function readBinaryRenderAbi(
     b2b: buf[3],
     combo: buf[4],
     pendingGarbage: buf[5],
+    active,
+    ghostY,
     cells: buf.subarray(16, 16 + vis),
     neighborMasks: buf.subarray(16 + vis, 16 + vis * 2),
   };

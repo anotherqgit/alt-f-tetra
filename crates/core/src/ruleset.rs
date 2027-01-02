@@ -955,6 +955,43 @@ impl Ruleset {
                 "next_queue_size must be in 1..=32",
             )));
         }
+        if let Some(col) = self.mechanics.split_column {
+            if col >= self.board.width {
+                return Err(RulesetError::InvalidField(String::from(
+                    "mechanics.split_column must be < board.width",
+                )));
+            }
+        }
+        if self.mechanics.garbage_holes_per_line > 0
+            && (self.mechanics.garbage_holes_per_line as usize) >= self.board.width
+        {
+            return Err(RulesetError::InvalidField(String::from(
+                "mechanics.garbage_holes_per_line must be < board.width",
+            )));
+        }
+        if self.mechanics.hold_slots > 3 {
+            return Err(RulesetError::InvalidField(String::from(
+                "mechanics.hold_slots must be <= 3",
+            )));
+        }
+        for (field, pct) in [
+            ("mechanics.armored_garbage_chance_pct", self.mechanics.armored_garbage_chance_pct),
+            ("mechanics.bomb_garbage_chance_pct", self.mechanics.bomb_garbage_chance_pct),
+            ("mechanics.reflect_spin_pct", self.mechanics.reflect_spin_pct),
+            ("mechanics.ice_garbage_chance_pct", self.mechanics.ice_garbage_chance_pct),
+            ("mechanics.heavy_garbage_chance_pct", self.mechanics.heavy_garbage_chance_pct),
+            ("mechanics.spark_garbage_chance_pct", self.mechanics.spark_garbage_chance_pct),
+            ("mechanics.stealth_garbage_chance_pct", self.mechanics.stealth_garbage_chance_pct),
+            ("mechanics.shift_garbage_chance_pct", self.mechanics.shift_garbage_chance_pct),
+            ("mechanics.special_garbage_chance_pct", self.mechanics.special_garbage_chance_pct),
+            ("mechanics.special_pieces_chance_pct", self.mechanics.special_pieces_chance_pct),
+        ] {
+            if pct > 100 {
+                return Err(RulesetError::InvalidField(format!(
+                    "{field} must be in 0..=100"
+                )));
+            }
+        }
         Ok(())
     }
 

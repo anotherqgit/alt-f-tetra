@@ -113,6 +113,12 @@ export class WasmInputTranslator {
   free(): void;
   set_config(config_json: string): void;
   on_piece_lock(): void;
+  /**
+   * Zero-JSON bitmask translation for 60Hz hot paths:
+   * bit0=left, bit1=right, bit2=soft_drop, bit3=hard_drop,
+   * bit4=rotate_cw, bit5=rotate_ccw, bit6=rotate_180, bit7=hold, bit8=just_spawned.
+   */
+  translate_mask(mask: number): number;
   constructor(config_json: string);
   translate(raw_json: string, just_spawned: boolean): number;
 }
@@ -167,6 +173,7 @@ export interface InitOutput {
   readonly wasminputtranslator_on_piece_lock: (a: number) => void;
   readonly wasminputtranslator_set_config: (a: number, b: number, c: number) => [number, number];
   readonly wasminputtranslator_translate: (a: number, b: number, c: number, d: number) => [number, number, number];
+  readonly wasminputtranslator_translate_mask: (a: number, b: number) => number;
   readonly __wbindgen_export_0: WebAssembly.Table;
   readonly __wbindgen_malloc: (a: number, b: number) => number;
   readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

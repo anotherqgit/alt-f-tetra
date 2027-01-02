@@ -45,8 +45,21 @@ impl SpatialNnueModel {
         WEIGHTS_TRAINED
     }
 
+    #[inline]
+    pub fn has_valid_dimensions(&self) -> bool {
+        self.w1.len() == SPATIAL_HIDDEN_DIM * SPATIAL_IN_DIM
+            && self.b1.len() == SPATIAL_HIDDEN_DIM
+            && self.w2.len() == SPATIAL_HEADS * SPATIAL_HIDDEN_DIM
+            && self.b2.len() == SPATIAL_HEADS
+            && self.w_policy.len() == SPATIAL_HIDDEN_DIM
+    }
+
     /// Forward pass returning `(5 Value Heads, Policy Prior, 48-dim Hidden Activations)`.
+    /// Returns safe zero fallback if weight dimensions are malformed.
     pub fn forward(&self, feat: &[f32; SPATIAL_IN_DIM]) -> ([f32; SPATIAL_HEADS], f32, [f32; SPATIAL_HIDDEN_DIM]) {
+        if !self.has_valid_dimensions() {
+            return ([0.0f32; SPATIAL_HEADS], 0.0f32, [0.0f32; SPATIAL_HIDDEN_DIM]);
+        }
         let mut hidden = [0.0f32; SPATIAL_HIDDEN_DIM];
         for h in 0..SPATIAL_HIDDEN_DIM {
             let mut acc = self.b1[h];
@@ -84,6 +97,9 @@ impl SpatialNnueModel {
         lr: f32,
         weight_decay: f32,
     ) -> f32 {
+        if !self.has_valid_dimensions() {
+            return 0.0;
+        }
         let (pred_heads, pred_pol, hidden) = self.forward(feat);
         let mut d_hidden = [0.0f32; SPATIAL_HIDDEN_DIM];
         let mut total_loss = 0.0f32;
@@ -270,28 +286,43 @@ pub fn extract_spatial_features(
     let avg_h = sum_h as f32 / eff_w as f32;
     let parity_imbalance = even_cells.abs_diff(odd_cells);
 
-    // Populate 64-dim spatial feature vector
+    // Populate 64-dim spatial feature vector using bucket aggregation so >10-wide boards never drop columns
+    // (on 10-wide boards, each bucket is exactly [x..x+1], bit-identical to 1:1 indexing).
+    let mut bin_h = [0.0f32; 10];
+    let mut bin_cav = [0.0f32; 10];
+    let mut bin_cov = [0.0f32; 10];
+    for x in 0..10 {
+        let start = (x * eff_w) / 10;
+        let end = (((x + 1) * eff_w) / 10).max(start + 1).min(eff_w);
+        let count = (end - start).max(1) as f32;
+        let mut h_sum = 0usize;
+        let mut cav_sum = 0usize;
+        let mut cov_sum = 0usize;
+        for cx in start..end {
+            h_sum += col_h[cx];
+            cav_sum += col_cav[cx];
+            cov_sum += col_cov[cx];
+        }
+        bin_h[x] = h_sum as f32 / count;
+        bin_cav[x] = cav_sum as f32 / count;
+        bin_cov[x] = cov_sum as f32 / count;
+    }
     // 0..10: column heights
     for x in 0..10 {
-        let cx = (x * eff_w) / 10;
-        feat[x] = (col_h[cx] as f32 / 20.0).min(1.2);
+        feat[x] = (bin_h[x] / 20.0).min(1.2);
     }
     // 10..19: adjacent height deltas (exact 2D contour)
     for x in 0..9 {
-        let cx0 = (x * eff_w) / 10;
-        let cx1 = ((x + 1) * eff_w) / 10;
-        let d = (col_h[cx1] as f32 - col_h[cx0] as f32).clamp(-6.0, 6.0);
+        let d = (bin_h[x + 1] - bin_h[x]).clamp(-6.0, 6.0);
         feat[10 + x] = d / 6.0;
     }
     // 19..29: per-column enclosed cavities
     for x in 0..10 {
-        let cx = (x * eff_w) / 10;
-        feat[19 + x] = (col_cav[cx] as f32 / 4.0).min(2.0);
+        feat[19 + x] = (bin_cav[x] / 4.0).min(2.0);
     }
     // 29..39: per-column cover depth above holes
     for x in 0..10 {
-        let cx = (x * eff_w) / 10;
-        feat[29 + x] = (col_cov[cx] as f32 / 10.0).min(2.0);
+        feat[29 + x] = (bin_cov[x] / 10.0).min(2.0);
     }
     // 39..51: row fill densities for bottom 12 rows
     for y in 0..12 {

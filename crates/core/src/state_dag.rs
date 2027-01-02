@@ -1,4 +1,4 @@
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -45,8 +45,8 @@ pub struct StateNodeMeta {
 #[derive(Debug, Clone)]
 pub struct StateDag {
     nodes: BTreeMap<StateNodeId, StateNode>,
-    /// Ring buffer of recent main-branch node IDs for O(1) bounded memory eviction.
-    ring: Vec<StateNodeId>,
+    /// Ring buffer of recent node IDs across all branches for O(1) bounded memory eviction.
+    ring: VecDeque<StateNodeId>,
     max_ring_len: usize,
     next_id: StateNodeId,
     next_branch_id: u32,
@@ -70,9 +70,11 @@ impl StateDag {
         };
         let mut nodes = BTreeMap::new();
         nodes.insert(1, root);
+        let mut ring = VecDeque::with_capacity(max_ring_len.max(64) + 1);
+        ring.push_back(1);
         Self {
             nodes,
-            ring: alloc::vec![1],
+            ring,
             max_ring_len: max_ring_len.max(64),
             next_id: 2,
             next_branch_id: 1,
@@ -87,6 +89,18 @@ impl StateDag {
 
     pub fn active_state(&self) -> Option<&GameState> {
         self.nodes.get(&self.active_head).map(|n| n.state.as_ref())
+    }
+
+    fn evict_excess(&mut self) {
+        while self.ring.len() > self.max_ring_len {
+            let Some(evicted) = self.ring.pop_front() else {
+                break;
+            };
+            // Preserve root (id=1) and any active/fork heads
+            if evicted != 1 && evicted != self.active_head && Some(evicted) != self.fork_head {
+                self.nodes.remove(&evicted);
+            }
+        }
     }
 
     /// Commits a new immutable snapshot child under `parent_id`.
@@ -113,16 +127,8 @@ impl StateDag {
             state: Arc::new(state),
         };
         self.nodes.insert(id, node);
-        if branch_id == 0 {
-            self.ring.push(id);
-            while self.ring.len() > self.max_ring_len {
-                let evicted = self.ring.remove(0);
-                // Preserve root (id=1) and any active/fork heads
-                if evicted != 1 && evicted != self.active_head && Some(evicted) != self.fork_head {
-                    self.nodes.remove(&evicted);
-                }
-            }
-        }
+        self.ring.push_back(id);
+        self.evict_excess();
         id
     }
 
@@ -161,6 +167,8 @@ impl StateDag {
         };
         self.nodes.insert(id, forked);
         self.fork_head = Some(id);
+        self.ring.push_back(id);
+        self.evict_excess();
         Some(id)
     }
 
@@ -193,22 +201,27 @@ impl StateDag {
         self.active_head
     }
 
-    /// Finds the nearest ancestor node at or before `target_tick` along `active_head`'s lineage.
+    /// Finds the nearest retained ancestor node at or before `target_tick` along `active_head`'s lineage.
+    /// If older ancestors were evicted, clamps cleanly to the oldest retained ancestor.
     pub fn find_ancestor_at_or_before(&self, target_tick: u64) -> Option<StateNodeId> {
         let mut cur = Some(self.active_head);
+        let mut oldest_retained = None;
         while let Some(id) = cur {
-            let node = self.nodes.get(&id)?;
+            let Some(node) = self.nodes.get(&id) else {
+                break;
+            };
+            oldest_retained = Some(id);
             if node.tick <= target_tick {
                 return Some(id);
             }
             cur = node.parent;
         }
-        None
+        oldest_retained
     }
 
     /// Retroactively injects `garbage_lines` at `ticks_ago` in the past and deterministically
     /// re-simulates the exact recorded input sequence forward to the present tick!
-    /// Returns `(new_head_id, ticks_resimulated)` or `None` if no ancestor exists.
+    /// Clamps cleanly to the oldest retained ancestor if older nodes were pruned.
     pub fn retroactive_inject_garbage(
         &mut self,
         ticks_ago: u64,
@@ -220,19 +233,27 @@ impl StateDag {
         let head_tick = self.nodes.get(&self.active_head)?.tick;
         let target_tick = head_tick.saturating_sub(ticks_ago);
 
-        // Collect suffix (input_bits, existing_garbage) from ancestor+1 ..= active_head
+        // Collect suffix (input_bits, existing_garbage) from anchor+1 ..= active_head
         let mut suffix: Vec<(u16, u32)> = Vec::new();
         let mut cur = Some(self.active_head);
         let mut anchor_id = self.active_head;
 
         while let Some(id) = cur {
-            let node = self.nodes.get(&id)?;
+            let Some(node) = self.nodes.get(&id) else {
+                break;
+            };
+            anchor_id = id;
             if node.tick <= target_tick || node.parent.is_none() {
-                anchor_id = id;
+                break;
+            }
+            let Some(parent_id) = node.parent else {
+                break;
+            };
+            if !self.nodes.contains_key(&parent_id) {
                 break;
             }
             suffix.push((node.input_bits, node.injected_garbage));
-            cur = node.parent;
+            cur = Some(parent_id);
         }
         suffix.reverse();
 

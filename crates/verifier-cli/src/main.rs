@@ -177,26 +177,55 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         let seed = args.get(4).and_then(|s| s.parse::<u64>().ok()).unwrap_or(42);
-        let ra = Ruleset::from_json(&fs::read_to_string(&args[1]).unwrap_or_default());
-        let rb = Ruleset::from_json(&fs::read_to_string(&args[2]).unwrap_or_default());
-        match (ra, rb) {
-            (Ok(a), Ok(b)) => match breed_rulesets(&a, &b, 1, seed, 50) {
-                Ok(evolved) => {
-                    let json = serde_json::to_string_pretty(&evolved.ruleset).unwrap();
-                    let _ = fs::write(&args[3], json);
-                    println!(
-                        "Evolved '{}' -> {} (mutations: {:?})",
-                        evolved.ruleset.name, args[3], evolved.lineage.mutations_applied
-                    );
-                    return ExitCode::SUCCESS;
-                }
-                Err(e) => {
-                    eprintln!("ERROR: {e}");
+        let raw_a = match fs::read_to_string(&args[1]) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("ERROR: failed to read parent A '{}': {e}", args[1]);
+                return ExitCode::FAILURE;
+            }
+        };
+        let raw_b = match fs::read_to_string(&args[2]) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("ERROR: failed to read parent B '{}': {e}", args[2]);
+                return ExitCode::FAILURE;
+            }
+        };
+        let a = match Ruleset::from_json(&raw_a) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("ERROR: failed to parse parent A '{}': {e}", args[1]);
+                return ExitCode::FAILURE;
+            }
+        };
+        let b = match Ruleset::from_json(&raw_b) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("ERROR: failed to parse parent B '{}': {e}", args[2]);
+                return ExitCode::FAILURE;
+            }
+        };
+        match breed_rulesets(&a, &b, 1, seed, 50) {
+            Ok(evolved) => {
+                let json = match serde_json::to_string_pretty(&evolved.ruleset) {
+                    Ok(j) => j,
+                    Err(e) => {
+                        eprintln!("ERROR: failed to serialize evolved ruleset: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                if let Err(e) = fs::write(&args[3], json) {
+                    eprintln!("ERROR: failed to write evolved ruleset '{}': {e}", args[3]);
                     return ExitCode::FAILURE;
                 }
-            },
-            _ => {
-                eprintln!("ERROR: failed to parse parent rulesets");
+                println!(
+                    "Evolved '{}' -> {} (mutations: {:?})",
+                    evolved.ruleset.name, args[3], evolved.lineage.mutations_applied
+                );
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("ERROR: {e}");
                 return ExitCode::FAILURE;
             }
         }

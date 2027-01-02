@@ -118,9 +118,20 @@
           </nav>
         </div>
         <div class="postgame-modal" id="about-game-modal">
-          <div class="postgame-card" style="max-width:340px;text-align:center">
-            <p style="margin:24px 0;font-size:15px">nothing here</p>
-            <button class="btn btn-sm" id="btn-about-close">Close</button>
+          <div class="postgame-card" style="max-width:420px;text-align:left">
+            <h3 style="margin:0 0 8px 0;letter-spacing:0.04em">About ALT-F-TETRA</h3>
+            <p class="status-msg" style="margin:0 0 12px 0;line-height:1.45">
+              Deterministic Rust + WebAssembly block-stacking engine with custom rulesets, replays, campaign bosses, and multiplayer.
+            </p>
+            <p class="status-msg" style="margin:0 0 12px 0;line-height:1.45">
+              <strong>Controls:</strong> Arrows move/soft-drop · Space hard-drop · Z / X / A rotate · C / Shift hold · R restart · Hold Esc for menu.
+            </p>
+            <p class="status-msg" style="margin:0 0 16px 0;line-height:1.45">
+              <strong>Shortcuts:</strong> <code>Ctrl+K</code> Command Palette · <code>Ctrl+Shift+P</code> Quick Archetype &amp; Settings Switcher.
+            </p>
+            <div class="btn-row" style="justify-content:flex-end;margin:0">
+              <button class="btn btn-sm primary" id="btn-about-close">Close</button>
+            </div>
           </div>
         </div>
         <!-- First-Start Welcome Popup -->
@@ -133,7 +144,7 @@
               <span>Mute Music</span>
             </label>
             <div class="btn-row" style="justify-content:center;gap:10px;flex-wrap:wrap">
-              <button id="btn-welcome-freeplay" class="btn primary">Jump Right In to Sandbox</button>
+              <button id="btn-welcome-freeplay" class="btn primary">Play 40-Line Sprint</button>
               <button id="btn-welcome-menu" class="btn">Main Menu</button>
             </div>
           </div>

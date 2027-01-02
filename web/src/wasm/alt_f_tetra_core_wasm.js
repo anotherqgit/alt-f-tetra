@@ -842,6 +842,17 @@ export class WasmInputTranslator {
         wasm.wasminputtranslator_on_piece_lock(this.__wbg_ptr);
     }
     /**
+     * Zero-JSON bitmask translation for 60Hz hot paths:
+     * bit0=left, bit1=right, bit2=soft_drop, bit3=hard_drop,
+     * bit4=rotate_cw, bit5=rotate_ccw, bit6=rotate_180, bit7=hold, bit8=just_spawned.
+     * @param {number} mask
+     * @returns {number}
+     */
+    translate_mask(mask) {
+        const ret = wasm.wasminputtranslator_translate_mask(this.__wbg_ptr, mask);
+        return ret;
+    }
+    /**
      * @param {string} config_json
      */
     constructor(config_json) {

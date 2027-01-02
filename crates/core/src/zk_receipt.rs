@@ -1,15 +1,18 @@
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::engine::{GameState, GameStats, MatchStatus};
-use crate::replay::{PlayerReplay, Replay};
+use crate::engine::{GameState, MatchStatus};
+use crate::replay::{PlayerReplay, Replay, ReplayGarbageEvent};
 use crate::ruleset::Ruleset;
+use crate::scenario::ScenarioConfig;
 
-/// Public claims attested by a deterministic zkVM-ready execution receipt.
-/// Verifiers can validate these claims and Merkle-included checkpoints without
-/// exposing the player's private input tape (privacy-preserving world records).
+/// Public claims recorded in a deterministic execution commitment receipt.
+/// Verifiers can validate the structural integrity, Merkle root, and Fiat-Shamir
+/// transcript commitment without inspecting the raw input tape; full execution
+/// soundness requires either replaying the inputs or verifying inside a zkVM.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZkPublicClaims {
     pub ruleset_hash: String,
@@ -32,24 +35,31 @@ pub struct ZkCheckpoint {
     pub input_merkle_leaf: String,
 }
 
-/// Succinct, deterministic, `no_std`-verifiable execution receipt (Fiat-Shamir transcript).
-/// Ready to be wrapped directly inside a RISC Zero / SP1 guest proof without changing the schema.
+/// Deterministic, `no_std`-verifiable SHA-256 execution commitment receipt (Fiat-Shamir transcript).
+/// Note: this is a hash-based deterministic execution commitment (not a standalone SNARK/STARK);
+/// its schema is structured so a RISC Zero / SP1 zkVM guest can emit and attest to it directly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZkExecutionReceipt {
     pub receipt_version: u32,
     pub prover_backend: String,
     pub claims: ZkPublicClaims,
-    /// Merkle root over all 64-tick input chunks (keeps raw inputs private if omitted).
+    /// Merkle root over all input-chunk digests (commits to the input stream without embedding it).
     pub private_input_merkle_root: String,
     /// Periodic state-hash checkpoints for spot-auditability.
     pub checkpoints: Vec<ZkCheckpoint>,
-    /// Fiat-Shamir commitment digest binding `(claims, input_merkle_root, checkpoints)`.
+    /// Fiat-Shamir SHA-256 commitment digest binding `(claims, input_merkle_root, checkpoints)`.
     pub transcript_commitment: String,
-    /// Proof tag derived deterministically from the execution trace (guest-circuit seal).
+    /// Deterministic commitment seal binding `transcript_commitment` and public execution claims.
     pub proof_seal: String,
 }
 
 pub const ZK_RECEIPT_VERSION: u32 = 1;
+
+#[inline]
+fn hash_str(h: &mut Sha256, s: &str) {
+    h.update((s.len() as u32).to_le_bytes());
+    h.update(s.as_bytes());
+}
 
 fn compute_merkle_root(leaves: &[[u8; 32]]) -> [u8; 32] {
     if leaves.is_empty() {
@@ -81,47 +91,61 @@ fn compute_transcript_commitment(
 ) -> String {
     let mut h = Sha256::new();
     h.update(b"alt-f-tetra:zk-transcript:v1");
-    h.update(claims.ruleset_hash.as_bytes());
-    h.update(claims.seed_hex.as_bytes());
+    hash_str(&mut h, &claims.ruleset_hash);
+    hash_str(&mut h, &claims.seed_hex);
     h.update(claims.total_ticks.to_le_bytes());
-    h.update(claims.final_state_hash.as_bytes());
+    h.update([match claims.final_status {
+        MatchStatus::Playing => 0u8,
+        MatchStatus::ToppedOut => 1u8,
+        MatchStatus::Won => 2u8,
+    }]);
+    hash_str(&mut h, &claims.final_state_hash);
     h.update(claims.score.to_le_bytes());
     h.update(claims.lines_cleared.to_le_bytes());
     h.update(claims.attack_sent.to_le_bytes());
     h.update(claims.pieces_locked.to_le_bytes());
     h.update([claims.sentinel_defeated as u8]);
-    h.update(input_merkle_root.as_bytes());
+    hash_str(&mut h, input_merkle_root);
+    h.update((checkpoints.len() as u32).to_le_bytes());
     for cp in checkpoints {
         h.update(cp.tick.to_le_bytes());
-        h.update(cp.state_hash.as_bytes());
-        h.update(cp.input_merkle_leaf.as_bytes());
+        hash_str(&mut h, &cp.state_hash);
+        hash_str(&mut h, &cp.input_merkle_leaf);
     }
     hex::encode(h.finalize())
 }
 
-fn compute_proof_seal(transcript_commitment: &str, stats: &GameStats, final_state_hash: &str) -> String {
+fn compute_proof_seal(transcript_commitment: &str, claims: &ZkPublicClaims) -> String {
     let mut h = Sha256::new();
     h.update(b"alt-f-tetra:zk-seal:v1");
-    h.update(transcript_commitment.as_bytes());
-    h.update(final_state_hash.as_bytes());
-    h.update(stats.spins_full.to_le_bytes());
-    h.update(stats.perfect_clears.to_le_bytes());
-    h.update(stats.max_b2b.to_le_bytes());
-    h.update(stats.max_combo.to_le_bytes());
+    hash_str(&mut h, transcript_commitment);
+    hash_str(&mut h, &claims.final_state_hash);
+    h.update(claims.total_ticks.to_le_bytes());
+    h.update([match claims.final_status {
+        MatchStatus::Playing => 0u8,
+        MatchStatus::ToppedOut => 1u8,
+        MatchStatus::Won => 2u8,
+    }]);
+    h.update(claims.score.to_le_bytes());
+    h.update(claims.lines_cleared.to_le_bytes());
+    h.update(claims.attack_sent.to_le_bytes());
+    h.update(claims.pieces_locked.to_le_bytes());
+    h.update([claims.sentinel_defeated as u8]);
     hex::encode(h.finalize())
 }
 
-/// Runs a deterministic execution of `player` under `ruleset` and emits a `ZkExecutionReceipt`.
-/// When compiled inside a zkVM guest, this exact function produces the verifiable journal.
-pub fn prove_player_execution(
+fn prove_player_execution_with_context(
     ruleset: &Ruleset,
     seed: [u8; 32],
     player: &PlayerReplay,
+    scenario: Option<&ScenarioConfig>,
+    fallback_garbage_by_tick: Option<&BTreeMap<u64, Vec<ReplayGarbageEvent>>>,
     total_ticks: u64,
     checkpoint_interval: u64,
 ) -> Result<ZkExecutionReceipt, String> {
     let ruleset_hash = ruleset.hash().map_err(|e| alloc::format!("{e}"))?;
-    let mut state = GameState::new(ruleset.clone(), seed).map_err(|e| alloc::format!("{e}"))?;
+    let mut state = GameState::new_with_scenario(ruleset.clone(), seed, scenario.cloned())
+        .map_err(|e| alloc::format!("{e}"))?;
     let interval = checkpoint_interval.max(1);
 
     let mut leaf_hashes: Vec<[u8; 32]> = Vec::new();
@@ -132,19 +156,45 @@ pub fn prove_player_execution(
     let mut input_idx = 0usize;
     let mut next_input_tick = player.inputs.first().map(|d| d.dt).unwrap_or(u64::MAX);
     for tick in 0..total_ticks {
+        // Apply recorded incoming garbage on exact tick before stepping (matches Replay::verify).
+        if let Some(g_list) = player.garbage_by_tick.get(&tick) {
+            for g in g_list {
+                if g.amt > 0 {
+                    if let Some(col) = g.col {
+                        state.queue_garbage_at(g.amt, col);
+                    } else {
+                        state.queue_garbage(g.amt);
+                    }
+                }
+            }
+        } else if let Some(top_g) = fallback_garbage_by_tick {
+            if let Some(g_list) = top_g.get(&tick) {
+                for g in g_list {
+                    if g.amt > 0 {
+                        if let Some(col) = g.col {
+                            state.queue_garbage_at(g.amt, col);
+                        } else {
+                            state.queue_garbage(g.amt);
+                        }
+                    }
+                }
+            }
+        }
+
         let one_based = tick + 1;
-        let current_bits = if input_idx < player.inputs.len() && next_input_tick == one_based {
-            let b = player.inputs[input_idx].bits;
+        let mut current_bits = 0u16;
+        // Consume all entries scheduled for this tick (handles dt == 0 safely without stalling).
+        while input_idx < player.inputs.len() && next_input_tick <= one_based {
+            if next_input_tick == one_based {
+                current_bits = player.inputs[input_idx].bits;
+            }
             input_idx += 1;
             if input_idx < player.inputs.len() {
                 next_input_tick = next_input_tick.saturating_add(player.inputs[input_idx].dt);
             } else {
                 next_input_tick = u64::MAX;
             }
-            b
-        } else {
-            0
-        };
+        }
         chunk_hasher.update(tick.to_le_bytes());
         chunk_hasher.update(current_bits.to_le_bytes());
 
@@ -176,7 +226,7 @@ pub fn prove_player_execution(
         seed_hex: hex::encode(seed),
         total_ticks,
         final_status: state.status,
-        final_state_hash: final_state_hash.clone(),
+        final_state_hash,
         score: state.stats.score,
         lines_cleared: state.stats.lines_cleared,
         attack_sent: state.stats.attack_sent,
@@ -186,11 +236,11 @@ pub fn prove_player_execution(
 
     let transcript_commitment =
         compute_transcript_commitment(&claims, &merkle_root, &checkpoints);
-    let proof_seal = compute_proof_seal(&transcript_commitment, &state.stats, &final_state_hash);
+    let proof_seal = compute_proof_seal(&transcript_commitment, &claims);
 
     Ok(ZkExecutionReceipt {
         receipt_version: ZK_RECEIPT_VERSION,
-        prover_backend: String::from("alt-f-tetra-fiat-shamir-zkvm-v1"),
+        prover_backend: String::from("alt-f-tetra-deterministic-commitment-v1"),
         claims,
         private_input_merkle_root: merkle_root,
         checkpoints,
@@ -199,7 +249,27 @@ pub fn prove_player_execution(
     })
 }
 
-/// Generates a receipt for player 0 of a full `Replay`.
+/// Runs a deterministic execution of `player` under `ruleset` and emits a deterministic
+/// execution commitment receipt (`ZkExecutionReceipt`).
+pub fn prove_player_execution(
+    ruleset: &Ruleset,
+    seed: [u8; 32],
+    player: &PlayerReplay,
+    total_ticks: u64,
+    checkpoint_interval: u64,
+) -> Result<ZkExecutionReceipt, String> {
+    prove_player_execution_with_context(
+        ruleset,
+        seed,
+        player,
+        None,
+        None,
+        total_ticks,
+        checkpoint_interval,
+    )
+}
+
+/// Generates a deterministic execution commitment receipt for player 0 of a full `Replay`.
 pub fn prove_replay(replay: &Replay, checkpoint_interval: u64) -> Result<ZkExecutionReceipt, String> {
     let seed_bytes = hex::decode(&replay.seed).map_err(|e| alloc::format!("bad seed hex: {e}"))?;
     let seed: [u8; 32] = seed_bytes
@@ -210,11 +280,19 @@ pub fn prove_replay(replay: &Replay, checkpoint_interval: u64) -> Result<ZkExecu
         .players
         .first()
         .ok_or_else(|| String::from("replay has no players"))?;
-    prove_player_execution(&ruleset, seed, player, player.total_ticks, checkpoint_interval)
+    prove_player_execution_with_context(
+        &ruleset,
+        seed,
+        player,
+        replay.scenario.as_ref(),
+        Some(&replay.garbage_by_tick),
+        player.total_ticks,
+        checkpoint_interval,
+    )
 }
 
-/// Verifies the structural integrity, Merkle root, and Fiat-Shamir transcript commitment
-/// of a `ZkExecutionReceipt` in O(checkpoints) time without needing the raw input tape.
+/// Verifies the structural integrity, Merkle root, Fiat-Shamir transcript commitment,
+/// and deterministic `proof_seal` of a `ZkExecutionReceipt` in O(checkpoints) time.
 pub fn verify_receipt_integrity(receipt: &ZkExecutionReceipt) -> Result<(), String> {
     if receipt.receipt_version != ZK_RECEIPT_VERSION {
         return Err(alloc::format!(
@@ -259,8 +337,9 @@ pub fn verify_receipt_integrity(receipt: &ZkExecutionReceipt) -> Result<(), Stri
     if expected_commitment != receipt.transcript_commitment {
         return Err(String::from("transcript commitment mismatch"));
     }
-    if receipt.proof_seal.len() != 64 {
-        return Err(String::from("invalid proof seal length"));
+    let expected_seal = compute_proof_seal(&receipt.transcript_commitment, &receipt.claims);
+    if receipt.proof_seal != expected_seal {
+        return Err(String::from("proof seal mismatch"));
     }
     Ok(())
 }

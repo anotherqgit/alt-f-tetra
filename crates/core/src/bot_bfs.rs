@@ -35,12 +35,8 @@ pub fn bfs_reachable_placements(state: &GameState, max_nodes: usize) -> Vec<BfsP
     }
 
     let piece = &state.ruleset.pieces[active.piece_idx];
-    let wrap = state.ruleset.mechanics.wrap_x
-        || matches!(
-            state.ruleset.mechanics.topology,
-            BoardTopology::Cylinder | BoardTopology::Mobius | BoardTopology::Torus
-        );
-    let is_mobius = state.ruleset.mechanics.topology == BoardTopology::Mobius;
+    let wrap = state.effective_wrap_x();
+    let is_mobius = state.effective_topology() == BoardTopology::Mobius;
     let rot_disabled = state.ruleset.mechanics.rotation_disabled;
     let allow_180 = state.ruleset.rotation.allow_180;
     let ceil = state.effective_ceiling;

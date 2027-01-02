@@ -38,6 +38,16 @@ fn fast_sqrt(x: f32) -> f32 {
 }
 
 #[inline]
+fn sanitize_score(v: f32) -> f32 {
+    if v.is_finite() { v } else { -1e9 }
+}
+
+#[inline]
+fn sanitize_weight(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+#[inline]
 fn can_place_bb(
     rows: &[u32],
     offsets: &[Coord],
@@ -55,7 +65,7 @@ fn can_place_bb(
         } else if cx < 0 || cx >= w {
             return false;
         }
-        if cy < 0 || cy >= max_h {
+        if cy < 0 || cy >= max_h || (cy as usize) >= rows.len() {
             return false;
         }
         if (rows[cy as usize] & (1u32 << cx)) != 0 {
@@ -63,6 +73,41 @@ fn can_place_bb(
         }
     }
     true
+}
+
+#[inline]
+fn is_blocked_cell_bb(rows: &[u32], x: i32, y: i32, w: i32, max_h: i32, wrap_x: bool) -> bool {
+    if y < 0 || y >= max_h || (y as usize) >= rows.len() {
+        return true;
+    }
+    let cx = if wrap_x {
+        x.rem_euclid(w)
+    } else {
+        if x < 0 || x >= w {
+            return true;
+        }
+        x
+    };
+    (rows[y as usize] & (1u32 << cx)) != 0
+}
+
+#[inline]
+fn is_t_spin_3_corner_bb(
+    rows: &[u32],
+    piece: &PieceDef,
+    x: i32,
+    y: i32,
+    w: i32,
+    max_h: i32,
+    wrap_x: bool,
+) -> bool {
+    let cx = x + piece.pivot_2x.x / 2;
+    let cy = y + piece.pivot_2x.y / 2;
+    let tl = is_blocked_cell_bb(rows, cx - 1, cy + 1, w, max_h, wrap_x) as u8;
+    let tr = is_blocked_cell_bb(rows, cx + 1, cy + 1, w, max_h, wrap_x) as u8;
+    let bl = is_blocked_cell_bb(rows, cx - 1, cy - 1, w, max_h, wrap_x) as u8;
+    let br = is_blocked_cell_bb(rows, cx + 1, cy - 1, w, max_h, wrap_x) as u8;
+    (tl + tr + bl + br) >= 3
 }
 
 #[inline]
@@ -126,10 +171,12 @@ pub fn clone_and_lock_bb(
 }
 
 #[inline]
-fn hash_state(rows: &[u32], h: usize, hold_idx: i32, q_off: usize) -> u64 {
+fn hash_state(rows: &[u32], h: usize, hold_idx: i32, q_off: usize, b2b: u32, combo: u32) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325u64
         ^ ((hold_idx as u64).wrapping_add(7).wrapping_mul(0x9e3779b97f4a7c15))
-        ^ ((q_off as u64).wrapping_add(1).wrapping_mul(0xbf58476d1ce4e5b9));
+        ^ ((q_off as u64).wrapping_add(1).wrapping_mul(0xbf58476d1ce4e5b9))
+        ^ ((b2b as u64).wrapping_add(13).wrapping_mul(0x94d049bb133111eb))
+        ^ ((combo as u64).wrapping_add(29).wrapping_mul(0x517cc1b727220a95));
     for y in 0..h.min(rows.len()) {
         let r = rows[y];
         if r == 0 {
@@ -163,8 +210,16 @@ pub fn bfs_bitboard_placements(
     include_deep_spins: bool,
     max_expand: usize,
 ) -> Vec<BitboardPlacement> {
+    let mut padded_storage: Vec<u32> = Vec::new();
+    let rows: &[u32] = if rows.len() < h + 4 {
+        padded_storage.resize(h + 4, 0);
+        padded_storage[..rows.len()].copy_from_slice(rows);
+        &padded_storage
+    } else {
+        rows
+    };
     let wi = w as i32;
-    let max_h = (h + 4) as i32;
+    let max_h = (h + 4).min(rows.len()) as i32;
     let wrap_x = ruleset.mechanics.wrap_x
         || matches!(
             ruleset.mechanics.topology,
@@ -221,7 +276,16 @@ pub fn bfs_bitboard_placements(
             }
             locked_seen[si] = true;
             let imm = is_immobile_bb(rows, offsets, n.x, n.y, wi, max_h, wrap_x);
-            let is_spin = piece_can_spin && n.last_rot && (imm || piece.name == "T");
+            let is_spin = if !piece_can_spin || !n.last_rot {
+                false
+            } else if piece.is_t_piece || piece.name == "T" {
+                match ruleset.rotation.spin_detection {
+                    SpinDetectionMode::ImmobileAllPieces => imm,
+                    _ => is_t_spin_3_corner_bb(rows, piece, n.x, n.y, wi, max_h, wrap_x),
+                }
+            } else {
+                imm
+            };
             let (after_rows, cleared) = clone_and_lock_bb(rows, offsets, n.x, n.y, w, h, wrap_x);
             let mut full_path = n.path.clone();
             full_path.push(InputFrame::HARD_DROP);
@@ -534,6 +598,20 @@ pub fn search_futures_dag(
         return None;
     }
 
+    // Sanitize NaN/non-finite weights so NaN never poisons scores or outranks finite moves
+    let mut clean_cfg = cfg.clone();
+    clean_cfg.w_survival = sanitize_weight(clean_cfg.w_survival);
+    clean_cfg.w_burst = sanitize_weight(clean_cfg.w_burst);
+    clean_cfg.w_efficiency = sanitize_weight(clean_cfg.w_efficiency);
+    clean_cfg.w_pc = sanitize_weight(clean_cfg.w_pc);
+    clean_cfg.w_combo = sanitize_weight(clean_cfg.w_combo);
+    clean_cfg.w_structure = sanitize_weight(clean_cfg.w_structure);
+    clean_cfg.w_simplicity = sanitize_weight(clean_cfg.w_simplicity);
+    clean_cfg.risk_appetite = sanitize_weight(clean_cfg.risk_appetite);
+    clean_cfg.all_spin_chain_boost = sanitize_weight(clean_cfg.all_spin_chain_boost);
+    clean_cfg.spatial_mask_strength = sanitize_weight(clean_cfg.spatial_mask_strength);
+    let cfg = &clean_cfg;
+
     // Build speculative 7-bag queue up to horizon 9
     let mut queue: Vec<usize> = visible_queue.to_vec();
     let num_pieces = ruleset.pieces.len().min(7);
@@ -606,7 +684,7 @@ pub fn search_futures_dag(
         let (_, prev_stats) = extract_spatial_features(&parent_rows, w, h, 0, false, parent_b2b, pending_garbage);
         let deep_spins = q_off <= 2 && !cfg.only_clean_drops;
 
-        let mut candidates: Vec<DagNode> = Vec::new();
+        let mut candidates: Vec<(DagNode, u64)> = Vec::new();
         let mut seen_local: BTreeMap<u64, bool> = BTreeMap::new();
 
         let mut gen_for_piece = |p_idx: usize, use_hold: bool, next_hold: i32, next_q: usize, hold_pen: f32| {
@@ -623,13 +701,24 @@ pub fn search_futures_dag(
                 if deep_spins { 260 } else { 70 },
             );
             for pl in placements {
-                let h_val = hash_state(&pl.after_rows, h, next_hold, next_q);
+                let did_spin = pl.is_spin && pl.cleared > 0;
+                let next_chain = parent_chain + if did_spin { 1 } else { 0 };
+                let next_b2b = if did_spin || pl.cleared >= 4 {
+                    parent_b2b + 1
+                } else if pl.cleared > 0 {
+                    0
+                } else {
+                    parent_b2b
+                };
+                let next_combo = if pl.cleared > 0 { parent_combo + 1 } else { 0 };
+
+                let h_val = hash_state(&pl.after_rows, h, next_hold, next_q, next_b2b, next_combo);
                 if seen_local.contains_key(&h_val) {
                     continue;
                 }
                 seen_local.insert(h_val, true);
 
-                let (eval_out, stats) = evaluate_spatial_state(
+                let (mut eval_out, stats) = evaluate_spatial_state(
                     model,
                     &pl.after_rows,
                     w,
@@ -644,17 +733,10 @@ pub fn search_futures_dag(
                     Some(prev_stats.total_cavities),
                     cfg,
                 );
+                eval_out.total = sanitize_score(eval_out.total);
+                eval_out.policy_prior = sanitize_weight(eval_out.policy_prior);
+                eval_out.mask_score = sanitize_weight(eval_out.mask_score);
 
-                let did_spin = pl.is_spin && pl.cleared > 0;
-                let next_chain = parent_chain + if did_spin { 1 } else { 0 };
-                let next_b2b = if did_spin || pl.cleared >= 4 {
-                    parent_b2b + 1
-                } else if pl.cleared > 0 {
-                    0
-                } else {
-                    parent_b2b
-                };
-                let next_combo = if pl.cleared > 0 { parent_combo + 1 } else { 0 };
                 let is_pc = pl.cleared > 0 && stats.max_h == 0;
 
                 // STRICTLY REALIZED REWARD (Zero proxy bonuses!)
@@ -670,18 +752,20 @@ pub fn search_futures_dag(
                     realized_step += 80.0 * cfg.w_pc;
                 }
 
-                let cum_realized = parent_cum + realized_step;
+                let cum_realized = sanitize_score(parent_cum + realized_step);
 
-                // Global Transposition Dominance Check
+                // Global Transposition Dominance Check (insert happens only after truncation)
                 if let Some(&best_seen) = tt.get(&h_val) {
                     if best_seen >= cum_realized + 1.0 {
                         continue;
                     }
                 }
-                tt.insert(h_val, cum_realized);
 
-                let static_eval = cum_realized + eval_out.total;
-                let prior = (0.55 + eval_out.policy_prior * 0.25 + if did_spin { 0.35 } else { 0.0 }).clamp(0.05, 2.5);
+                let static_eval = sanitize_score(cum_realized + eval_out.total);
+                let prior = sanitize_weight(
+                    0.55 + eval_out.policy_prior * 0.25 + if did_spin { 0.35 } else { 0.0 },
+                )
+                .clamp(0.05, 2.5);
                 let tag = format!(
                     "{}{}@{}({}){}",
                     if use_hold { "H:" } else { "" },
@@ -691,34 +775,37 @@ pub fn search_futures_dag(
                     if pl.is_spin { "*" } else { "" }
                 );
 
-                candidates.push(DagNode {
-                    rows: pl.after_rows,
-                    hold_idx: next_hold,
-                    q_off: next_q,
-                    b2b: next_b2b,
-                    combo: next_combo,
-                    spin_chain: next_chain,
-                    cum_realized,
-                    static_eval,
-                    policy_prior: prior,
-                    visits: 0,
-                    value_sum: 0.0,
-                    best_leaf: static_eval,
-                    expanded: false,
-                    children: Vec::new(),
-                    parent: Some(node_idx),
-                    use_hold,
-                    piece_idx: p_idx,
-                    x: pl.x,
-                    y: pl.y,
-                    rot: pl.rot,
-                    is_spin: pl.is_spin,
-                    is_tuck: pl.is_tuck,
-                    cleared: pl.cleared,
-                    input_path: pl.input_path,
-                    tag,
-                    eval: Some(eval_out),
-                });
+                candidates.push((
+                    DagNode {
+                        rows: pl.after_rows,
+                        hold_idx: next_hold,
+                        q_off: next_q,
+                        b2b: next_b2b,
+                        combo: next_combo,
+                        spin_chain: next_chain,
+                        cum_realized,
+                        static_eval,
+                        policy_prior: prior,
+                        visits: 0,
+                        value_sum: 0.0,
+                        best_leaf: static_eval,
+                        expanded: false,
+                        children: Vec::new(),
+                        parent: Some(node_idx),
+                        use_hold,
+                        piece_idx: p_idx,
+                        x: pl.x,
+                        y: pl.y,
+                        rot: pl.rot,
+                        is_spin: pl.is_spin,
+                        is_tuck: pl.is_tuck,
+                        cleared: pl.cleared,
+                        input_path: pl.input_path,
+                        tag,
+                        eval: Some(eval_out),
+                    },
+                    h_val,
+                ));
             }
         };
 
@@ -742,12 +829,19 @@ pub fn search_futures_dag(
             return 0;
         }
 
-        candidates.sort_by(|a, b| b.static_eval.total_cmp(&a.static_eval));
+        candidates.sort_by(|a, b| sanitize_score(b.0.static_eval).total_cmp(&sanitize_score(a.0.static_eval)));
         let keep = if q_off == 0 { 16 } else if q_off <= 2 { 8 } else { 5 };
         candidates.truncate(keep);
 
         let mut child_ids = Vec::with_capacity(candidates.len());
-        for c in candidates {
+        for (c, tt_h) in candidates {
+            tt.entry(tt_h)
+                .and_modify(|v| {
+                    if c.cum_realized > *v {
+                        *v = c.cum_realized;
+                    }
+                })
+                .or_insert(c.cum_realized);
             let id = arena.len();
             arena.push(c);
             child_ids.push(id);
@@ -828,7 +922,7 @@ pub fn search_futures_dag(
         } else {
             n.static_eval
         };
-        mean_q * 0.75 + n.best_leaf * 0.25 + fast_sqrt(n.visits as f32) * 0.6
+        sanitize_score(mean_q * 0.75 + n.best_leaf * 0.25 + fast_sqrt(n.visits as f32) * 0.6)
     };
 
     let mut ranked = arena[0].children.clone();

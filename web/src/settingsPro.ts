@@ -1,6 +1,7 @@
-import { psychoAudio } from "./psychoAudio";
+import { effect } from "@preact/signals";
 import { frontierUi } from "./uiFrontier";
 import { uiToast } from "./uiEngine";
+import { settingsSignal, updateSettings } from "./state/settingsStore";
 
 /**
  * All 8 Advanced Settings Systems:
@@ -56,6 +57,26 @@ export class ProSettingsController {
     this.state = this.load();
     this.tryImportFromUrlHash();
     this.applyEffects();
+    effect(() => {
+      const s = settingsSignal.value;
+      const changed =
+        this.state.semanticPatterns !== s.semanticPatterns ||
+        this.state.tournamentLock !== s.tournamentLock;
+      if (changed) {
+        this.state.semanticPatterns = s.semanticPatterns;
+        this.state.tournamentLock = s.tournamentLock;
+        try {
+          localStorage.setItem(PRO_SETTINGS_KEY, JSON.stringify(this.state));
+        } catch {
+          // ignore
+        }
+        this.applyEffects();
+      }
+      const semChk = document.getElementById("opt-pro-semantic") as HTMLInputElement | null;
+      if (semChk) semChk.checked = s.semanticPatterns;
+      const tourChk = document.getElementById("opt-pro-tournament") as HTMLInputElement | null;
+      if (tourChk) tourChk.checked = s.tournamentLock;
+    });
   }
 
   private load(): ProSettingsState {
@@ -76,11 +97,20 @@ export class ProSettingsController {
     } catch {
       // ignore
     }
+    const cur = settingsSignal.value;
+    if (
+      cur.semanticPatterns !== this.state.semanticPatterns ||
+      cur.tournamentLock !== this.state.tournamentLock
+    ) {
+      updateSettings({
+        semanticPatterns: this.state.semanticPatterns,
+        tournamentLock: this.state.tournamentLock,
+      });
+    }
     this.applyEffects();
   }
 
   public applyEffects(): void {
-    psychoAudio.toggle(this.state.psychoDsp);
     frontierUi.setTunnelVision(this.state.tunnelVision && !this.state.tournamentLock);
     document.body.classList.toggle("tournament-locked", this.state.tournamentLock);
     document.body.classList.toggle("semantic-patterns-on", this.state.semanticPatterns);

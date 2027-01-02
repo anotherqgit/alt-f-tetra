@@ -73,6 +73,24 @@ struct RenderSnapshot {
     state_hash: String,
 }
 
+#[inline]
+fn encode_cell_u16(cell: Cell) -> u16 {
+    match cell {
+        Cell::Empty => 0u16,
+        Cell::Piece(id) => id.saturating_add(1),
+        Cell::SpecialGarbage(k) => 65500u16.saturating_add(k as u16),
+        Cell::IceGarbage => 65527u16,
+        Cell::HeavyGarbage => 65528u16,
+        Cell::SparkGarbage => 65529u16,
+        Cell::StealthGarbage => 65530u16,
+        Cell::ShiftGarbage => 65531u16,
+        Cell::Divider => 65532u16,
+        Cell::Bomb => 65533u16,
+        Cell::ArmoredGarbage => 65534u16,
+        Cell::Garbage => u16::MAX,
+    }
+}
+
 fn parse_seed(seed_hex: &str) -> Result<[u8; 32], JsValue> {
     let bytes = hex::decode(seed_hex)
         .map_err(|e| JsValue::from_str(&format!("invalid seed hex: {e}")))?;
@@ -147,12 +165,15 @@ impl WasmGame {
         let events = self.state.step(InputFrame::new(input_bits));
         let g = self.pending_garb_since_commit;
         self.pending_garb_since_commit = 0;
-        let parent = self.dag.active_head;
-        let new_id = self.dag.commit(parent, 0, input_bits, g, self.state.clone());
-        self.dag.active_head = new_id;
-        // Advance parallel Chrono-Fork timeline whenever a fork is active
-        if self.dag.fork_head.is_some() {
-            let _ = self.dag.step_fork(input_bits, g);
+        // Only commit per-tick DAG snapshots when Chrono-Fork / rollback timeline is active
+        if self.state.ruleset.mechanics.chrono_fork_enabled || self.dag.fork_head.is_some() {
+            let parent = self.dag.active_head;
+            let new_id = self.dag.commit(parent, 0, input_bits, g, self.state.clone());
+            self.dag.active_head = new_id;
+            // Advance parallel Chrono-Fork timeline whenever a fork is active
+            if self.dag.fork_head.is_some() {
+                let _ = self.dag.step_fork(input_bits, g);
+            }
         }
         serde_json::to_string(&events)
             .map_err(|e| JsValue::from_str(&format!("serialize events: {e}")))
@@ -185,6 +206,10 @@ impl WasmGame {
             return false;
         }
         self.state.chrono_charges -= 1;
+        // Commit decremented charge to active_head before forking so collapsing cannot duplicate charges.
+        let parent = self.dag.active_head;
+        let updated_id = self.dag.commit(parent, 0, 0, 0, self.state.clone());
+        self.dag.active_head = updated_id;
         self.dag.fork_from_active().is_some()
     }
 
@@ -251,6 +276,7 @@ impl WasmGame {
     }
 
     pub fn queue_garbage_at(&mut self, lines: u32, hole_col: usize) -> Result<String, JsValue> {
+        self.pending_garb_since_commit = self.pending_garb_since_commit.saturating_add(lines);
         let ev = self.state.queue_garbage_at(lines, hole_col);
         serde_json::to_string(&ev)
             .map_err(|e| JsValue::from_str(&format!("serialize event: {e}")))
@@ -318,20 +344,8 @@ impl WasmGame {
             .board
             .cells()
             .iter()
-            .map(|c| match *c {
-                Cell::Empty => 0u16,
-                Cell::Piece(id) => id.saturating_add(1),
-                Cell::SpecialGarbage(k) => 65500u16.saturating_add(k as u16),
-                Cell::IceGarbage => 65527u16,
-                Cell::HeavyGarbage => 65528u16,
-                Cell::SparkGarbage => 65529u16,
-                Cell::StealthGarbage => 65530u16,
-                Cell::ShiftGarbage => 65531u16,
-                Cell::Divider => 65532u16,
-                Cell::Bomb => 65533u16,
-                Cell::ArmoredGarbage => 65534u16,
-                Cell::Garbage => u16::MAX,
-            })
+            .copied()
+            .map(encode_cell_u16)
             .collect()
     }
 
@@ -341,21 +355,8 @@ impl WasmGame {
         if self.cell_buf.len() != cells.len() {
             self.cell_buf.resize(cells.len(), 0);
         }
-        for (dst, c) in self.cell_buf.iter_mut().zip(cells.iter()) {
-            *dst = match *c {
-                Cell::Empty => 0u16,
-                Cell::Piece(id) => id.saturating_add(1),
-                Cell::SpecialGarbage(k) => 65500u16.saturating_add(k as u16),
-                Cell::IceGarbage => 65527u16,
-                Cell::HeavyGarbage => 65528u16,
-                Cell::SparkGarbage => 65529u16,
-                Cell::StealthGarbage => 65530u16,
-                Cell::ShiftGarbage => 65531u16,
-                Cell::Divider => 65532u16,
-                Cell::Bomb => 65533u16,
-                Cell::ArmoredGarbage => 65534u16,
-                Cell::Garbage => u16::MAX,
-            };
+        for (dst, &c) in self.cell_buf.iter_mut().zip(cells.iter()) {
+            *dst = encode_cell_u16(c);
         }
         self.cell_buf.len()
     }
@@ -394,21 +395,7 @@ impl WasmGame {
 
         let cells = self.state.board.cells();
         for i in 0..vis {
-            let val = match cells.get(i).copied().unwrap_or(Cell::Empty) {
-                Cell::Empty => 0u16,
-                Cell::Piece(id) => id.saturating_add(1),
-                Cell::SpecialGarbage(k) => 65500u16.saturating_add(k as u16),
-                Cell::IceGarbage => 65527u16,
-                Cell::HeavyGarbage => 65528u16,
-                Cell::SparkGarbage => 65529u16,
-                Cell::StealthGarbage => 65530u16,
-                Cell::ShiftGarbage => 65531u16,
-                Cell::Divider => 65532u16,
-                Cell::Bomb => 65533u16,
-                Cell::ArmoredGarbage => 65534u16,
-                Cell::Garbage => u16::MAX,
-            };
-            self.render_bin_buf[16 + i] = val;
+            self.render_bin_buf[16 + i] = encode_cell_u16(cells.get(i).copied().unwrap_or(Cell::Empty));
         }
         // Compute 4-neighbor connected-mino autotiling masks (N=1, E=2, S=4, W=8)
         for y in 0..h {
@@ -438,20 +425,8 @@ impl WasmGame {
             .board
             .cells()
             .iter()
-            .map(|c| match *c {
-                Cell::Empty => 0u16,
-                Cell::Piece(id) => id.saturating_add(1),
-                Cell::SpecialGarbage(k) => 65500u16.saturating_add(k as u16),
-                Cell::IceGarbage => 65527u16,
-                Cell::HeavyGarbage => 65528u16,
-                Cell::SparkGarbage => 65529u16,
-                Cell::StealthGarbage => 65530u16,
-                Cell::ShiftGarbage => 65531u16,
-                Cell::Divider => 65532u16,
-                Cell::Bomb => 65533u16,
-                Cell::ArmoredGarbage => 65534u16,
-                Cell::Garbage => u16::MAX,
-            })
+            .copied()
+            .map(encode_cell_u16)
             .collect();
 
         let inv_after = self.state.ruleset.mechanics.invisible_after_ticks as u64;
@@ -518,7 +493,7 @@ impl WasmGame {
             celestial_ward_ready: self.state.has_cmod(146) && !self.state.celestial_ward_used,
             chrono_charges: self.state.chrono_charges,
             chrono_fork_active: self.dag.fork_head.is_some(),
-            topology: self.state.ruleset.mechanics.topology,
+            topology: self.state.effective_topology(),
             piece_economy: self.state.piece_economy.clone(),
             ew_mode_active: self.state.ew_mode_active,
             ew_spoof_ticks: self.state.ew_spoof_ticks,
@@ -568,6 +543,24 @@ impl WasmInputTranslator {
         let raw: RawInputState = serde_json::from_str(raw_json)
             .map_err(|e| JsValue::from_str(&format!("invalid raw input: {e}")))?;
         Ok(self.inner.translate(raw, just_spawned).bits())
+    }
+
+    /// Zero-JSON bitmask translation for 60Hz hot paths:
+    /// bit0=left, bit1=right, bit2=soft_drop, bit3=hard_drop,
+    /// bit4=rotate_cw, bit5=rotate_ccw, bit6=rotate_180, bit7=hold, bit8=just_spawned.
+    pub fn translate_mask(&mut self, mask: u16) -> u16 {
+        let raw = RawInputState {
+            left: (mask & (1 << 0)) != 0,
+            right: (mask & (1 << 1)) != 0,
+            soft_drop: (mask & (1 << 2)) != 0,
+            hard_drop: (mask & (1 << 3)) != 0,
+            rotate_cw: (mask & (1 << 4)) != 0,
+            rotate_ccw: (mask & (1 << 5)) != 0,
+            rotate_180: (mask & (1 << 6)) != 0,
+            hold: (mask & (1 << 7)) != 0,
+        };
+        let just_spawned = (mask & (1 << 8)) != 0;
+        self.inner.translate(raw, just_spawned).bits()
     }
 }
 

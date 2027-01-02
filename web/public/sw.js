@@ -35,8 +35,15 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.protocol !== "http:" && url.protocol !== "https:") return;
-  // Never cache WebSocket upgrades or live multiplayer room polling
-  if (url.pathname.endsWith("/ws") || url.pathname.includes("/rooms/public")) return;
+  // Never cache WebSocket upgrades, live multiplayer room polling, API, or federation endpoints
+  if (
+    url.pathname.endsWith("/ws") ||
+    url.pathname.includes("/rooms/public") ||
+    url.pathname.includes("/api/") ||
+    url.pathname.includes("/federation/")
+  ) {
+    return;
+  }
 
   event.respondWith(
     fetch(req)

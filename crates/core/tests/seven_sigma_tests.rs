@@ -296,3 +296,152 @@ fn uncharted_expanse_frontier_generator_is_deterministic_and_quality_gated() {
     assert_ne!(w1.seed_code, w2.seed_code);
     assert!(w2.quality.novelty_distance >= 1);
 }
+
+#[test]
+fn p0_vm_mod_i32_min_by_neg_one_does_not_panic() {
+    use alt_f_tetra_core::{execute_program, VmEffects, VmRegisters};
+
+    let prog = MechanicsProgram {
+        name: "Mod Overflow Guard".into(),
+        trigger: VmTrigger::OnTick,
+        max_fuel: 16,
+        ops: vec![
+            VmOp::PushConst { val: i32::MIN },
+            VmOp::PushConst { val: -1 },
+            VmOp::Mod,
+            VmOp::EmitAddScore,
+        ],
+    };
+    let mut effects = VmEffects::default();
+    execute_program(&prog, &VmRegisters::default(), &mut effects);
+    assert_eq!(effects.bonus_score, 0);
+    assert_eq!(effects.fuel_used, 4);
+}
+
+#[test]
+fn p0_board_hash_into_no_positional_metadata_collision() {
+    use alt_f_tetra_core::Board;
+    use sha2::{Digest, Sha256};
+
+    let mut b1 = Board::new(10, 20, 4);
+    let mut b2 = Board::new(10, 20, 4);
+    b1.set_with_meta(0, 0, Cell::Piece(1), 42, 7);
+    b1.set_with_meta(1, 0, Cell::Piece(1), 0, 0);
+    b2.set_with_meta(0, 0, Cell::Piece(1), 0, 0);
+    b2.set_with_meta(1, 0, Cell::Piece(1), 42, 7);
+
+    let mut h1 = Sha256::new();
+    b1.hash_into(&mut h1);
+    let mut h2 = Sha256::new();
+    b2.hash_into(&mut h2);
+    assert_ne!(h1.finalize().as_slice(), h2.finalize().as_slice());
+}
+
+#[test]
+fn p0_partial_divider_column_not_duplicated_by_garbage_push() {
+    use alt_f_tetra_core::Board;
+
+    let mut b1 = Board::new(10, 20, 4);
+    // Partial divider pillar at x=3, y=0..4 (like Twin Pillars campaign mod)
+    for y in 0..4 {
+        b1.set(3, y, Cell::Divider);
+    }
+    b1.push_garbage_rows_ex(&[(vec![0], false, None), (vec![0], false, None)]);
+    // Rows 0..4 at x=3 remain Divider, while rows 4..6 must NOT have duplicated Divider cells!
+    for y in 0..4 {
+        assert_eq!(b1.get(3, y), Some(Cell::Divider));
+    }
+    assert_eq!(b1.get(3, 4), Some(Cell::Empty));
+    assert_eq!(b1.get(3, 5), Some(Cell::Empty));
+
+    let mut b2 = Board::new(10, 20, 4);
+    for y in 0..4 {
+        b2.set(3, y, Cell::Divider);
+    }
+    b2.push_typed_garbage_rows(&[(vec![0], Cell::IceGarbage, None)], 1);
+    assert_eq!(b2.get(3, 4), Some(Cell::Empty));
+}
+
+#[test]
+fn p0_zk_receipt_rejects_forged_proof_seal_and_status_tamper() {
+    use alt_f_tetra_core::MatchStatus;
+
+    let rs = standard_ruleset();
+    let seed = [55u8; 32];
+    let frames = vec![InputFrame::EMPTY; 60];
+    let pr = PlayerReplay::from_frames("ed25519:seal-test".into(), &frames);
+    let receipt = prove_player_execution(&rs, seed, &pr, 60, 30).expect("prove ok");
+    assert!(verify_receipt_integrity(&receipt).is_ok());
+
+    // Forged 64-char hex proof_seal must be rejected
+    let mut forged = receipt.clone();
+    forged.proof_seal = "a".repeat(64);
+    assert!(verify_receipt_integrity(&forged).is_err());
+
+    // Tampered final_status must be rejected
+    let mut bad_status = receipt.clone();
+    bad_status.claims.final_status = MatchStatus::Won;
+    assert!(verify_receipt_integrity(&bad_status).is_err());
+}
+
+#[test]
+fn p1_state_dag_bounds_forked_branches_and_clamps_evicted_rollback() {
+    let rs = standard_ruleset();
+    let state = GameState::new(rs, [12u8; 32]).unwrap();
+    let mut dag = StateDag::new(state, 64);
+
+    // Fork and step 200 times on both branches; node count must stay bounded near max_ring_len
+    dag.fork_from_active().unwrap();
+    for _ in 0..200 {
+        dag.step_active(0, 0);
+        dag.step_fork(0, 0);
+    }
+    assert!(dag.list_meta().len() <= 68, "DAG leaked nodes across branches");
+
+    // Asking for tick 1 (evicted) must clamp cleanly to oldest retained ancestor, not return None
+    let anc = dag.find_ancestor_at_or_before(1);
+    assert!(anc.is_some());
+    let retro = dag.retroactive_inject_garbage(500, 1);
+    assert!(retro.is_some());
+}
+
+#[test]
+fn p1_futures_dag_20_row_slice_no_panic_no_false_tspin_and_nan_safe() {
+    use alt_f_tetra_core::{
+        bfs_bitboard_placements, search_futures_dag, NeuralSearchConfig, SpatialNnueModel,
+    };
+
+    let rs = standard_ruleset();
+    let t_piece = rs.pieces.iter().find(|p| p.name == "T").unwrap();
+    let empty_20 = [0u32; 20];
+    let placements = bfs_bitboard_placements(&empty_20, t_piece, 10, 20, &rs, true, 120);
+    assert!(!placements.is_empty());
+    // On an empty board, no T placement can have 3 occupied corners -> zero false T-spins!
+    assert!(
+        placements.iter().all(|p| !p.is_spin),
+        "empty board must never produce false T-spins"
+    );
+
+    // NaN weights must not produce NaN output scores
+    let model = SpatialNnueModel::from_embedded();
+    let mut cfg = NeuralSearchConfig::default();
+    cfg.w_burst = f32::NAN;
+    cfg.w_efficiency = f32::NAN;
+    cfg.node_budget = 200;
+    let out = search_futures_dag(&model, &empty_20, 10, 20, &[0, 1, 2], -1, 0, 0, 0, 0, &rs, &cfg)
+        .expect("search should return finite move");
+    assert!(out.score.is_finite());
+
+    // Malformed NNUE model dimensions must return safe fallback without panicking
+    let bad_model = SpatialNnueModel {
+        w1: vec![],
+        b1: vec![],
+        w2: vec![],
+        b2: vec![],
+        w_policy: vec![],
+        b_policy: 0.0,
+    };
+    let (heads, pol, _) = bad_model.forward(&[0.0; 64]);
+    assert_eq!(heads, [0.0; 5]);
+    assert_eq!(pol, 0.0);
+}

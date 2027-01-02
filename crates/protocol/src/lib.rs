@@ -5,9 +5,35 @@ pub use gossip::{gossip_signing_payload, GossipEvent, GossipMeshState, SlashingR
 use std::collections::BTreeMap;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use rand_core::OsRng;
+use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+/// Current wire and signing protocol version.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Validates and normalizes a 32-byte (64 hex character) public key to canonical lowercase hex.
+pub fn normalize_pubkey_hex(pubkey: &str) -> Result<String, ProtocolError> {
+    if pubkey.len() != 64 || !pubkey.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ProtocolError::InvalidKey(String::from(
+            "pubkey must be 64 hex characters",
+        )));
+    }
+    Ok(pubkey.to_ascii_lowercase())
+}
+
+/// Generates `num_bytes` of cryptographically secure random data encoded as lowercase hex.
+pub fn random_hex(num_bytes: usize) -> String {
+    let mut buf = vec![0u8; num_bytes];
+    OsRng.fill_bytes(&mut buf);
+    hex::encode(buf)
+}
+
+#[inline]
+pub(crate) fn push_len_prefixed(buf: &mut Vec<u8>, field: &[u8]) {
+    buf.extend_from_slice(&(field.len() as u32).to_le_bytes());
+    buf.extend_from_slice(field);
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -94,14 +120,30 @@ pub fn verify_ed25519(
 }
 
 /// Computes `SHA256(nonce_bytes)` hex digest for commit-reveal.
+/// Rejects empty nonces.
 pub fn compute_commit_hex(nonce_hex: &str) -> Result<String, ProtocolError> {
+    if nonce_hex.is_empty() {
+        return Err(ProtocolError::InvalidHex(String::from(
+            "nonce must not be empty",
+        )));
+    }
     let nonce_bytes = hex::decode(nonce_hex)
         .map_err(|e| ProtocolError::InvalidHex(format!("nonce: {e}")))?;
+    if nonce_bytes.is_empty() {
+        return Err(ProtocolError::InvalidHex(String::from(
+            "nonce must not be empty",
+        )));
+    }
     Ok(hex::encode(Sha256::digest(&nonce_bytes)))
 }
 
 /// Verifies that `SHA256(nonce_bytes) == commit_hex`.
 pub fn verify_reveal(commit_hex: &str, nonce_hex: &str) -> Result<bool, ProtocolError> {
+    if commit_hex.len() != 64 || !commit_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ProtocolError::InvalidHex(String::from(
+            "commit must be 64 hex characters",
+        )));
+    }
     let computed = compute_commit_hex(nonce_hex)?;
     Ok(computed.eq_ignore_ascii_case(commit_hex))
 }
@@ -141,12 +183,22 @@ impl CommitRevealSession {
         self.reveals.clear();
     }
 
-    pub fn record_commit(&mut self, pubkey: String, commit_hex: String) {
+    pub fn record_commit(
+        &mut self,
+        pubkey: String,
+        commit_hex: String,
+    ) -> Result<(), ProtocolError> {
+        if commit_hex.len() != 64 || !commit_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ProtocolError::InvalidHex(String::from(
+                "commit must be 64 hex characters",
+            )));
+        }
         // Prevent seed grinding: once a peer has committed or any reveal has started, disallow overwriting commits
         if self.commits.contains_key(&pubkey) || !self.reveals.is_empty() {
-            return;
+            return Ok(());
         }
-        self.commits.insert(pubkey, commit_hex.to_lowercase());
+        self.commits.insert(pubkey, commit_hex.to_ascii_lowercase());
+        Ok(())
     }
 
     pub fn all_committed(&self, expected_peers: &[String]) -> bool {
@@ -194,17 +246,32 @@ impl CommitRevealSession {
     }
 }
 
-/// Canonical signing payloads for wire authentication.
+/// Canonical length-prefixed signing payloads for wire authentication.
 pub fn join_signing_payload(room_id: &str, ruleset_hash: &str) -> Vec<u8> {
-    format!("alt-f-tetra:join:{room_id}:{ruleset_hash}").into_bytes()
+    let mut buf = Vec::with_capacity(32 + room_id.len() + ruleset_hash.len());
+    buf.extend_from_slice(b"alt-f-tetra:join");
+    buf.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
+    push_len_prefixed(&mut buf, room_id.as_bytes());
+    push_len_prefixed(&mut buf, ruleset_hash.as_bytes());
+    buf
 }
 
 pub fn commit_signing_payload(room_id: &str, commit_hex: &str) -> Vec<u8> {
-    format!("alt-f-tetra:commit:{room_id}:{commit_hex}").into_bytes()
+    let mut buf = Vec::with_capacity(32 + room_id.len() + commit_hex.len());
+    buf.extend_from_slice(b"alt-f-tetra:commit");
+    buf.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
+    push_len_prefixed(&mut buf, room_id.as_bytes());
+    push_len_prefixed(&mut buf, commit_hex.as_bytes());
+    buf
 }
 
 pub fn reveal_signing_payload(room_id: &str, nonce_hex: &str) -> Vec<u8> {
-    format!("alt-f-tetra:reveal:{room_id}:{nonce_hex}").into_bytes()
+    let mut buf = Vec::with_capacity(32 + room_id.len() + nonce_hex.len());
+    buf.extend_from_slice(b"alt-f-tetra:reveal");
+    buf.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
+    push_len_prefixed(&mut buf, room_id.as_bytes());
+    push_len_prefixed(&mut buf, nonce_hex.as_bytes());
+    buf
 }
 
 /// Per-player multiplayer lobby configuration (callsign, ready state, team, handicap).
@@ -652,9 +719,14 @@ mod tests {
         let c2 = compute_commit_hex(&n2).unwrap();
 
         let mut sess = CommitRevealSession::new();
-        sess.record_commit(p1.clone(), c1);
-        sess.record_commit(p2.clone(), c2);
+        sess.record_commit(p1.clone(), c1).unwrap();
+        sess.record_commit(p2.clone(), c2).unwrap();
         assert!(sess.all_committed(&[p1.clone(), p2.clone()]));
+
+        // Reject invalid commits and empty nonces
+        assert!(compute_commit_hex("").is_err());
+        assert!(sess.record_commit("peer3".to_string(), "deadbeef".to_string()).is_err());
+        assert!(sess.record_commit("peer3".to_string(), "z".repeat(64)).is_err());
 
         // Tampered reveal must fail
         assert!(sess.record_reveal(&p1, "0000".to_string()).is_err());
@@ -666,5 +738,12 @@ mod tests {
         let seed_ab = sess.try_finalize(&[p1.clone(), p2.clone()]).unwrap().unwrap();
         let seed_ba = derive_match_seed(&[n2, n1]).unwrap();
         assert_eq!(seed_ab, seed_ba);
+    }
+
+    #[test]
+    fn join_signing_payload_prevents_delimiter_injection() {
+        let p1 = join_signing_payload("room:a", "b");
+        let p2 = join_signing_payload("room", "a:b");
+        assert_ne!(p1, p2);
     }
 }

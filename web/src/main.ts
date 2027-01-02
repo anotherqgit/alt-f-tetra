@@ -1,4 +1,8 @@
 import "./styles.css";
+import "./styles/tokens.css";
+import { effect } from "@preact/signals";
+import { mountHypermodernShell } from "./ui/mountShell";
+import { settingsSignal, updateSettings } from "./state/settingsStore";
 import initWasm, {
   WasmGame,
   WasmInputTranslator,
@@ -76,26 +80,12 @@ import { pickRandomSplash } from "./splashes";
 import { TouchControlsOverlay } from "./touchControls";
 import { UIEngineController, uiPrompt, uiToast } from "./uiEngine";
 import { botWorkerClient } from "./botWorkerClient";
-import { generatePuzzleAsync } from "./simWorker";
-import { readBoardCellsZeroCopy } from "./wasmZeroCopy";
-import { webGpuSim } from "./webgpuSim";
-import { psychoAudio } from "./psychoAudio";
+import { readBinaryRenderAbi, readBoardCellsZeroCopy } from "./wasmZeroCopy";
 import { kinematicsTracker } from "./kinematics";
 import { frontierUi } from "./uiFrontier";
 import { proSettings } from "./settingsPro";
 import { uiOverhaul } from "./uiOverhaul";
 import { menuRework } from "./menuRework";
-import {
-  buildMistakeCurriculum,
-  evaluateDualBoardExpectimax,
-  evaluateNnueBitboard,
-  inferUnknownBagBelief,
-} from "./botFrontier";
-import {
-  blindSpotTracker,
-  buildSocraticDebrief,
-  copilotController,
-} from "./botCoachUltra";
 import {
   ExpanseHexMapView,
   applyProceduralChips,
@@ -157,7 +147,6 @@ import {
   verifyZkReceipt,
 } from "./sevenSigma";
 
-void webGpuSim.init();
 window.addEventListener("keydown", () => kinematicsTracker.recordKeyInput(), { passive: true });
 import {
   buildPuzzlePlayConfig,
@@ -229,12 +218,6 @@ import {
   saveTowerTech,
   type TowerRecord,
 } from "./tower";
-import {
-  analyzeSmartCoachXGBoost,
-  auditReplayXGBoost,
-  predictPuzzleDifficultyXGBoost,
-  recordMatchForCoach,
-} from "./xgboost";
 import type {
   CampaignMission,
   CampaignPackId,
@@ -468,6 +451,7 @@ class AltFTetraApp {
   private redoInputSnapshots: number[][] = [];
 
   private game!: WasmGame;
+  private wasmMemory: WebAssembly.Memory | null = null;
   private handling: HandlingConfig = loadHandling();
   private keybinds: Keybinds = loadKeybinds();
   private palette: PaletteId = (localStorage.getItem("alt-f-tetra.palette") as PaletteId) || "neon";
@@ -600,6 +584,10 @@ class AltFTetraApp {
   public onLeaveToMenu?: () => void;
   public onJoinQuickplayLive?: () => void;
 
+  public getWasmMemory(): WebAssembly.Memory | null {
+    return this.wasmMemory;
+  }
+
   async start(): Promise<void> {
     const loaderEl = document.getElementById("launch-loader");
     const loaderFill = document.getElementById("loader-fill");
@@ -610,8 +598,10 @@ class AltFTetraApp {
     };
 
     setLoader(18, "Loading game engine...");
-    await initWasm();
+    const wasmInit = await initWasm();
+    this.wasmMemory = wasmInit.memory;
     markWasmNeuralReady();
+    mountHypermodernShell();
 
     setLoader(42, "Loading background & visuals...");
     await new Promise<void>((resolve) => {
@@ -693,7 +683,7 @@ class AltFTetraApp {
     };
     document.getElementById("btn-welcome-freeplay")?.addEventListener("click", () => {
       markSeen();
-      void this.launchSoloMode("sandbox");
+      void this.launchSoloMode("sprint-40");
     });
     document.getElementById("btn-welcome-menu")?.addEventListener("click", () => {
       markSeen();
@@ -798,10 +788,10 @@ class AltFTetraApp {
   }
 
   private refreshCoachCard(): void {
-    const advice = analyzeSmartCoachXGBoost();
     const pgCoach = document.getElementById("pg-coach-box");
     if (pgCoach) {
-      pgCoach.innerHTML = `<strong>Post-Match Tip (${advice.bottleneck}):</strong> ${advice.headline} → Try <em>${advice.recommendedMode}</em>`;
+      pgCoach.innerHTML =
+        `<strong>Post-Match Tip:</strong> Open Sandbox Neural Bot Studio or All-Spins Scanner to review high-value continuations.`;
     }
   }
 
@@ -2875,8 +2865,8 @@ class AltFTetraApp {
     let paintVal = 65535;
     const canvasCoordsFromEvent = (ev: MouseEvent): [number, number] => {
       const rect = this.canvas.getBoundingClientRect();
-      const scaleX = this.canvas.width / Math.max(1, rect.width);
-      const scaleY = this.canvas.height / Math.max(1, rect.height);
+      const scaleX = 560 / Math.max(1, rect.width);
+      const scaleY = 680 / Math.max(1, rect.height);
       return [(ev.clientX - rect.left) * scaleX, (ev.clientY - rect.top) * scaleY];
     };
     const paintAtPointer = (ev: MouseEvent) => {
@@ -2884,8 +2874,8 @@ class AltFTetraApp {
       if (!this.isFreePlay || (!this.freePlayPaintMode && !maskActive) || this.activeTab !== "play") return;
       const [cx, cy] = canvasCoordsFromEvent(ev);
       const { cellSize, boardX, boardY } = computeBoardLayout(
-        this.canvas.width,
-        this.canvas.height,
+        560,
+        680,
         this.ruleset.board.width,
         this.ruleset.board.height,
         false
@@ -3290,22 +3280,12 @@ class AltFTetraApp {
       this.clearAllModeFlags();
       this.isPuzzleStreak = streakMode;
       this.lastGeneratedPuzzle = p;
-      const xgbDiff = predictPuzzleDifficultyXGBoost({
-        difficulty: p.difficulty,
-        targetLines: p.targetLines,
-        targetSpins: p.targetSpins ?? 0,
-        requirePC: Boolean(p.requirePerfectClear),
-        strictPar: p.strictPar,
-        invisible: p.invisibleStack,
-        liveGravity: p.liveGravity,
-        timeLimitSecs: p.timeLimitSecs,
-      });
       const cfg = buildPuzzlePlayConfig(p);
       this.returnTab = "training";
       this.setChessTurnState(0, true);
       this.resetMatch(p.seed, JSON.stringify(cfg.ruleset, null, 2), cfg.scenario, null, p, null);
       this.switchTab("play");
-      this.showCallout(`${p.title.toUpperCase()} · XGB ${xgbDiff.rating}/10`);
+      this.showCallout(`${p.title.toUpperCase()} · D${p.difficulty}`);
     };
 
     document.getElementById("btn-puz-streak")!.addEventListener("click", () => {
@@ -4967,20 +4947,25 @@ class AltFTetraApp {
     const scalePct = Math.max(50, Math.min(150, Number(localStorage.getItem("alt-f-tetra.boardScale") ?? "100") || 100));
     const baseW = 560;
     const baseH = 680;
-    const isMobile = window.innerWidth <= 900;
-    if (autoSize || isMobile) {
-      const reserveH = isMobile ? 168 : 108;
-      const reserveW = isMobile ? 16 : this.isFreePlay ? 286 : 40;
-      const maxH = Math.max(240, window.innerHeight - reserveH);
-      const maxW = Math.max(220, window.innerWidth - reserveW);
-      const fit = Math.min(maxW / baseW, maxH / baseH) * (isMobile ? 1 : scalePct / 100);
-      this.canvas.style.width = `${Math.round(baseW * fit)}px`;
-      this.canvas.style.height = `${Math.round(baseH * fit)}px`;
-    } else {
-      const k = scalePct / 100;
-      this.canvas.style.width = `${Math.round(baseW * k)}px`;
-      this.canvas.style.height = `${Math.round(baseH * k)}px`;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const targetW = Math.round(baseW * dpr);
+    const targetH = Math.round(baseH * dpr);
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
     }
+    const isMobile = window.innerWidth <= 900;
+    const reserveW = isMobile ? 16 : this.isFreePlay ? 286 : 40;
+    const maxH = isMobile ? Math.max(240, window.innerHeight - 168) : Math.max(320, window.innerHeight - 96);
+    const maxW = Math.max(220, window.innerWidth - reserveW);
+    const maxFit = Math.min(maxW / baseW, maxH / baseH);
+    const desiredFit =
+      autoSize || isMobile
+        ? maxFit * (isMobile ? 1 : scalePct / 100)
+        : Math.min(maxFit, scalePct / 100);
+    const fit = Math.min(maxFit, desiredFit);
+    this.canvas.style.width = `${Math.round(baseW * fit)}px`;
+    this.canvas.style.height = `${Math.round(baseH * fit)}px`;
   }
 
   private setupHandlingUI(): void {
@@ -5252,6 +5237,12 @@ class AltFTetraApp {
     rmCheck.addEventListener("change", () => {
       this.reducedMotion = rmCheck.checked;
       localStorage.setItem("alt-f-tetra.reducedMotion", this.reducedMotion ? "on" : "off");
+      updateSettings({ reducedMotion: this.reducedMotion });
+    });
+    effect(() => {
+      const rm = settingsSignal.value.reducedMotion;
+      this.reducedMotion = rm;
+      if (rmCheck) rmCheck.checked = rm;
     });
 
     this.renderKeybindList();
@@ -5906,16 +5897,6 @@ class AltFTetraApp {
       ["Spins", `${snap.stats.spins_full}F / ${snap.stats.spins_mini}M`],
       ["Perfect Clears", String(snap.stats.perfect_clears)],
     ];
-    recordMatchForCoach({
-      pps,
-      apm,
-      spins: snap.stats.spins_full,
-      maxB2b: snap.stats.max_b2b,
-      maxCombo: snap.stats.max_combo,
-      canceled: snap.stats.garbage_canceled,
-      received: snap.stats.garbage_received,
-      won: snap.status === "won",
-    });
     this.refreshCoachCard();
 
     const grid = document.getElementById("pg-stats-grid")!;
@@ -6344,10 +6325,8 @@ class AltFTetraApp {
             total_ticks: p0.total_ticks,
             garbageByTick: p0.garbage_by_tick ?? p0.garbageByTick ?? parsed.garbage_by_tick ?? parsed.garbageByTick,
           };
-          const audit = auditReplayXGBoost(frames, 60);
           report.textContent =
             `STATUS: ${res.passed ? "VERIFIED PASS" : "FAILED"}\n` +
-            `XGBOOST AUDIT: ${audit.verdict} (${audit.humanProbabilityPct}% Human · ${audit.actionRatePerSec} act/s · σ=${audit.timingStdDev})\n` +
             (res.error ? `Reason: ${res.error}\n` : "") +
             JSON.stringify(res.player_stats, null, 2);
           watchBtn.disabled = false;
@@ -7253,11 +7232,6 @@ class AltFTetraApp {
         bits |= 1 << 6; // Exact audio-clock-synced beat Hard Drop
         this.rhythmPendingDrop = false;
       }
-      // Co-Pilot Shared-Agency Training Wheels (Auto-Hold / Auto-Spin-Finish)
-      if (!this.inMultiplayerMatch && copilotController.mode !== "off") {
-        const cpSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
-        bits |= copilotController.assistTick(cpSnap, this.ruleset);
-      }
       this.fpLastInputBits = bits;
       if (this.isFreePlay && (bits & (1 << 10))) {
         const noHold = (document.getElementById("fp-rule-nohold") as HTMLInputElement)?.checked ?? false;
@@ -7304,10 +7278,6 @@ class AltFTetraApp {
     const eventsJson = this.game.step(bits);
     const events = JSON.parse(eventsJson) as SimEvent[];
     this.sfx.playEvents(events);
-    if (psychoAudio.enabled && events.length > 0) {
-      const liveSnap = JSON.parse(this.game.snapshot_json()) as RenderSnapshot;
-      psychoAudio.onTelemetry(liveSnap, events as unknown as Array<Record<string, unknown>>);
-    }
 
     for (const ev of events) {
       if (ev.type === "piece_locked") {
@@ -7317,7 +7287,6 @@ class AltFTetraApp {
         this.afkPenaltyAccMs = 0;
         const lockX = (ev as unknown as { x?: number }).x;
         if (typeof lockX === "number") {
-          blindSpotTracker.recordColumnLock(lockX);
           if (this.isFreePlay && lockX >= 0 && lockX < this.ruleset.board.width) {
             this.fpHeatmapCounts[lockX] = (this.fpHeatmapCounts[lockX] ?? 0) + 1;
           }
@@ -7563,6 +7532,7 @@ class AltFTetraApp {
             this.ruleset = nextRs;
             this.rulesetJson = JSON.stringify(nextRs, null, 2);
             this.rulesetHash = hash_ruleset(this.rulesetJson);
+            this.game?.free();
             this.game = WasmGame.new_with_scenario(
               this.rulesetJson,
               randomSeedHex(),
@@ -9279,20 +9249,6 @@ app.start().then(() => {
       uiToast.show("Game engine initializing — try again in a second.", "info");
       return;
     }
-    const rs = app.getRuleset();
-    const snap = JSON.parse(g.snapshot_json()) as RenderSnapshot;
-    const belief = inferUnknownBagBelief(snap, rs);
-    const dual = evaluateDualBoardExpectimax(snap, snap, rs);
-    const debrief = buildSocraticDebrief(snap, g.dag_meta_json());
-    const bitRows = new Uint32Array(snap.height + 4);
-    for (let y = 0; y < snap.height; y++) {
-      let mask = 0;
-      for (let x = 0; x < snap.width; x++) {
-        if ((snap.cells[y * snap.width + x] ?? 0) !== 0) mask |= 1 << x;
-      }
-      bitRows[y] = mask;
-    }
-    const nnue = evaluateNnueBitboard(bitRows, snap.width, snap.height, snap.b2b_count, snap.pending_garbage);
 
     frontierUi.openCoachLabModal([
       {
@@ -9306,35 +9262,20 @@ app.start().then(() => {
         },
       },
       {
-        title: "2. Live Co-Pilot Training Wheels",
-        summary: `Mode: ${copilotController.mode.toUpperCase()} (Auto-Hold or Auto-Spin-Finish during solo play).`,
-        actionLabel: "Cycle Co-Pilot Mode",
+        title: "2. Rust/WASM 64D Spatial NNUE Neural Studio",
+        summary: "Tune neural goal weights, spatial masks, and LoRA preference feedback directly inside Sandbox.",
+        actionLabel: "Open Neural Sandbox",
         onAction: () => {
-          const next = copilotController.cycleMode();
-          uiToast.show(`Co-Pilot Mode: ${next.toUpperCase()}`, "ok");
-          openBotCoachLab();
+          void app.launchSoloMode("sandbox");
         },
       },
       {
-        title: "3. Mistake-Cluster Drills & Proof Debrief",
-        summary: `${debrief.map((d) => d.title).join(" · ") || "Synthesize drills directly from your saved replays."}`,
-        actionLabel: "Launch Top Mistake Drill",
-        onAction: async () => {
-          const drills = await buildMistakeCurriculum(rs);
-          if (drills[0]) {
-            app.startCustomCampaignScenario(rs, drills[0].synthesized.scenario, `DRILL: ${drills[0].motif}`);
-            uiToast.show(drills[0].advice, "ok");
-          }
-        },
-      },
-      {
-        title: "4. Dual-Board Expectimax, POMDP Bag & NNUE",
-        summary: `${dual.action} · P(I in 3)=${Math.round(belief.probIWithin3 * 100)}% · P(T in 3)=${Math.round(belief.probTWithin3 * 100)}% · NNUE=${nnue}`,
-        actionLabel: `Jump to Proof Tick ${debrief[0]?.proofTick ?? 0}`,
+        title: "3. Full-Physics Rust BFS Pathfinder",
+        summary: "Enumerate exact reachable placements including kicks and non-Euclidean seams.",
+        actionLabel: "Scan Current Board",
         onAction: () => {
-          const t = debrief[0]?.proofTick ?? 0;
-          const restored = Number(g.rollback_to_tick(BigInt(t)));
-          if (restored >= 0) uiToast.show(`Jumped to proof tick ${restored}!`, "ok");
+          const list = JSON.parse(g.bfs_reachable_placements_json(1024)) as unknown[];
+          uiToast.show(`Rust Full-Physics BFS: ${list.length} exact reachable placements`, "ok");
         },
       },
     ]);
@@ -9403,29 +9344,18 @@ app.start().then(() => {
         run: () => uiOverhaul.toggleOrbitalDrawer(),
       },
       {
-        id: "toggle-psycho",
-        label: "Toggle Psychoacoustic Procedural DSP Audio",
-        category: "AUDIO",
-        keywords: "audio dsp synth psychoacoustic",
-        run: () => {
-          const next = !proSettings.state.psychoDsp;
-          proSettings.syncPsychoDsp(next);
-          uiToast.show(`Psychoacoustic DSP: ${next ? "ON" : "OFF"}`, "info");
-        },
-      },
-      {
         id: "async-puzzle-gen",
-        label: "Generate Async Procedural Puzzle (Worker)",
+        label: "Generate Procedural Puzzle",
         category: "PUZZLE",
-        keywords: "puzzle generator async worker",
-        run: async () => {
-          const p = await generatePuzzleAsync({
+        keywords: "puzzle generator procedural",
+        run: () => {
+          const p = generateProceduralPuzzle({
             ...DEFAULT_PUZZLE_GEN_OPTIONS,
             seedNum: Date.now() & 0xffff,
           });
           const cfg = buildPuzzlePlayConfig(p);
           app.startCustomCampaignScenario(cfg.ruleset, cfg.scenario, `PUZZLE: ${p.title}`);
-          uiToast.show(`Generated "${p.title}" asynchronously!`, "ok");
+          uiToast.show(`Generated "${p.title}"!`, "ok");
         },
       },
       {
@@ -9435,8 +9365,13 @@ app.start().then(() => {
         keywords: "wasm zero copy memory",
         run: () => {
           const g = (app as unknown as { game?: WasmGame }).game;
-          const cells = g ? readBoardCellsZeroCopy(g, null) : new Uint16Array(0);
-          uiToast.show(`Zero-Copy WASM cells: ${cells.length} u16`, "info");
+          const mem = app.getWasmMemory();
+          const bin = g ? readBinaryRenderAbi(g, mem) : null;
+          const cells = bin ? bin.cells : g ? readBoardCellsZeroCopy(g, mem) : new Uint16Array(0);
+          uiToast.show(
+            `Zero-Copy WASM ABI: ${cells.length} u16 · active=${bin?.active ? bin.active.pieceIdx : "none"} · ghostY=${bin?.ghostY ?? "none"}`,
+            "info"
+          );
         },
       },
       {
@@ -9451,45 +9386,10 @@ app.start().then(() => {
       },
       {
         id: "bot-coach-lab",
-        label: "Open Bot & Coach Lab (All 16 AI Tools)",
+        label: "Open Bot & Coach Lab",
         category: "COACH",
-        keywords: "coach bot lab bfs pomdp copilot evo motif bluff debrief",
+        keywords: "coach bot lab bfs neural",
         run: () => openBotCoachLab(),
-      },
-      {
-        id: "toggle-copilot",
-        label: "Cycle Live Co-Pilot Mode (Off / Auto-Hold / Auto-Spin)",
-        category: "COACH",
-        keywords: "copilot auto hold spin assist training",
-        run: () => {
-          const next = copilotController.cycleMode();
-          uiToast.show(`Co-Pilot Mode: ${next.toUpperCase()}`, "ok");
-        },
-      },
-      {
-        id: "coach-curriculum",
-        label: "Generate Mistake-Cluster Training Curriculum",
-        category: "COACH",
-        keywords: "coach curriculum drills mistakes puzzle",
-        run: async () => {
-          const drills = await buildMistakeCurriculum(app.getRuleset());
-          if (drills[0]) {
-            uiToast.show(`Curriculum Ready: ${drills[0].motif} — ${drills[0].advice}`, "ok");
-          }
-        },
-      },
-      {
-        id: "coach-bag-belief",
-        label: "Inspect POMDP 7-Bag Belief & Hold Advice",
-        category: "COACH",
-        keywords: "bag belief pomdp hold probability",
-        run: () => {
-          const g = (app as unknown as { game?: WasmGame }).game;
-          if (!g) return;
-          const snap = JSON.parse(g.snapshot_json()) as RenderSnapshot;
-          const belief = inferUnknownBagBelief(snap, app.getRuleset());
-          uiToast.show(belief.holdAdvice, "info");
-        },
       },
       {
         id: "bot-rust-bfs",

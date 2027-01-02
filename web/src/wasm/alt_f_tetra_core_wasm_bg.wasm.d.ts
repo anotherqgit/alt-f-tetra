@@ -47,6 +47,7 @@ export const wasminputtranslator_new: (a: number, b: number) => [number, number,
 export const wasminputtranslator_on_piece_lock: (a: number) => void;
 export const wasminputtranslator_set_config: (a: number, b: number, c: number) => [number, number];
 export const wasminputtranslator_translate: (a: number, b: number, c: number, d: number) => [number, number, number];
+export const wasminputtranslator_translate_mask: (a: number, b: number) => number;
 export const __wbindgen_export_0: WebAssembly.Table;
 export const __wbindgen_malloc: (a: number, b: number) => number;
 export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

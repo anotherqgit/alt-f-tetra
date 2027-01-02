@@ -535,9 +535,15 @@ impl Board {
                     if matches!(self.cells[dst_start + col], Cell::Divider) {
                         continue;
                     }
-                    self.cells[dst_start + col] = self.cells[src_start + col];
-                    self.cell_lock_tick[dst_start + col] = self.cell_lock_tick[src_start + col];
-                    self.cell_lock_gen[dst_start + col] = self.cell_lock_gen[src_start + col];
+                    if matches!(self.cells[src_start + col], Cell::Divider) {
+                        self.cells[dst_start + col] = Cell::Empty;
+                        self.cell_lock_tick[dst_start + col] = 0;
+                        self.cell_lock_gen[dst_start + col] = 0;
+                    } else {
+                        self.cells[dst_start + col] = self.cells[src_start + col];
+                        self.cell_lock_tick[dst_start + col] = self.cell_lock_tick[src_start + col];
+                        self.cell_lock_gen[dst_start + col] = self.cell_lock_gen[src_start + col];
+                    }
                 }
             }
         }
@@ -712,9 +718,15 @@ impl Board {
                     if matches!(self.cells[dst_start + col], Cell::Divider) {
                         continue;
                     }
-                    self.cells[dst_start + col] = self.cells[src_start + col];
-                    self.cell_lock_tick[dst_start + col] = self.cell_lock_tick[src_start + col];
-                    self.cell_lock_gen[dst_start + col] = self.cell_lock_gen[src_start + col];
+                    if matches!(self.cells[src_start + col], Cell::Divider) {
+                        self.cells[dst_start + col] = Cell::Empty;
+                        self.cell_lock_tick[dst_start + col] = 0;
+                        self.cell_lock_gen[dst_start + col] = 0;
+                    } else {
+                        self.cells[dst_start + col] = self.cells[src_start + col];
+                        self.cell_lock_tick[dst_start + col] = self.cell_lock_tick[src_start + col];
+                        self.cell_lock_gen[dst_start + col] = self.cell_lock_gen[src_start + col];
+                    }
                 }
             }
         }
@@ -1095,13 +1107,15 @@ impl Board {
                 Cell::SpecialGarbage(k) => hasher.update([11u8, k, 0u8]),
             }
         }
-        for &t in &self.cell_lock_tick {
+        for (idx, &t) in self.cell_lock_tick.iter().enumerate() {
             if t != 0 {
+                hasher.update((idx as u32).to_le_bytes());
                 hasher.update(t.to_le_bytes());
             }
         }
-        for &g in &self.cell_lock_gen {
+        for (idx, &g) in self.cell_lock_gen.iter().enumerate() {
             if g != 0 {
+                hasher.update((idx as u32).to_le_bytes());
                 hasher.update(g.to_le_bytes());
             }
         }

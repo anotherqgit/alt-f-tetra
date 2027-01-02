@@ -31,7 +31,6 @@ import { OPENER_DEFS } from "./openers";
 import { listSavedReplays, type SavedReplayRecord } from "./replayStore";
 import { convertTtrmToReplaySet } from "./ttrmParser";
 import type { RenderSnapshot, Ruleset } from "./types";
-import { evolveCartridgeOnGpu, type EvolutionObjective } from "./webgpuSim";
 
 export type MaskBrushMode = "off" | "keep_open" | "target_fill" | "erase";
 
@@ -588,43 +587,13 @@ export class SandboxNeuralController {
   private async startEvolution(): Promise<void> {
     if (this.evoAbort) {
       this.evoAbort.abort();
-    }
-    const abort = new AbortController();
-    this.evoAbort = abort;
-
-    const objSel = (document.getElementById("nn-evo-objective") as HTMLSelectElement)?.value as EvolutionObjective;
-    const durSel = Number((document.getElementById("nn-evo-duration") as HTMLSelectElement)?.value || "15");
-    const startBtn = document.getElementById("btn-nn-evolve-start") as HTMLButtonElement | null;
-    const stopBtn = document.getElementById("btn-nn-evolve-stop") as HTMLButtonElement | null;
-    const bar = document.getElementById("nn-evo-bar") as HTMLDivElement | null;
-    const status = document.getElementById("nn-evo-status");
-
-    if (startBtn) startBtn.disabled = true;
-    if (stopBtn) stopBtn.style.display = "";
-
-    try {
-      const evolved = await evolveCartridgeOnGpu(
-        this.cartridge,
-        objSel || "MAX_APM",
-        durSel,
-        (p) => {
-          const pct = Math.min(100, Math.round((p.elapsedSec / Math.max(1, p.durationSec)) * 100));
-          if (bar) bar.style.width = `${pct}%`;
-          if (status) {
-            const delta = Math.round((p.bestFitness - p.baselineFitness) * 10) / 10;
-            status.textContent = `${p.backend === "webgpu" ? "WebGPU" : "CPU"} · Gen ${p.generation} · Fit ${p.bestFitness} (${delta >= 0 ? "+" : ""}${delta}) · ${p.elapsedSec}s/${p.durationSec}s`;
-          }
-        },
-        abort.signal
-      );
-      this.cartridge = evolved;
-      this.bumpRevision(true);
-      this.host?.onNotify(`Evolution complete: ${evolved.evolutionTag}`);
-    } finally {
       this.evoAbort = null;
-      if (startBtn) startBtn.disabled = false;
-      if (stopBtn) stopBtn.style.display = "none";
     }
+    const status = document.getElementById("nn-evo-status");
+    if (status) {
+      status.textContent = "Use LoRA feedback (👍/👎) or Rust/WASM Neural Futures weights to tune this cartridge.";
+    }
+    this.host?.onNotify("Cartridge evolution uses LoRA preference tuning + Rust/WASM Neural Futures.");
   }
 
   private renderAttributionHud(chosen: EngineMoveCandidate | null): void {

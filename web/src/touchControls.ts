@@ -12,15 +12,15 @@ export interface TouchButtonPos {
 const TOUCH_CFG_KEY = "alt-f-tetra.touch-controls.v1";
 
 const DEFAULT_LAYOUT: TouchButtonPos[] = [
-  { id: "tc-left", label: "←", action: "left", xPct: 8, yPct: 78, sizePx: 64 },
-  { id: "tc-right", label: "→", action: "right", xPct: 24, yPct: 78, sizePx: 64 },
-  { id: "tc-down", label: "↓", action: "soft_drop", xPct: 16, yPct: 89, sizePx: 60 },
-  { id: "tc-hd", label: "⤓", action: "hard_drop", xPct: 16, yPct: 66, sizePx: 62 },
-  { id: "tc-ccw", label: "↺", action: "rotate_ccw", xPct: 74, yPct: 82, sizePx: 62 },
-  { id: "tc-cw", label: "↻", action: "rotate_cw", xPct: 89, yPct: 78, sizePx: 64 },
-  { id: "tc-180", label: "180", action: "rotate_180", xPct: 82, yPct: 66, sizePx: 54 },
-  { id: "tc-hold", label: "H", action: "hold", xPct: 90, yPct: 54, sizePx: 54 },
-  { id: "tc-rst", label: "R", action: "restart", xPct: 8, yPct: 54, sizePx: 46 },
+  { id: "tc-left", label: "←", action: "left", xPct: 11, yPct: 78, sizePx: 60 },
+  { id: "tc-right", label: "→", action: "right", xPct: 29, yPct: 78, sizePx: 60 },
+  { id: "tc-down", label: "↓", action: "soft_drop", xPct: 20, yPct: 89, sizePx: 58 },
+  { id: "tc-hd", label: "⤓", action: "hard_drop", xPct: 20, yPct: 66, sizePx: 58 },
+  { id: "tc-ccw", label: "↺", action: "rotate_ccw", xPct: 71, yPct: 80, sizePx: 60 },
+  { id: "tc-cw", label: "↻", action: "rotate_cw", xPct: 89, yPct: 78, sizePx: 60 },
+  { id: "tc-180", label: "180", action: "rotate_180", xPct: 80, yPct: 65, sizePx: 52 },
+  { id: "tc-hold", label: "H", action: "hold", xPct: 88, yPct: 52, sizePx: 52 },
+  { id: "tc-rst", label: "R", action: "restart", xPct: 90, yPct: 12, sizePx: 44 },
 ];
 
 export interface TouchSettings {
@@ -45,7 +45,7 @@ export function loadTouchSettings(): TouchSettings {
       const parsed = JSON.parse(raw) as Partial<TouchSettings>;
       return {
         enabled: parsed.enabled ?? isMobileDevice(),
-        scale: parsed.scale ?? 1.1,
+        scale: parsed.scale ?? 1.0,
         opacity: parsed.opacity ?? 0.72,
         layout: Array.isArray(parsed.layout) && parsed.layout.length > 0 ? parsed.layout : structuredClone(DEFAULT_LAYOUT),
       };
@@ -53,10 +53,10 @@ export function loadTouchSettings(): TouchSettings {
   } catch {
     // ignore
   }
-  // Auto-enable on first launch when player is on mobile (10% bigger by default: scale = 1.1)!
+  // Auto-enable on first launch when player is on mobile with safe-area default scale = 1.0
   return {
     enabled: isMobileDevice(),
-    scale: 1.1,
+    scale: 1.0,
     opacity: 0.72,
     layout: structuredClone(DEFAULT_LAYOUT),
   };
@@ -76,6 +76,9 @@ export class TouchControlsOverlay {
   public editMode = false;
   private container: HTMLElement;
   private activePointers = new Map<number, keyof RawInputState>();
+  private actionPointers = new Map<keyof RawInputState, Set<number>>();
+  private restartHoldTimer: number | null = null;
+  private restartHoldPointerId: number | null = null;
   private onActionChange: (action: keyof RawInputState, pressed: boolean) => void;
   private onRestart: () => void;
 
@@ -97,11 +100,23 @@ export class TouchControlsOverlay {
     this.render();
   }
 
+  private clearRestartHold(): void {
+    if (this.restartHoldTimer !== null) {
+      window.clearTimeout(this.restartHoldTimer);
+      this.restartHoldTimer = null;
+    }
+    this.restartHoldPointerId = null;
+  }
+
   private releaseAllActivePointers(): void {
-    for (const act of this.activePointers.values()) {
-      this.onActionChange(act, false);
+    this.clearRestartHold();
+    for (const [act, set] of this.actionPointers.entries()) {
+      if (set.size > 0) {
+        this.onActionChange(act, false);
+      }
     }
     this.activePointers.clear();
+    this.actionPointers.clear();
   }
 
   public setVisibleForPlay(inPlay: boolean): void {
@@ -137,7 +152,7 @@ export class TouchControlsOverlay {
 
   public resetLayout(): void {
     this.settings.layout = structuredClone(DEFAULT_LAYOUT);
-    this.settings.scale = 1.1;
+    this.settings.scale = 1.0;
     this.settings.opacity = 0.72;
     saveTouchSettings(this.settings);
     this.render();
@@ -194,30 +209,65 @@ export class TouchControlsOverlay {
             btn.style.left = `${btnCfg.xPct}%`;
             btn.style.top = `${btnCfg.yPct}%`;
           };
-          const onUp = () => {
+          const onEnd = () => {
             btn.removeEventListener("pointermove", onMove);
-            btn.removeEventListener("pointerup", onUp);
+            btn.removeEventListener("pointerup", onEnd);
+            btn.removeEventListener("pointercancel", onEnd);
             saveTouchSettings(this.settings);
           };
           btn.addEventListener("pointermove", onMove);
-          btn.addEventListener("pointerup", onUp);
+          btn.addEventListener("pointerup", onEnd);
+          btn.addEventListener("pointercancel", onEnd);
           return;
         }
         btn.classList.add("pressed");
         if (btnCfg.action === "restart") {
-          this.onRestart();
+          this.clearRestartHold();
+          this.restartHoldPointerId = e.pointerId;
+          btn.classList.add("holding");
+          this.restartHoldTimer = window.setTimeout(() => {
+            this.restartHoldTimer = null;
+            this.restartHoldPointerId = null;
+            btn.classList.remove("holding", "pressed");
+            this.onRestart();
+          }, 500);
         } else {
-          this.activePointers.set(e.pointerId, btnCfg.action);
-          this.onActionChange(btnCfg.action, true);
+          const act = btnCfg.action;
+          this.activePointers.set(e.pointerId, act);
+          let set = this.actionPointers.get(act);
+          if (!set) {
+            set = new Set<number>();
+            this.actionPointers.set(act, set);
+          }
+          const wasEmpty = set.size === 0;
+          set.add(e.pointerId);
+          if (wasEmpty) {
+            this.onActionChange(act, true);
+          }
         }
       });
 
       const release = (e: PointerEvent) => {
-        btn.classList.remove("pressed");
+        btn.classList.remove("pressed", "holding");
+        if (btnCfg.action === "restart") {
+          if (this.restartHoldPointerId === e.pointerId) {
+            this.clearRestartHold();
+          }
+          return;
+        }
         const act = this.activePointers.get(e.pointerId);
         if (act) {
           this.activePointers.delete(e.pointerId);
-          this.onActionChange(act, false);
+          const set = this.actionPointers.get(act);
+          if (set) {
+            set.delete(e.pointerId);
+            if (set.size === 0) {
+              this.actionPointers.delete(act);
+              this.onActionChange(act, false);
+            }
+          } else {
+            this.onActionChange(act, false);
+          }
         }
       };
       btn.addEventListener("pointerup", release);

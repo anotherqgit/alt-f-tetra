@@ -167,7 +167,7 @@ pub fn execute_program(prog: &MechanicsProgram, regs: &VmRegisters, out: &mut Vm
             VmOp::Mod => {
                 let b = pop(&mut stack, &mut sp);
                 let a = pop(&mut stack, &mut sp);
-                push(&mut stack, &mut sp, if b != 0 { a % b } else { 0 });
+                push(&mut stack, &mut sp, a.checked_rem(b).unwrap_or(0));
             }
             VmOp::Eq => {
                 let b = pop(&mut stack, &mut sp);
@@ -219,7 +219,7 @@ pub fn execute_program(prog: &MechanicsProgram, regs: &VmRegisters, out: &mut Vm
             }
             VmOp::EmitRailgunRow => {
                 let row = pop(&mut stack, &mut sp);
-                if row >= 0 && (row as usize) < 40 {
+                if row >= 0 && (row as usize) <= 64 {
                     out.railgun_rows.push(row as usize);
                 }
             }
