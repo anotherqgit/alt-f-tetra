@@ -1,54 +1,35 @@
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
-import {
-  setArchetype,
-  settingsSignal,
-  updateSettings,
-  type ArchetypeId,
-} from "../../state/settingsStore";
+import { setArchetype, settingsSignal, updateSettings, type ArchetypeId } from "../../state/settingsStore";
+import { activeHudSchema, cycleHudSchema } from "../../state/hudSchemaStore";
+import { SchemaSettingsDrawer } from "../components/SchemaSettingsDrawer";
+import { RankedQueuesModal } from "../components/RankedQueuesModal";
 
 export type ToastTone = "info" | "ok" | "warn" | "danger";
-
-export interface ToastItem {
-  id: number;
-  message: string;
-  tone: ToastTone;
-}
-
+export interface ToastItem { id: number; message: string; tone: ToastTone; }
 export interface OverlayDescriptor {
-  id: string;
-  title: string;
-  render: () => ComponentChildren;
+  id: string; title: string; variant?: "modal" | "drawer" | "wide"; render: () => ComponentChildren;
 }
+export interface ShellCommand { id: string; label: string; hint?: string; run: () => void; }
 
-export interface ShellCommand {
-  id: string;
-  label: string;
-  hint?: string;
-  run: () => void;
-}
+const FOCUSABLE_SEL =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
 const overlayStackSignal = signal<OverlayDescriptor[]>([]);
 const paletteOpenSignal = signal<boolean>(false);
 const toastsSignal = signal<ToastItem[]>([]);
 const commandsSignal = signal<ShellCommand[]>([]);
-
 let nextToastId = 1;
 
 export function openOverlay(descriptor: OverlayDescriptor): void {
-  const filtered = overlayStackSignal.value.filter((o) => o.id !== descriptor.id);
-  overlayStackSignal.value = [...filtered, descriptor];
+  overlayStackSignal.value = [...overlayStackSignal.value.filter((o) => o.id !== descriptor.id), descriptor];
 }
 
 export function closeOverlay(id?: string): void {
   const stack = overlayStackSignal.value;
   if (stack.length === 0) return;
-  if (!id) {
-    overlayStackSignal.value = stack.slice(0, -1);
-    return;
-  }
-  overlayStackSignal.value = stack.filter((o) => o.id !== id);
+  overlayStackSignal.value = id ? stack.filter((o) => o.id !== id) : stack.slice(0, -1);
 }
 
 export function toggleCommandPalette(force?: boolean): void {
@@ -80,6 +61,7 @@ export function OverlayHost() {
   const paletteOpen = paletteOpenSignal.value;
   const toasts = toastsSignal.value;
   const settings = settingsSignal.value;
+  const hudSchema = activeHudSchema.value;
   const commands = commandsSignal.value;
   const overlayCardRef = useRef<HTMLDivElement | null>(null);
   const paletteCardRef = useRef<HTMLDivElement | null>(null);
@@ -93,18 +75,11 @@ export function OverlayHost() {
         prevFocusRef.current = document.activeElement;
       }
       const container = paletteOpen ? paletteCardRef.current : overlayCardRef.current;
-      if (container) {
-        const firstFocusable = container.querySelector<HTMLElement>(
-          'input:not([disabled]), button:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
-        );
-        firstFocusable?.focus();
-      }
+      container?.querySelector<HTMLElement>(FOCUSABLE_SEL)?.focus();
     } else if (prevFocusRef.current) {
       const toRestore = prevFocusRef.current;
       prevFocusRef.current = null;
-      if (toRestore.isConnected) {
-        toRestore.focus();
-      }
+      if (toRestore.isConnected) toRestore.focus();
     }
   }, [hasActiveModal, paletteOpen, stack.length]);
 
@@ -128,11 +103,9 @@ export function OverlayHost() {
       if (e.key === "Tab" && (paletteOpenSignal.value || overlayStackSignal.value.length > 0)) {
         const container = paletteOpenSignal.value ? paletteCardRef.current : overlayCardRef.current;
         if (!container) return;
-        const focusables = Array.from(
-          container.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
-          )
-        ).filter((el) => el.offsetParent !== null);
+        const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SEL)).filter(
+          (el) => el.offsetParent !== null
+        );
         if (focusables.length === 0) return;
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
@@ -142,11 +115,9 @@ export function OverlayHost() {
             e.preventDefault();
             last.focus();
           }
-        } else {
-          if (!active || active === last || !container.contains(active)) {
-            e.preventDefault();
-            first.focus();
-          }
+        } else if (!active || active === last || !container.contains(active)) {
+          e.preventDefault();
+          first.focus();
         }
       }
     };
@@ -156,44 +127,35 @@ export function OverlayHost() {
 
   const builtInCommands: ShellCommand[] = [
     {
-      id: "toggle-compact-hud",
-      label: `Compact HUD: ${settings.hudCompact ? "ON" : "OFF"}`,
-      hint: "Settings",
-      run: () => {
-        updateSettings({ hudCompact: !settings.hudCompact });
-        pushToast(`Compact HUD ${!settings.hudCompact ? "enabled" : "disabled"}`, "ok");
-      },
+      id: "open-schema-settings-drawer", label: "Open Schema Settings Drawer", hint: "Settings",
+      run: () => openOverlay({ id: "schema-settings-drawer", title: "Schema Settings", variant: "drawer", render: () => <SchemaSettingsDrawer onToast={pushToast} /> }),
     },
     {
-      id: "toggle-reduced-motion",
-      label: `Reduced Motion: ${settings.reducedMotion ? "ON" : "OFF"}`,
-      hint: "Accessibility",
-      run: () => {
-        updateSettings({ reducedMotion: !settings.reducedMotion });
-        pushToast(`Reduced Motion ${!settings.reducedMotion ? "enabled" : "disabled"}`, "ok");
-      },
+      id: "open-ranked-queues-modal", label: "Open Ranked Queues & Leaderboard", hint: "Ranked",
+      run: () => openOverlay({
+        id: "ranked-queues-modal", title: "Ranked Queues & Glicko-2 Leaderboard", variant: "wide",
+        render: () => <RankedQueuesModal onClose={() => closeOverlay("ranked-queues-modal")} onToast={pushToast} />,
+      }),
     },
     {
-      id: "toggle-semantic-patterns",
-      label: `Semantic Block Patterns: ${settings.semanticPatterns ? "ON" : "OFF"}`,
-      hint: "Accessibility",
-      run: () => {
-        const next = !settings.semanticPatterns;
-        updateSettings({ semanticPatterns: next });
-        document.body.classList.toggle("semantic-patterns-on", next);
-        pushToast(`Semantic Patterns ${next ? "enabled" : "disabled"}`, "ok");
-      },
+      id: "cycle-hud-schema", label: `Cycle HUD Schema (${hudSchema.name})`, hint: "HUD",
+      run: () => pushToast(`HUD Schema: ${cycleHudSchema().name}`, "ok"),
     },
     {
-      id: "toggle-tournament-lock",
-      label: `Tournament Lock: ${settings.tournamentLock ? "ON" : "OFF"}`,
-      hint: "Competitive",
-      run: () => {
-        const next = !settings.tournamentLock;
-        updateSettings({ tournamentLock: next });
-        document.body.classList.toggle("tournament-locked", next);
-        pushToast(`Tournament Lock ${next ? "enabled" : "disabled"}`, "warn");
-      },
+      id: "toggle-compact-hud", label: `Compact HUD: ${settings.hudCompact ? "ON" : "OFF"}`, hint: "Settings",
+      run: () => { updateSettings({ hudCompact: !settings.hudCompact }); pushToast(`Compact HUD ${!settings.hudCompact ? "enabled" : "disabled"}`, "ok"); },
+    },
+    {
+      id: "toggle-reduced-motion", label: `Reduced Motion: ${settings.reducedMotion ? "ON" : "OFF"}`, hint: "Accessibility",
+      run: () => { updateSettings({ reducedMotion: !settings.reducedMotion }); pushToast(`Reduced Motion ${!settings.reducedMotion ? "enabled" : "disabled"}`, "ok"); },
+    },
+    {
+      id: "toggle-semantic-patterns", label: `Semantic Block Patterns: ${settings.semanticPatterns ? "ON" : "OFF"}`, hint: "Accessibility",
+      run: () => { const n = !settings.semanticPatterns; updateSettings({ semanticPatterns: n }); document.body.classList.toggle("semantic-patterns-on", n); pushToast(`Semantic Patterns ${n ? "enabled" : "disabled"}`, "ok"); },
+    },
+    {
+      id: "toggle-tournament-lock", label: `Tournament Lock: ${settings.tournamentLock ? "ON" : "OFF"}`, hint: "Competitive",
+      run: () => { const n = !settings.tournamentLock; updateSettings({ tournamentLock: n }); document.body.classList.toggle("tournament-locked", n); pushToast(`Tournament Lock ${n ? "enabled" : "disabled"}`, "warn"); },
     },
     ...commands,
   ];
@@ -201,29 +163,31 @@ export function OverlayHost() {
   const normalizedQuery = query.trim().toLowerCase();
   const filteredCommands = normalizedQuery
     ? builtInCommands.filter(
-        (c) =>
-          c.label.toLowerCase().includes(normalizedQuery) ||
-          (c.hint ?? "").toLowerCase().includes(normalizedQuery)
+        (c) => c.label.toLowerCase().includes(normalizedQuery) || (c.hint ?? "").toLowerCase().includes(normalizedQuery)
       )
     : builtInCommands;
 
   const topOverlay = stack.length > 0 ? stack[stack.length - 1] : null;
+  const isDrawer = topOverlay?.variant === "drawer";
+  const isWide = topOverlay?.variant === "wide";
 
   return (
     <>
       {topOverlay && (
         <div
-          class="hm-overlay-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeOverlay(topOverlay.id);
-          }}
+          class={`hm-overlay-backdrop ${isDrawer ? "hm-overlay-backdrop--drawer" : ""}`}
+          onClick={(e) => { if (e.target === e.currentTarget) closeOverlay(topOverlay.id); }}
         >
-          <div ref={overlayCardRef} class="hm-overlay-card" role="dialog" aria-modal="true" aria-label={topOverlay.title}>
+          <div
+            ref={overlayCardRef}
+            class={`hm-overlay-card ${isDrawer ? "hm-overlay-card--drawer" : ""} ${isWide ? "hm-overlay-card--wide" : ""}`}
+            role="dialog"
+            aria-modal="true"
+            aria-label={topOverlay.title}
+          >
             <div class="hm-overlay-header">
               <h3 class="hm-overlay-title">{topOverlay.title}</h3>
-              <button type="button" class="hm-btn" onClick={() => closeOverlay(topOverlay.id)}>
-                Close
-              </button>
+              <button type="button" class="hm-btn" onClick={() => closeOverlay(topOverlay.id)}>Close</button>
             </div>
             <div>{topOverlay.render()}</div>
           </div>
@@ -233,18 +197,13 @@ export function OverlayHost() {
       {paletteOpen && (
         <div
           class="hm-overlay-backdrop hm-overlay-backdrop--palette"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) toggleCommandPalette(false);
-          }}
+          onClick={(e) => { if (e.target === e.currentTarget) toggleCommandPalette(false); }}
         >
           <div ref={paletteCardRef} class="hm-overlay-card" role="dialog" aria-modal="true" aria-label="Quick Switcher">
             <div class="hm-overlay-header">
               <h3 class="hm-overlay-title">Quick Archetype &amp; Command Switcher</h3>
-              <button type="button" class="hm-btn" onClick={() => toggleCommandPalette(false)}>
-                Esc
-              </button>
+              <button type="button" class="hm-btn" onClick={() => toggleCommandPalette(false)}>Esc</button>
             </div>
-
             <div class="hm-palette-section-label">UI Archetype</div>
             <div class="hm-archetype-row">
               {ARCHETYPES.map((a) => (
@@ -262,7 +221,6 @@ export function OverlayHost() {
                 </button>
               ))}
             </div>
-
             <input
               type="text"
               class="hm-palette-input"
@@ -271,7 +229,6 @@ export function OverlayHost() {
               onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)}
               autoFocus
             />
-
             <div class="hm-palette-list">
               {filteredCommands.map((cmd) => (
                 <button
@@ -296,9 +253,7 @@ export function OverlayHost() {
       {toasts.length > 0 && (
         <div class="hm-toast-stack" aria-live="polite">
           {toasts.map((t) => (
-            <div key={t.id} class={`hm-toast hm-toast--${t.tone}`}>
-              {t.message}
-            </div>
+            <div key={t.id} class={`hm-toast hm-toast--${t.tone}`}>{t.message}</div>
           ))}
         </div>
       )}

@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "sections": [
+    {
+      "id": "appearance-archetype",
+      "title": "Appearance & Archetype",
+      "description": "Visual token theme and deterministic board material presets.",
+      "controls": [
+        {
+          "key": "archetype",
+          "label": "UI Archetype",
+          "type": "select",
+          "options": [
+            { "value": "orbital", "label": "Orbital (Glass HUD)" },
+            { "value": "obsidian", "label": "Obsidian (Dark Matte)" },
+            { "value": "crt", "label": "CRT (Phosphor Vector)" },
+            { "value": "tournament", "label": "Tournament (High Contrast)" }
+          ],
+          "description": "Switches all CSS design tokens across overlays, drawers, and HUD surfaces."
+        },
+        {
+          "key": "boardTheme.material",
+          "label": "Board Block Material",
+          "type": "select",
+          "options": [
+            { "value": "neon", "label": "Neon Edge" },
+            { "value": "glass", "label": "Frosted Glass" },
+            { "value": "obsidian", "label": "Obsidian Ceramic" },
+            { "value": "matte", "label": "Tournament Matte" }
+          ],
+          "description": "Controls offscreen tile-atlas rendering style for active and locked minos."
+        },
+        {
+          "key": "boardTheme.connectedAutotile",
+          "label": "Connected Autotile",
+          "type": "toggle",
+          "description": "Joins adjacent same-piece cells into seamless connected blocks."
+        }
+      ]
+    },
+    {
+      "id": "gameplay-hud",
+      "title": "Gameplay & HUD",
+      "description": "Declarative HUD layout schema, compactness, and tournament guardrails.",
+      "controls": [
+        {
+          "key": "hudSchemaId",
+          "label": "HUD Layout Schema",
+          "type": "select",
+          "options": [
+            { "value": "competitive-minimal", "label": "Competitive Minimal" },
+            { "value": "pro-telemetry", "label": "Pro Telemetry" },
+            { "value": "streamer-clean", "label": "Streamer Clean" }
+          ],
+          "description": "Selects which telemetry zones, danger thresholds, and VFX presets are active."
+        },
+        {
+          "key": "hudCompact",
+          "label": "Compact HUD Strip",
+          "type": "toggle",
+          "description": "Tightens stat pill padding and toolbar scale to maximize board viewport area."
+        },
+        {
+          "key": "tournamentLock",
+          "label": "Tournament Lock",
+          "type": "toggle",
+          "description": "Locks distracting non-essential overlays and enforces strict match discipline."
+        }
+      ]
+    },
+    {
+      "id": "accessibility-audio",
+      "title": "Accessibility & Audio",
+      "description": "Motion sensitivity, colorblind-safe patterns, and master audio gain.",
+      "controls": [
+        {
+          "key": "reducedMotion",
+          "label": "Reduced Motion",
+          "type": "toggle",
+          "description": "Disables non-essential CSS transitions and UI animations."
+        },
+        {
+          "key": "semanticPatterns",
+          "label": "Semantic Block Patterns",
+          "type": "toggle",
+          "description": "Overlays distinct geometric patterns on piece colors for color-vision accessibility."
+        },
+        {
+          "key": "audioVolume",
+          "label": "Master Audio Volume",
+          "type": "range",
+          "min": 0,
+          "max": 1,
+          "step": 0.05,
+          "description": "Adjusts master output gain for SFX and procedural music."
+        }
+      ]
+    }
+  ]
+}

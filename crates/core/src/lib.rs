@@ -6,6 +6,7 @@ extern crate alloc;
 pub mod board;
 pub mod bot_bfs;
 mod combat;
+pub mod command;
 pub mod engine;
 pub mod fixed;
 pub mod frontier_gen;
@@ -13,6 +14,7 @@ pub mod futures_dag;
 pub mod genome;
 pub mod input;
 pub mod kicks;
+pub mod match_spec;
 pub mod mechanics_vm;
 pub mod randomizer;
 pub mod replay;
@@ -28,6 +30,7 @@ pub mod zk_receipt;
 
 pub use board::{Board, Cell};
 pub use bot_bfs::{bfs_reachable_placements, BfsPlacement};
+pub use command::DeterministicCommand;
 pub use engine::{
     ActivePiece, GameState, GameStats, MatchStatus, NexusWellState, PendingGarbage,
     PieceEconomyState, SimEvent, SpinKind,
@@ -48,6 +51,11 @@ pub use spatial_nnue::{
 pub use genome::{breed_rulesets, enforce_orthogonal_axis_caps, EvolvedRuleset, GenomeLineage};
 pub use input::{HandlingConfig, InputFrame, InputTranslator, RawInputState};
 pub use kicks::RotationDir;
+pub use match_spec::{
+    apply_json_merge_patch, AntiCheatPolicy, EliminationRule, MatchCapabilities, MatchSpec,
+    RoleSpec, RoleTargeting, TopologyGraph, TopologyRuntime, TurnPolicy,
+    MATCH_SPEC_SCHEMA_VERSION,
+};
 pub use mechanics_vm::{execute_program, MechanicsProgram, VmEffects, VmOp, VmRegisters, VmTrigger};
 pub use replay::{
     combine_state_hashes, DeltaInput, PlayerReplay, PlayerVerificationStats, Replay,

@@ -72,9 +72,14 @@ export class QuadBotClient {
   private rulesetHash: string;
   private hostPubkey = "";
   private pendingNonceHex: string | null = null;
+  private commitGen = 0;
   private commitInFlight = false;
+  private commitSent = false;
+  private pendingAllCommitted = false;
   private revealSent = false;
+  private roundGen = 0;
   private roundActive = false;
+  private startGarbageLines = 0;
   private tickTimer: number | null = null;
   private pendingGarbageThisTick = 0;
   private ticksUntilNextPiece = 0;
@@ -141,6 +146,7 @@ export class QuadBotClient {
           color_accent: "#a1a1aa",
           target_mode: this.targetMode,
           manual_target_pubkey: null,
+          spectator: false,
         },
       });
     };
@@ -154,6 +160,12 @@ export class QuadBotClient {
     };
     ws.onclose = () => {
       this.stopLoop();
+      try {
+        this.game?.free();
+      } catch {
+        // ignore
+      }
+      this.game = null;
     };
   }
 
@@ -178,10 +190,18 @@ export class QuadBotClient {
     }
   }
 
-  private stopLoop(): void {
-    this.roundActive = false;
+  private resetCommitState(): void {
+    this.commitGen++;
     this.pendingNonceHex = null;
     this.revealSent = false;
+    this.commitSent = false;
+    this.pendingAllCommitted = false;
+  }
+
+  private stopLoop(): void {
+    this.roundGen++;
+    this.roundActive = false;
+    this.resetCommitState();
     this.planningInFlight = false;
     botWorkerClient.resetFuturesSession(this.sessionId);
     if (this.tickTimer !== null) {
@@ -190,14 +210,34 @@ export class QuadBotClient {
     }
   }
 
+  private async sendSeedReveal(gen: number): Promise<void> {
+    if (!this.pendingNonceHex || this.revealSent) return;
+    this.revealSent = true;
+    const nonce = this.pendingNonceHex;
+    const sig = await this.identity.signHex(revealSigningPayload(this.roomId, nonce));
+    if (this.disposed || this.roundActive || gen !== this.commitGen || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    this.sendWs({
+      type: "seed_reveal",
+      room_id: this.roomId,
+      pubkey: this.identity.pubkeyHex,
+      nonce_hex: nonce,
+      signature_hex: sig,
+    });
+  }
+
   private async autoCommit(): Promise<void> {
     if (this.pendingNonceHex || this.commitInFlight || this.roundActive) return;
     this.commitInFlight = true;
+    const gen = this.commitGen;
     try {
       const nonce = randomHex(32);
       const commitHex = await sha256Hex(hexToBytes(nonce));
       const sig = await this.identity.signHex(commitSigningPayload(this.roomId, commitHex));
-      if (this.disposed || this.roundActive) return;
+      if (this.disposed || this.roundActive || gen !== this.commitGen || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        return;
+      }
       this.pendingNonceHex = nonce;
       this.revealSent = false;
       this.sendWs({
@@ -207,6 +247,10 @@ export class QuadBotClient {
         commit_hex: commitHex,
         signature_hex: sig,
       });
+      this.commitSent = true;
+      if (this.pendingAllCommitted && !this.revealSent) {
+        await this.sendSeedReveal(gen);
+      }
     } finally {
       this.commitInFlight = false;
     }
@@ -217,8 +261,7 @@ export class QuadBotClient {
       case "room_state":
       case "room_rules_updated": {
         if (msg.type === "room_rules_updated") {
-          this.pendingNonceHex = null;
-          this.revealSent = false;
+          this.resetCommitState();
           this.customRulesetJson = null;
         }
         if (typeof msg.host_pubkey === "string") {
@@ -270,12 +313,23 @@ export class QuadBotClient {
         }
         break;
       }
+      case "player_config_updated": {
+        if (String(msg.pubkey ?? "") === this.identity.pubkeyHex && msg.config && typeof msg.config === "object") {
+          const cfg = msg.config as Partial<PlayerConfig>;
+          if (typeof cfg.start_garbage_lines === "number") {
+            this.startGarbageLines = Math.max(0, Math.min(20, Math.floor(cfg.start_garbage_lines)));
+          }
+        }
+        if (!this.roundActive) {
+          this.resetCommitState();
+        }
+        break;
+      }
       case "peer_joined":
       case "peer_left":
       case "error": {
         if (!this.roundActive) {
-          this.pendingNonceHex = null;
-          this.revealSent = false;
+          this.resetCommitState();
         }
         break;
       }
@@ -302,20 +356,15 @@ export class QuadBotClient {
         break;
       }
       case "seed_committed": {
-        if (!this.pendingNonceHex && !this.roundActive) {
-          await this.autoCommit();
+        if (!this.pendingNonceHex && !this.commitInFlight && !this.roundActive) {
+          void this.autoCommit();
         }
-        if (msg.all_committed && this.pendingNonceHex && !this.revealSent) {
-          this.revealSent = true;
-          const nonce = this.pendingNonceHex;
-          const sig = await this.identity.signHex(revealSigningPayload(this.roomId, nonce));
-          this.sendWs({
-            type: "seed_reveal",
-            room_id: this.roomId,
-            pubkey: this.identity.pubkeyHex,
-            nonce_hex: nonce,
-            signature_hex: sig,
-          });
+        if (msg.all_committed) {
+          if (this.commitSent && this.pendingNonceHex && !this.revealSent) {
+            await this.sendSeedReveal(this.commitGen);
+          } else {
+            this.pendingAllCommitted = true;
+          }
         }
         break;
       }
@@ -339,6 +388,11 @@ export class QuadBotClient {
         this.copycatQueue = [];
         this.ticksUntilNextPiece = 10;
         this.pendingGarbageThisTick = 0;
+        if (this.startGarbageLines > 0) {
+          const g = Math.min(20, Math.floor(this.startGarbageLines));
+          this.game.queue_garbage(g);
+          this.pendingGarbageThisTick += g;
+        }
         this.piecesPlacedThisTurn = 0;
         this.turnSeq = 0;
         this.isMyTurn = this.turnBasedPieces === 0;
@@ -348,6 +402,22 @@ export class QuadBotClient {
       }
       case "relay_attack": {
         const lines = Number(msg.lines);
+        if (this.game && this.roundActive && lines > 0) {
+          this.game.queue_garbage(lines);
+          this.pendingGarbageThisTick += lines;
+        }
+        break;
+      }
+      case "ew_pulse_received": {
+        if (this.game && this.roundActive) {
+          const mode = Number(msg.mode ?? 1);
+          const strength = Number(msg.strength ?? 1);
+          this.game.receive_ew_pulse(mode, Math.max(60, strength * 30));
+        }
+        break;
+      }
+      case "chrono_ripple_received": {
+        const lines = Number(msg.lines ?? 2);
         if (this.game && this.roundActive && lines > 0) {
           this.game.queue_garbage(lines);
           this.pendingGarbageThisTick += lines;
@@ -392,7 +462,13 @@ export class QuadBotClient {
         locked = true;
       } else if (ev.type === "topped_out") {
         toppedOut = true;
-      } else if (ev.type === "lines_cleared" && (ev.attack_sent ?? 0) > 0) {
+      } else if (
+        (ev.type === "lines_cleared" ||
+          ev.type === "circuit_railgun" ||
+          ev.type === "cross_column_cleared" ||
+          ev.type === "arrangement_completed") &&
+        (ev.attack_sent ?? 0) > 0
+      ) {
         this.sendWs({
           type: "relay_attack",
           room_id: this.roomId,
@@ -455,7 +531,7 @@ export class QuadBotClient {
       }
       this.bestbotTimedSpike = false;
       this.planQueue = [];
-      if (this.turnBasedPieces > 0) {
+      if (this.turnBasedPieces > 0 && !toppedOut) {
         this.piecesPlacedThisTurn++;
         if (this.piecesPlacedThisTurn >= this.turnBasedPieces) {
           this.isMyTurn = false;
@@ -563,6 +639,7 @@ export class QuadBotClient {
     if (this.style === "neural") {
       const cfg = this.neuralCartridge ?? createDefaultCartridge("allspin_futures");
       const nodes = this.futuresNodesOverride !== undefined ? this.futuresNodesOverride : (cfg.futuresNodes ?? 1500);
+      const rGen = this.roundGen;
       this.planningInFlight = true;
       const promise =
         nodes > 0
@@ -571,6 +648,7 @@ export class QuadBotClient {
       void promise
         .then((chosen) => {
           this.planningInFlight = false;
+          if (rGen !== this.roundGen || this.disposed || !this.roundActive) return;
           applyChosen(chosen);
         })
         .catch(() => {

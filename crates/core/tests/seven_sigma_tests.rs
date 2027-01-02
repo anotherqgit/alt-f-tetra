@@ -445,3 +445,212 @@ fn p1_futures_dag_20_row_slice_no_panic_no_false_tspin_and_nan_safe() {
     assert_eq!(heads, [0.0; 5]);
     assert_eq!(pol, 0.0);
 }
+
+#[test]
+fn phase_a_match_spec_merge_patch_canonical_hash_and_topology_runtime() {
+    use alt_f_tetra_core::{
+        apply_json_merge_patch, AntiCheatPolicy, MatchCapabilities, MatchSpec, TopologyGraph,
+        TopologyRuntime, MATCH_SPEC_SCHEMA_VERSION,
+    };
+    use std::collections::BTreeMap;
+
+    // 1. RFC 7396 merge patch: recursive merge + null deletion
+    let mut target = serde_json::json!({
+        "combat": { "garbage_messiness": 20, "garbage_delay_ticks": 30 },
+        "extra": 123
+    });
+    let patch = serde_json::json!({
+        "combat": { "garbage_messiness": 75 },
+        "extra": null,
+        "added": { "keep": true, "drop": null }
+    });
+    apply_json_merge_patch(&mut target, &patch);
+    assert_eq!(target["combat"]["garbage_messiness"], 75);
+    assert_eq!(target["combat"]["garbage_delay_ticks"], 30);
+    assert!(target.get("extra").is_none());
+    assert_eq!(target["added"]["keep"], true);
+    assert!(target["added"].get("drop").is_none());
+
+    // 2. MatchSpec resolve_ruleset + canonical_hash_hex determinism
+    let base_json = include_str!("../../../rulesets/standard-modern.json");
+    let spec_a = MatchSpec {
+        schema_version: MATCH_SPEC_SCHEMA_VERSION,
+        id: "test-raid".into(),
+        extends: "standard-modern".into(),
+        first_to: 5,
+        ruleset_patch: serde_json::json!({
+            "combat": { "garbage_messiness": 45, "garbage_delay_ticks": 42 },
+            "mechanics": { "nexus_well": true }
+        }),
+        topology: TopologyRuntime::builtin_topology("raid_boss"),
+        capabilities: MatchCapabilities {
+            nexus_enabled: true,
+            ..Default::default()
+        },
+        hud_schema: "raid-boss-hud".into(),
+        anti_cheat: AntiCheatPolicy::default(),
+    };
+    let resolved = spec_a.resolve_ruleset(base_json).expect("resolve ok");
+    assert_eq!(resolved.combat.garbage_messiness, 45);
+    assert_eq!(resolved.combat.garbage_delay_ticks, 42);
+    assert!(resolved.mechanics.nexus_well);
+
+    let mut spec_b = spec_a.clone();
+    spec_b.ruleset_patch = serde_json::json!({
+        "mechanics": { "nexus_well": true },
+        "combat": { "garbage_delay_ticks": 42, "garbage_messiness": 45 }
+    });
+    assert_eq!(spec_a.canonical_hash_hex(), spec_b.canonical_hash_hex());
+    assert_eq!(spec_a.canonical_hash_hex().len(), 64);
+
+    // 3. TopologyRuntime targeting & elimination (raid_boss, koth, bounty)
+    let raid = TopologyRuntime::builtin_topology("raid_boss");
+    assert!(TopologyRuntime::is_valid_target(&raid, "boss", "raider"));
+    assert!(TopologyRuntime::is_valid_target(&raid, "raider", "boss"));
+    assert!(!TopologyRuntime::is_valid_target(&raid, "raider", "raider"));
+    let mut alive = BTreeMap::new();
+    alive.insert("boss".to_string(), 0usize);
+    alive.insert("raider".to_string(), 3usize);
+    assert_eq!(
+        TopologyRuntime::evaluate_elimination(&raid, &alive),
+        Some(("raider".to_string(), 1))
+    );
+
+    let koth = TopologyRuntime::builtin_topology("koth");
+    assert_eq!(koth.promote_killer_to_role.as_deref(), Some("king"));
+    assert!(TopologyRuntime::is_valid_target(&koth, "challenger", "king"));
+    assert!(!TopologyRuntime::is_valid_target(&koth, "challenger", "challenger"));
+
+    let bounty = TopologyRuntime::builtin_topology("bounty");
+    assert_eq!(bounty.bounty_transfer_pct, 50);
+    assert!(TopologyRuntime::is_valid_target(&bounty, "hunter", "hunter"));
+
+    // 4. Validate data/topologies.json and data/match-specs.json manifests
+    let topo_manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../../data/topologies.json")).expect("valid json");
+    let topos: Vec<TopologyGraph> =
+        serde_json::from_value(topo_manifest["topologies"].clone()).expect("topologies parse");
+    assert_eq!(topos.len(), 6);
+
+    let specs_manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../../data/match-specs.json")).expect("valid json");
+    let specs: Vec<MatchSpec> =
+        serde_json::from_value(specs_manifest["match_specs"].clone()).expect("match_specs parse");
+    assert_eq!(specs.len(), 5);
+    for spec in &specs {
+        let base = match spec.extends.as_str() {
+            "standard-modern" => include_str!("../../../rulesets/standard-modern.json"),
+            "tetra-league-s2" => include_str!("../../../rulesets/tetra-league-s2.json"),
+            "hypermodern" => include_str!("../../../rulesets/hypermodern.json"),
+            other => panic!("unexpected base ruleset: {other}"),
+        };
+        spec.resolve_ruleset(base)
+            .unwrap_or_else(|e| panic!("spec {} failed to resolve: {e}", spec.id));
+    }
+}
+
+#[test]
+fn phase_b_deterministic_command_and_replay_roundtrip() {
+    use alt_f_tetra_core::{DeterministicCommand, Replay, REPLAY_SCHEMA_VERSION};
+    use std::collections::BTreeMap;
+
+    let mut rs = standard_ruleset();
+    rs.mechanics.piece_economy = true;
+    rs.mechanics.nexus_well = true;
+    rs.mechanics.info_warfare = true;
+    let seed = [88u8; 32];
+
+    let mut gs = GameState::new(rs.clone(), seed).expect("state init");
+    let mut cmds_by_tick: BTreeMap<u64, Vec<DeterministicCommand>> = BTreeMap::new();
+    cmds_by_tick.insert(
+        5,
+        vec![
+            DeterministicCommand::EconomyShort,
+            DeterministicCommand::EwPulse { mode: 1, strength: 2 },
+        ],
+    );
+    cmds_by_tick.insert(
+        10,
+        vec![
+            DeterministicCommand::SpectatorMutator { effect_id: 1, intensity: 3 },
+            DeterministicCommand::SpectatorMutator { effect_id: 2, intensity: 1 },
+            DeterministicCommand::SpectatorMutator { effect_id: 3, intensity: 1 },
+        ],
+    );
+    cmds_by_tick.insert(15, vec![DeterministicCommand::EconomyBuy { piece_idx: 0 }]);
+
+    let mut frames = Vec::new();
+    for tick in 0..40u64 {
+        if let Some(cmds) = cmds_by_tick.get(&tick) {
+            for c in cmds {
+                assert!(gs.apply_command(c), "command {c:?} should apply on tick {tick}");
+            }
+        }
+        let f = if tick % 12 == 2 {
+            InputFrame::new(InputFrame::HARD_DROP)
+        } else {
+            InputFrame::EMPTY
+        };
+        frames.push(f);
+        gs.step(f);
+    }
+
+    assert_eq!(gs.effective_garbage_messiness, Some(100));
+    assert!(gs.ew_scramble_ticks > 0);
+    assert!(gs.stats.garbage_received > 0 || gs.total_pending_garbage() > 0);
+
+    let mut pr = PlayerReplay::from_frames("ed25519:cmd-test".into(), &frames);
+    pr.commands_by_tick = cmds_by_tick;
+
+    let replay = Replay {
+        schema_version: REPLAY_SCHEMA_VERSION,
+        ruleset_hash: rs.hash().unwrap(),
+        ruleset_json: rs.canonical_json().unwrap(),
+        scenario: None,
+        seed: hex::encode(seed),
+        players: vec![pr],
+        garbage_by_tick: BTreeMap::new(),
+        final_state_hash: gs.state_hash_hex(),
+        signatures: Vec::new(),
+    };
+
+    let verified = replay.verify();
+    assert!(verified.passed, "replay with commands_by_tick must verify: {:?}", verified.error);
+
+    // Stripping commands must fail verification (proving commands alter state_hash deterministically)
+    let mut stripped = replay.clone();
+    stripped.players[0].commands_by_tick.clear();
+    assert!(!stripped.verify().passed);
+}
+
+#[test]
+fn phase_b_state_dag_warm_checkpoint_ring_retains_across_240_ticks() {
+    let rs = standard_ruleset();
+    let state = GameState::new(rs, [21u8; 32]).unwrap();
+    // Hot ring holds only 64 nodes, while warm ring keeps every 60th tick
+    let mut dag = StateDag::new(state, 64);
+
+    for _ in 0..260 {
+        dag.step_active(0, 0);
+    }
+
+    // Warm ring should hold ticks 0, 60, 120, 180, 240 => 5 checkpoints
+    assert_eq!(dag.warm_checkpoint_count(), 5);
+
+    // Tick 120 was evicted from the 64-entry hot ring, yet find_best_checkpoint_at_or_before finds it!
+    let cp_135 = dag
+        .find_best_checkpoint_at_or_before(135)
+        .expect("warm checkpoint at 120 must be found");
+    assert_eq!(cp_135.tick, 120);
+
+    let cp_70 = dag
+        .find_best_checkpoint_at_or_before(70)
+        .expect("warm checkpoint at 60 must be found");
+    assert_eq!(cp_70.tick, 60);
+
+    // Recent tick 250 is still in the hot ring -> exact hit!
+    let cp_250 = dag
+        .find_best_checkpoint_at_or_before(250)
+        .expect("hot node at 250 must be found");
+    assert_eq!(cp_250.tick, 250);
+}

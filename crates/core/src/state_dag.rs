@@ -48,6 +48,10 @@ pub struct StateDag {
     /// Ring buffer of recent node IDs across all branches for O(1) bounded memory eviction.
     ring: VecDeque<StateNodeId>,
     max_ring_len: usize,
+    /// Warm checkpoint ring retaining every `warm_interval_ticks` snapshot even after hot eviction.
+    warm_interval_ticks: u64,
+    max_warm_checkpoints: usize,
+    warm_checkpoints: VecDeque<StateNode>,
     next_id: StateNodeId,
     next_branch_id: u32,
     pub active_head: StateNodeId,
@@ -68,6 +72,12 @@ impl StateDag {
             injected_garbage: 0,
             state: Arc::new(initial),
         };
+        let warm_interval_ticks: u64 = 60;
+        let max_warm_checkpoints: usize = 30;
+        let mut warm_checkpoints = VecDeque::with_capacity(max_warm_checkpoints + 1);
+        if root.tick % warm_interval_ticks == 0 {
+            warm_checkpoints.push_back(root.clone());
+        }
         let mut nodes = BTreeMap::new();
         nodes.insert(1, root);
         let mut ring = VecDeque::with_capacity(max_ring_len.max(64) + 1);
@@ -76,6 +86,9 @@ impl StateDag {
             nodes,
             ring,
             max_ring_len: max_ring_len.max(64),
+            warm_interval_ticks,
+            max_warm_checkpoints,
+            warm_checkpoints,
             next_id: 2,
             next_branch_id: 1,
             active_head: 1,
@@ -89,6 +102,19 @@ impl StateDag {
 
     pub fn active_state(&self) -> Option<&GameState> {
         self.nodes.get(&self.active_head).map(|n| n.state.as_ref())
+    }
+
+    pub fn warm_checkpoint_count(&self) -> usize {
+        self.warm_checkpoints.len()
+    }
+
+    fn record_warm_checkpoint(&mut self, node: &StateNode) {
+        if self.warm_interval_ticks > 0 && node.tick % self.warm_interval_ticks == 0 {
+            self.warm_checkpoints.push_back(node.clone());
+            while self.warm_checkpoints.len() > self.max_warm_checkpoints {
+                self.warm_checkpoints.pop_front();
+            }
+        }
     }
 
     fn evict_excess(&mut self) {
@@ -126,6 +152,7 @@ impl StateDag {
             injected_garbage,
             state: Arc::new(state),
         };
+        self.record_warm_checkpoint(&node);
         self.nodes.insert(id, node);
         self.ring.push_back(id);
         self.evict_excess();
@@ -282,6 +309,15 @@ impl StateDag {
 
         self.active_head = parent_id;
         Some((parent_id, count))
+    }
+
+    /// Finds the best retained checkpoint at or before `tick` across both hot `nodes` and `warm_checkpoints`.
+    pub fn find_best_checkpoint_at_or_before(&self, tick: u64) -> Option<&StateNode> {
+        self.nodes
+            .values()
+            .chain(self.warm_checkpoints.iter())
+            .filter(|n| n.tick <= tick)
+            .max_by_key(|n| (n.tick, n.id))
     }
 
     /// Exports lightweight metadata for all retained nodes in the DAG.

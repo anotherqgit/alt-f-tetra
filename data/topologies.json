@@ -1,0 +1,102 @@
+{
+  "schema_version": 2,
+  "topologies": [
+    {
+      "id": "standard-ffa",
+      "roles": [
+        { "id": "player", "min_slots": 2, "max_slots": 16, "handicap_attack_pct": 100 }
+      ],
+      "targeting": {
+        "player": { "allow_roles": ["player"], "splash_pct": 0 }
+      },
+      "on_role_wiped": [],
+      "promote_killer_to_role": null,
+      "bounty_transfer_pct": 0,
+      "turn_policy": { "kind": "realtime" }
+    },
+    {
+      "id": "raid-boss-1vn",
+      "roles": [
+        { "id": "boss", "min_slots": 1, "max_slots": 1, "handicap_attack_pct": 140 },
+        { "id": "raider", "min_slots": 1, "max_slots": 15, "handicap_attack_pct": 100 }
+      ],
+      "targeting": {
+        "boss": { "allow_roles": ["raider"], "splash_pct": 100 },
+        "raider": { "allow_roles": ["boss"], "splash_pct": 0 }
+      },
+      "on_role_wiped": [
+        { "wiped_role": "boss", "winner_role": "raider", "score_delta": 1 },
+        { "wiped_role": "raider", "winner_role": "boss", "score_delta": 1 }
+      ],
+      "promote_killer_to_role": null,
+      "bounty_transfer_pct": 0,
+      "turn_policy": { "kind": "realtime" }
+    },
+    {
+      "id": "koth",
+      "roles": [
+        { "id": "king", "min_slots": 1, "max_slots": 1, "handicap_attack_pct": 115 },
+        { "id": "challenger", "min_slots": 1, "max_slots": 15, "handicap_attack_pct": 100 }
+      ],
+      "targeting": {
+        "king": { "allow_roles": ["challenger"], "splash_pct": 50 },
+        "challenger": { "allow_roles": ["king"], "splash_pct": 0 }
+      },
+      "on_role_wiped": [
+        { "wiped_role": "challenger", "winner_role": "king", "score_delta": 1 }
+      ],
+      "promote_killer_to_role": "king",
+      "bounty_transfer_pct": 0,
+      "turn_policy": { "kind": "realtime" }
+    },
+    {
+      "id": "bounty-hunter",
+      "roles": [
+        { "id": "hunter", "min_slots": 2, "max_slots": 16, "handicap_attack_pct": 100 }
+      ],
+      "targeting": {
+        "hunter": { "allow_roles": ["hunter"], "splash_pct": 0 }
+      },
+      "on_role_wiped": [],
+      "promote_killer_to_role": null,
+      "bounty_transfer_pct": 50,
+      "turn_policy": { "kind": "realtime" }
+    },
+    {
+      "id": "teams-2v2",
+      "roles": [
+        { "id": "team_a", "min_slots": 1, "max_slots": 4, "handicap_attack_pct": 100 },
+        { "id": "team_b", "min_slots": 1, "max_slots": 4, "handicap_attack_pct": 100 }
+      ],
+      "targeting": {
+        "team_a": { "allow_roles": ["team_b"], "splash_pct": 0 },
+        "team_b": { "allow_roles": ["team_a"], "splash_pct": 0 }
+      },
+      "on_role_wiped": [
+        { "wiped_role": "team_b", "winner_role": "team_a", "score_delta": 1 },
+        { "wiped_role": "team_a", "winner_role": "team_b", "score_delta": 1 }
+      ],
+      "promote_killer_to_role": null,
+      "bounty_transfer_pct": 0,
+      "turn_policy": { "kind": "realtime" }
+    },
+    {
+      "id": "relay-tag",
+      "roles": [
+        { "id": "squad_a", "min_slots": 2, "max_slots": 4, "handicap_attack_pct": 100 },
+        { "id": "squad_b", "min_slots": 2, "max_slots": 4, "handicap_attack_pct": 100 }
+      ],
+      "targeting": {
+        "squad_a": { "allow_roles": ["squad_b"], "splash_pct": 0 },
+        "squad_b": { "allow_roles": ["squad_a"], "splash_pct": 0 }
+      },
+      "on_role_wiped": [
+        { "wiped_role": "squad_b", "winner_role": "squad_a", "score_delta": 1 },
+        { "wiped_role": "squad_a", "winner_role": "squad_b", "score_delta": 1 }
+      ],
+      "promote_killer_to_role": null,
+      "bounty_transfer_pct": 0,
+      "turn_policy": { "kind": "shared_board_handoff", "pieces_per_turn": 7 }
+    }
+  ]
+}

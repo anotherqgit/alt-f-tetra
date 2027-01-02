@@ -1348,6 +1348,8 @@ class AltFTetraApp {
     this.chessTurnLimit = turnPieces;
     this.isMyChessTurn = isMyTurn;
     this.piecesPlacedThisTurn = 0;
+    this.afkIdleMs = 0;
+    this.afkWarned = false;
     // Chesstris time control is PER TURN: refresh the turn clock whenever your turn begins!
     if (turnPieces > 0 && isMyTurn && this.timeControlMs > 0) {
       this.remainingClockMs = this.timeControlMs;
@@ -7372,11 +7374,19 @@ class AltFTetraApp {
           this.updateTowerHud();
         }
       } else if (ev.type === "circuit_railgun") {
-        this.showCallout(`RAILGUN! +${ev.attack_sent ?? 3} ATK`);
+        const atk = ev.attack_sent ?? 3;
+        this.showCallout(`RAILGUN! +${atk} ATK`);
+        if (!this.playbackMode && (ev.attack_sent ?? 0) > 0) {
+          this.onLocalAttackSent?.(ev.attack_sent!);
+        }
       } else if (ev.type === "cantilever_toppled") {
         this.showCallout(`CANTILEVER TOPPLE ×${ev.islands ?? 1}!`);
       } else if (ev.type === "cross_column_cleared") {
-        this.showCallout(`CROSS-COLUMN CLEAR +${ev.attack_sent ?? 3} ATK!`);
+        const atk = ev.attack_sent ?? 3;
+        this.showCallout(`CROSS-COLUMN CLEAR +${atk} ATK!`);
+        if (!this.playbackMode && (ev.attack_sent ?? 0) > 0) {
+          this.onLocalAttackSent?.(ev.attack_sent!);
+        }
       } else if (ev.type === "ew_pulse") {
         const modeNames = ["", "SPOOF", "SCRAMBLE", "TROJAN"];
         const m = Number(ev.mode ?? 1);
@@ -7693,6 +7703,7 @@ class AltFTetraApp {
           !this.matchOutcomeHandled &&
           this.countdownRemainingMs <= 0 &&
           snap.status === "playing" &&
+          (this.chessTurnLimit === 0 || this.isMyChessTurn) &&
           !(this.ruleset.mechanics && Array.isArray(this.ruleset.mechanics.sculptor_target_rows) && this.ruleset.mechanics.sculptor_target_rows.length > 0)
         ) {
           this.afkIdleMs += dt;
@@ -9407,15 +9418,21 @@ app.start().then(() => {
     {
       onOpenCoachLab: () => openBotCoachLab(),
       onNexusStamp: (mx, my) => {
+        if ((app as unknown as { inMultiplayerMatch?: boolean }).inMultiplayerMatch) {
+          multiplayer.sendSharedNexusStamp(mx, my);
+          uiToast.show("Shared Nexus stamped (local board mutation disabled in MP)", "info");
+          return;
+        }
         const g = (app as unknown as { game?: WasmGame }).game;
         if (!g) return;
         const atk = g.nexus_stamp_cell(mx, my);
-        if ((app as unknown as { inMultiplayerMatch?: boolean }).inMultiplayerMatch) {
-          multiplayer.sendSharedNexusStamp(mx, my);
-        }
         if (atk > 0) uiToast.show(`NEXUS DETONATION! +${atk} ATK`, "ok");
       },
       onDagCheckout: (tick) => {
+        if ((app as unknown as { inMultiplayerMatch?: boolean }).inMultiplayerMatch) {
+          uiToast.show("Timeline rollback disabled during multiplayer matches", "info");
+          return;
+        }
         const g = (app as unknown as { game?: WasmGame }).game;
         if (!g) return;
         const restored = Number(g.rollback_to_tick(BigInt(tick)));
@@ -9424,6 +9441,11 @@ app.start().then(() => {
       onTacticalAction: (action) => {
         const g = (app as unknown as { game?: WasmGame }).game;
         if (!g) return;
+        const inMp = Boolean((app as unknown as { inMultiplayerMatch?: boolean }).inMultiplayerMatch);
+        if (inMp && action !== "chrono-past-garb") {
+          uiToast.show("Local tactical board mutation disabled during multiplayer to preserve sync", "info");
+          return;
+        }
         if (action === "chrono-fork") {
           uiToast.show(g.chrono_fork() ? "CHRONO FORK ACTIVE" : "Need Chrono Charge", "info");
         } else if (action === "chrono-collapse-fork") {

@@ -37,6 +37,8 @@ pub struct PlayerReplay {
     pub inputs: Vec<DeltaInput>,
     #[serde(default, alias = "garbageByTick", skip_serializing_if = "BTreeMap::is_empty")]
     pub garbage_by_tick: BTreeMap<u64, Vec<ReplayGarbageEvent>>,
+    #[serde(default, alias = "commandsByTick", skip_serializing_if = "BTreeMap::is_empty")]
+    pub commands_by_tick: BTreeMap<u64, Vec<crate::command::DeterministicCommand>>,
 }
 
 impl PlayerReplay {
@@ -60,6 +62,7 @@ impl PlayerReplay {
             total_ticks: frames.len() as u64,
             inputs,
             garbage_by_tick: BTreeMap::new(),
+            commands_by_tick: BTreeMap::new(),
         }
     }
 
@@ -244,6 +247,11 @@ impl Replay {
                                     }
                                 }
                             }
+                        }
+                    }
+                    if let Some(cmds) = self.players[p].commands_by_tick.get(&tick_u64) {
+                        for cmd in cmds {
+                            let _ = states[p].apply_command(cmd);
                         }
                     }
                     let frame = decoded_inputs[p]

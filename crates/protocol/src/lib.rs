@@ -193,8 +193,13 @@ impl CommitRevealSession {
                 "commit must be 64 hex characters",
             )));
         }
-        // Prevent seed grinding: once a peer has committed or any reveal has started, disallow overwriting commits
-        if self.commits.contains_key(&pubkey) || !self.reveals.is_empty() {
+        if !self.reveals.is_empty() {
+            return Err(ProtocolError::CommitMismatch(String::from(
+                "cannot commit after reveal phase has started",
+            )));
+        }
+        // Prevent seed grinding: once a peer has committed, disallow overwriting commits
+        if self.commits.contains_key(&pubkey) {
             return Ok(());
         }
         self.commits.insert(pubkey, commit_hex.to_ascii_lowercase());
@@ -453,11 +458,13 @@ pub enum ClientMessage {
         #[serde(default)]
         target: Option<String>,
     },
-    /// Enters the server-side Casual 1v1 (FT5 Standard Modern) atomic matchmaking queue.
+    /// Enters a server-side matchmaking queue (defaults to `"casual-1v1"`).
     MatchmakingJoin {
         pubkey: String,
         #[serde(default)]
         player_config: Option<PlayerConfig>,
+        #[serde(default)]
+        queue_id: Option<String>,
     },
     /// Leaves the server-side Casual 1v1 matchmaking queue.
     MatchmakingCancel {
@@ -500,6 +507,17 @@ pub enum ClientMessage {
         room_id: String,
         effect_id: String,
         target_tick: u64,
+    },
+    /// Compact 500ms P2P shadow input log so the server retains a complete `round_input_log`.
+    ShadowInputBatch {
+        room_id: String,
+        entries: Vec<(u64, u16, u32)>,
+    },
+    /// Deterministic tactical/mutator command applied on an exact simulation tick.
+    RelayCommand {
+        room_id: String,
+        tick: u64,
+        command_json: String,
     },
 }
 
@@ -661,12 +679,33 @@ pub enum ServerMessage {
         seed_hex: String,
         ruleset_json: Option<String>,
         peer_inputs: BTreeMap<String, Vec<(u64, u16, u32)>>,
+        #[serde(default)]
+        active_turn_pubkey: Option<String>,
     },
     SpectatorMutatorScheduled {
         room_id: String,
         from_callsign: String,
         effect_id: String,
         target_tick: u64,
+    },
+    MatchFound {
+        room_id: String,
+        ruleset_name: String,
+        first_to: u32,
+    },
+    RelayCommand {
+        room_id: String,
+        from_pubkey: String,
+        tick: u64,
+        command_json: String,
+    },
+    MatchReceipt {
+        room_id: String,
+        receipt_id: String,
+        verified: bool,
+        ticks: u64,
+        summary: String,
+        server_signature_hex: String,
     },
     Error {
         message: String,
@@ -745,5 +784,22 @@ mod tests {
         let p1 = join_signing_payload("room:a", "b");
         let p2 = join_signing_payload("room", "a:b");
         assert_ne!(p1, p2);
+    }
+
+    #[test]
+    fn commit_reveal_rejects_commit_after_reveal_started() {
+        let p1 = "peer1".to_string();
+        let p2 = "peer2".to_string();
+        let n1 = "0102030405060708090a0b0c0d0e0f10".to_string();
+        let n2 = "f0e0d0c0b0a090807060504030201000".to_string();
+        let c1 = compute_commit_hex(&n1).unwrap();
+        let c2 = compute_commit_hex(&n2).unwrap();
+
+        let mut sess = CommitRevealSession::new();
+        sess.record_commit(p1.clone(), c1).unwrap();
+        sess.record_reveal(&p1, n1).unwrap();
+
+        let err = sess.record_commit(p2, c2).unwrap_err();
+        assert!(matches!(err, ProtocolError::CommitMismatch(_)));
     }
 }

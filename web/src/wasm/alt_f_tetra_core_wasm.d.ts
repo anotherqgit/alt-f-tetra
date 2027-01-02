@@ -1,7 +1,20 @@
 /* tslint:disable */
 /* eslint-disable */
 export function hash_ruleset(ruleset_json: string): string;
+/**
+ * Uncharted Expanse: Synthesizes a quality-gated, auto-calibrated infinite Frontier World.
+ */
+export function generate_frontier_world_json(base_ruleset_json: string, seed_hex: string, epoch: number, dna_bias_json: string, recent_fingerprints_json: string): string;
+/**
+ * Rust/WASM 64-Dim Trained Spatial NNUE + Zero-Proxy Bitboard BFS & DAG/MCTS Futures Search.
+ * Runs 20x-50x faster than JS with zero proxy reward hacking and real self-play trained weights!
+ */
+export function wasm_neural_futures_search_json(bitboard_rows: Uint32Array, width: number, height: number, visible_queue: Uint32Array, hold_piece: number, b2b: number, combo: number, pending_garbage: number, pieces_locked: number, ruleset_json: string, config_json: string): string;
 export function validate_ruleset(ruleset_json: string): string;
+/**
+ * 7σ Phase B: Resolves a delta-patched `MatchSpec` against a base ruleset JSON.
+ */
+export function resolve_match_spec_json(base_ruleset_json: string, match_spec_json: string): string;
 export function verify_replay(replay_json: string): string;
 export function encode_single_player_replay(ruleset_json: string, seed_hex: string, pubkey: string, inputs_u16: Uint16Array, final_state_hash: string, scenario_json: string): string;
 /**
@@ -20,15 +33,6 @@ export function prove_replay_zk_json(replay_json: string, checkpoint_interval: b
  * 7σ Engine #1: Verify a ZK Execution Receipt in O(checkpoints) without raw inputs.
  */
 export function verify_zk_receipt_json(receipt_json: string): boolean;
-/**
- * Uncharted Expanse: Synthesizes a quality-gated, auto-calibrated infinite Frontier World.
- */
-export function generate_frontier_world_json(base_ruleset_json: string, seed_hex: string, epoch: number, dna_bias_json: string, recent_fingerprints_json: string): string;
-/**
- * Rust/WASM 64-Dim Trained Spatial NNUE + Zero-Proxy Bitboard BFS & DAG/MCTS Futures Search.
- * Runs 20x-50x faster than JS with zero proxy reward hacking and real self-play trained weights!
- */
-export function wasm_neural_futures_search_json(bitboard_rows: Uint32Array, width: number, height: number, visible_queue: Uint32Array, hold_piece: number, b2b: number, combo: number, pending_garbage: number, pieces_locked: number, ruleset_json: string, config_json: string): string;
 export class WasmGame {
   free(): void;
   state_hash(): string;
@@ -85,6 +89,10 @@ export class WasmGame {
   economy_buy_piece(piece_idx: number): boolean;
   static new_with_scenario(ruleset_json: string, seed_hex: string, scenario_json: string): WasmGame;
   /**
+   * 7σ Phase B: Apply a deterministic non-movement command from JSON.
+   */
+  apply_command_json(cmd_json: string): boolean;
+  /**
    * 7σ Gameplay #5: Short-sell S/Z flood for +120 credits and 3× T-piece payout in 8 locks.
    */
   economy_short_sell(): boolean;
@@ -93,6 +101,11 @@ export class WasmGame {
    * Zero-copy-friendly flat Uint16Array board cells view (avoids JSON encoding 400 cells per frame).
    */
   snapshot_cells_u16(): Uint16Array;
+  /**
+   * 7σ Phase B: Number of retained warm checkpoints in the StateDag ring.
+   */
+  warm_checkpoint_count(): number;
+  set_rollback_snapshots(enabled: boolean): void;
   /**
    * 7σ Gameplay #1: Retroactively injects `lines` of garbage `ticks_ago` in the past and re-simulates forward!
    */
@@ -134,11 +147,13 @@ export interface InitOutput {
   readonly generate_frontier_world_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
   readonly hash_ruleset: (a: number, b: number) => [number, number, number, number];
   readonly prove_replay_zk_json: (a: number, b: number, c: bigint) => [number, number, number, number];
+  readonly resolve_match_spec_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
   readonly synthesize_puzzle_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
   readonly validate_ruleset: (a: number, b: number) => [number, number, number, number];
   readonly verify_replay: (a: number, b: number) => [number, number, number, number];
   readonly verify_zk_receipt_json: (a: number, b: number) => [number, number, number];
   readonly wasm_neural_futures_search_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
+  readonly wasmgame_apply_command_json: (a: number, b: number, c: number) => [number, number, number];
   readonly wasmgame_bfs_reachable_placements_json: (a: number, b: number) => [number, number, number, number];
   readonly wasmgame_cells_ptr: (a: number) => number;
   readonly wasmgame_chrono_collapse: (a: number, b: number) => number;
@@ -161,6 +176,7 @@ export interface InitOutput {
   readonly wasmgame_set_board_cell: (a: number, b: number, c: number, d: number) => void;
   readonly wasmgame_set_hold_by_name: (a: number, b: number, c: number) => void;
   readonly wasmgame_set_queue_json: (a: number, b: number, c: number) => [number, number];
+  readonly wasmgame_set_rollback_snapshots: (a: number, b: number) => void;
   readonly wasmgame_snapshot_cells_u16: (a: number) => [number, number];
   readonly wasmgame_snapshot_json: (a: number) => [number, number, number, number];
   readonly wasmgame_state_hash: (a: number) => [number, number];
@@ -169,6 +185,7 @@ export interface InitOutput {
   readonly wasmgame_sync_render_bin: (a: number) => number;
   readonly wasmgame_tick: (a: number) => bigint;
   readonly wasmgame_toggle_ew_mode: (a: number) => number;
+  readonly wasmgame_warm_checkpoint_count: (a: number) => number;
   readonly wasminputtranslator_new: (a: number, b: number) => [number, number, number];
   readonly wasminputtranslator_on_piece_lock: (a: number) => void;
   readonly wasminputtranslator_set_config: (a: number, b: number, c: number) => [number, number];

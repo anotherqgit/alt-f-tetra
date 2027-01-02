@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "queues": [
+    {
+      "id": "ranked-1v1-s1",
+      "name": "Ranked 1v1 — Season 1",
+      "description": "Glicko-2 rated 1v1 competitive ladder with full deterministic replay verification and Ed25519 identity.",
+      "match_spec": "tetra-league-s2-ft7",
+      "first_to": 7,
+      "max_players": 2,
+      "rating_system": {
+        "model": "glicko2",
+        "initial_mu": 1500.0,
+        "initial_rd": 350.0,
+        "tau": 0.5
+      },
+      "match_window": {
+        "initial_band": 120.0,
+        "expand_per_sec": 15.0,
+        "max_band": 600.0,
+        "max_ping_ms": 150
+      },
+      "anti_cheat": {
+        "verify_replay": true,
+        "require_ed25519": true
+      }
+    },
+    {
+      "id": "casual-1v1",
+      "name": "Casual 1v1 (FT5 Standard Modern)",
+      "description": "Unrated quickplay 1v1 FT5 Standard Modern match.",
+      "match_spec": "standard-modern-ft5",
+      "first_to": 5,
+      "max_players": 2,
+      "rating_system": {
+        "model": "unrated",
+        "initial_mu": 1500.0,
+        "initial_rd": 350.0,
+        "tau": 0.5
+      },
+      "match_window": {
+        "initial_band": 400.0,
+        "expand_per_sec": 50.0,
+        "max_band": 3000.0,
+        "max_ping_ms": 250
+      },
+      "anti_cheat": {
+        "verify_replay": true,
+        "require_ed25519": false
+      }
+    },
+    {
+      "id": "koth-arena",
+      "name": "King of the Hill Arena",
+      "description": "Unrated KOTH blitz lobby where challengers fight to dethrone the reigning king.",
+      "match_spec": "koth-blitz",
+      "first_to": 5,
+      "max_players": 8,
+      "rating_system": {
+        "model": "unrated",
+        "initial_mu": 1500.0,
+        "initial_rd": 350.0,
+        "tau": 0.5
+      },
+      "match_window": {
+        "initial_band": 500.0,
+        "expand_per_sec": 60.0,
+        "max_band": 3000.0,
+        "max_ping_ms": 250
+      },
+      "anti_cheat": {
+        "verify_replay": false,
+        "require_ed25519": false
+      }
+    },
+    {
+      "id": "raid-boss-coop",
+      "name": "Raid Boss Co-op (1vN)",
+      "description": "Unrated asymmetric 1vN boss raid where raiders team up against an empowered host boss.",
+      "match_spec": "raid-boss-1vn",
+      "first_to": 3,
+      "max_players": 8,
+      "rating_system": {
+        "model": "unrated",
+        "initial_mu": 1500.0,
+        "initial_rd": 350.0,
+        "tau": 0.5
+      },
+      "match_window": {
+        "initial_band": 500.0,
+        "expand_per_sec": 60.0,
+        "max_band": 3000.0,
+        "max_ping_ms": 250
+      },
+      "anti_cheat": {
+        "verify_replay": false,
+        "require_ed25519": false
+      }
+    }
+  ]
+}

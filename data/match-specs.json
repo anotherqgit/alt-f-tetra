@@ -1,0 +1,213 @@
+{
+  "schema_version": 2,
+  "match_specs": [
+    {
+      "schema_version": 2,
+      "id": "standard-modern-ft5",
+      "extends": "standard-modern",
+      "first_to": 5,
+      "ruleset_patch": {
+        "combat": {
+          "garbage_delay_ticks": 30
+        }
+      },
+      "topology": {
+        "id": "standard-ffa",
+        "roles": [
+          { "id": "player", "min_slots": 2, "max_slots": 16, "handicap_attack_pct": 100 }
+        ],
+        "targeting": {
+          "player": { "allow_roles": ["player"], "splash_pct": 0 }
+        },
+        "on_role_wiped": [],
+        "promote_killer_to_role": null,
+        "bounty_transfer_pct": 0,
+        "turn_policy": { "kind": "realtime" }
+      },
+      "capabilities": {
+        "ew_enabled": false,
+        "chrono_enabled": false,
+        "nexus_enabled": false,
+        "economy_enabled": false,
+        "spectator_mutators_enabled": false,
+        "allow_p2p": true
+      },
+      "hud_schema": "competitive-minimal",
+      "anti_cheat": {
+        "max_pps_x100": 1200,
+        "require_ed25519": false,
+        "sample_verify_pct": 100
+      }
+    },
+    {
+      "schema_version": 2,
+      "id": "tetra-league-s2-ft7",
+      "extends": "tetra-league-s2",
+      "first_to": 7,
+      "ruleset_patch": {
+        "combat": {
+          "garbage_cap_per_frame": 8
+        }
+      },
+      "topology": {
+        "id": "standard-ffa",
+        "roles": [
+          { "id": "player", "min_slots": 2, "max_slots": 2, "handicap_attack_pct": 100 }
+        ],
+        "targeting": {
+          "player": { "allow_roles": ["player"], "splash_pct": 0 }
+        },
+        "on_role_wiped": [],
+        "promote_killer_to_role": null,
+        "bounty_transfer_pct": 0,
+        "turn_policy": { "kind": "realtime" }
+      },
+      "capabilities": {
+        "ew_enabled": false,
+        "chrono_enabled": false,
+        "nexus_enabled": false,
+        "economy_enabled": false,
+        "spectator_mutators_enabled": false,
+        "allow_p2p": true
+      },
+      "hud_schema": "ranked-league",
+      "anti_cheat": {
+        "max_pps_x100": 1000,
+        "require_ed25519": true,
+        "sample_verify_pct": 100
+      }
+    },
+    {
+      "schema_version": 2,
+      "id": "raid-boss-1vn",
+      "extends": "standard-modern",
+      "first_to": 3,
+      "ruleset_patch": {
+        "combat": {
+          "garbage_messiness": 35,
+          "garbage_delay_ticks": 40
+        },
+        "mechanics": {
+          "nexus_well": true
+        }
+      },
+      "topology": {
+        "id": "raid-boss-1vn",
+        "roles": [
+          { "id": "boss", "min_slots": 1, "max_slots": 1, "handicap_attack_pct": 140 },
+          { "id": "raider", "min_slots": 1, "max_slots": 15, "handicap_attack_pct": 100 }
+        ],
+        "targeting": {
+          "boss": { "allow_roles": ["raider"], "splash_pct": 100 },
+          "raider": { "allow_roles": ["boss"], "splash_pct": 0 }
+        },
+        "on_role_wiped": [
+          { "wiped_role": "boss", "winner_role": "raider", "score_delta": 1 },
+          { "wiped_role": "raider", "winner_role": "boss", "score_delta": 1 }
+        ],
+        "promote_killer_to_role": null,
+        "bounty_transfer_pct": 0,
+        "turn_policy": { "kind": "realtime" }
+      },
+      "capabilities": {
+        "ew_enabled": false,
+        "chrono_enabled": false,
+        "nexus_enabled": true,
+        "economy_enabled": false,
+        "spectator_mutators_enabled": true,
+        "allow_p2p": false
+      },
+      "hud_schema": "raid-boss-hud",
+      "anti_cheat": {
+        "max_pps_x100": 1400,
+        "require_ed25519": false,
+        "sample_verify_pct": 50
+      }
+    },
+    {
+      "schema_version": 2,
+      "id": "koth-blitz",
+      "extends": "tetra-league-s2",
+      "first_to": 5,
+      "ruleset_patch": {
+        "combat": {
+          "garbage_delay_ticks": 24,
+          "garbage_messiness": 50
+        },
+        "mechanics": {
+          "info_warfare": true
+        }
+      },
+      "topology": {
+        "id": "koth",
+        "roles": [
+          { "id": "king", "min_slots": 1, "max_slots": 1, "handicap_attack_pct": 115 },
+          { "id": "challenger", "min_slots": 1, "max_slots": 15, "handicap_attack_pct": 100 }
+        ],
+        "targeting": {
+          "king": { "allow_roles": ["challenger"], "splash_pct": 50 },
+          "challenger": { "allow_roles": ["king"], "splash_pct": 0 }
+        },
+        "on_role_wiped": [
+          { "wiped_role": "challenger", "winner_role": "king", "score_delta": 1 }
+        ],
+        "promote_killer_to_role": "king",
+        "bounty_transfer_pct": 0,
+        "turn_policy": { "kind": "realtime" }
+      },
+      "capabilities": {
+        "ew_enabled": true,
+        "chrono_enabled": false,
+        "nexus_enabled": false,
+        "economy_enabled": false,
+        "spectator_mutators_enabled": true,
+        "allow_p2p": false
+      },
+      "hud_schema": "koth-crown",
+      "anti_cheat": {
+        "max_pps_x100": 1200,
+        "require_ed25519": false,
+        "sample_verify_pct": 100
+      }
+    },
+    {
+      "schema_version": 2,
+      "id": "bounty-hunter",
+      "extends": "hypermodern",
+      "first_to": 5,
+      "ruleset_patch": {
+        "mechanics": {
+          "piece_economy": true,
+          "chrono_fork_enabled": true
+        }
+      },
+      "topology": {
+        "id": "bounty-hunter",
+        "roles": [
+          { "id": "hunter", "min_slots": 2, "max_slots": 16, "handicap_attack_pct": 100 }
+        ],
+        "targeting": {
+          "hunter": { "allow_roles": ["hunter"], "splash_pct": 0 }
+        },
+        "on_role_wiped": [],
+        "promote_killer_to_role": null,
+        "bounty_transfer_pct": 50,
+        "turn_policy": { "kind": "realtime" }
+      },
+      "capabilities": {
+        "ew_enabled": false,
+        "chrono_enabled": true,
+        "nexus_enabled": false,
+        "economy_enabled": true,
+        "spectator_mutators_enabled": true,
+        "allow_p2p": false
+      },
+      "hud_schema": "bounty-tracker",
+      "anti_cheat": {
+        "max_pps_x100": 1300,
+        "require_ed25519": false,
+        "sample_verify_pct": 100
+      }
+    }
+  ]
+}

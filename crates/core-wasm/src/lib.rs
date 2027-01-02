@@ -1,10 +1,10 @@
 use alt_f_tetra_core::{
     bfs_reachable_placements, breed_rulesets, generate_frontier_world, prove_replay,
     search_futures_dag, synthesize_puzzle, verify_receipt_integrity, ActivePiece, BoardTopology,
-    Cell, GameState, GameStats, HandlingConfig, InputFrame, InputTranslator, MatchStatus,
-    NeuralSearchConfig, NexusWellState, PieceEconomyState, PlayerDnaBias, PlayerReplay,
-    PuzzleSynthesisSpec, RawInputState, Replay, Ruleset, ScenarioConfig, SpatialNnueModel,
-    StateDag, WorldFingerprint, ZkExecutionReceipt, REPLAY_SCHEMA_VERSION,
+    Cell, DeterministicCommand, GameState, GameStats, HandlingConfig, InputFrame, InputTranslator,
+    MatchSpec, MatchStatus, NeuralSearchConfig, NexusWellState, PieceEconomyState, PlayerDnaBias,
+    PlayerReplay, PuzzleSynthesisSpec, RawInputState, Replay, Ruleset, ScenarioConfig,
+    SpatialNnueModel, StateDag, WorldFingerprint, ZkExecutionReceipt, REPLAY_SCHEMA_VERSION,
 };
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -110,6 +110,7 @@ pub struct WasmGame {
     /// Binary flat-buffer render ABI: `[width, height, tick_lo, b2b, combo, pending_g, active_idx, active_x, active_y, active_rot, ghost_y, ...cells, ...neighbor_masks]`.
     render_bin_buf: Vec<u16>,
     pending_garb_since_commit: u32,
+    rollback_snapshots_enabled: bool,
 }
 
 #[wasm_bindgen]
@@ -129,6 +130,7 @@ impl WasmGame {
             cell_buf: vec![0u16; cap],
             render_bin_buf: vec![0u16; 16 + cap * 2],
             pending_garb_since_commit: 0,
+            rollback_snapshots_enabled: false,
         })
     }
 
@@ -158,7 +160,12 @@ impl WasmGame {
             cell_buf: vec![0u16; cap],
             render_bin_buf: vec![0u16; 16 + cap * 2],
             pending_garb_since_commit: 0,
+            rollback_snapshots_enabled: false,
         })
+    }
+
+    pub fn set_rollback_snapshots(&mut self, enabled: bool) {
+        self.rollback_snapshots_enabled = enabled;
     }
 
     pub fn step(&mut self, input_bits: u16) -> Result<String, JsValue> {
@@ -166,7 +173,10 @@ impl WasmGame {
         let g = self.pending_garb_since_commit;
         self.pending_garb_since_commit = 0;
         // Only commit per-tick DAG snapshots when Chrono-Fork / rollback timeline is active
-        if self.state.ruleset.mechanics.chrono_fork_enabled || self.dag.fork_head.is_some() {
+        if self.state.ruleset.mechanics.chrono_fork_enabled
+            || self.rollback_snapshots_enabled
+            || self.dag.fork_head.is_some()
+        {
             let parent = self.dag.active_head;
             let new_id = self.dag.commit(parent, 0, input_bits, g, self.state.clone());
             self.dag.active_head = new_id;
@@ -241,6 +251,23 @@ impl WasmGame {
     pub fn dag_meta_json(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.dag.list_meta())
             .map_err(|e| JsValue::from_str(&format!("serialize dag: {e}")))
+    }
+
+    /// 7σ Phase B: Number of retained warm checkpoints in the StateDag ring.
+    pub fn warm_checkpoint_count(&self) -> usize {
+        self.dag.warm_checkpoint_count()
+    }
+
+    /// 7σ Phase B: Apply a deterministic non-movement command from JSON.
+    pub fn apply_command_json(&mut self, cmd_json: &str) -> Result<bool, JsValue> {
+        let cmd: DeterministicCommand = serde_json::from_str(cmd_json)
+            .map_err(|e| JsValue::from_str(&format!("invalid command json: {e}")))?;
+        let applied = match cmd {
+            DeterministicCommand::ChronoFork => self.chrono_fork(),
+            DeterministicCommand::ChronoCollapse { accept } => self.chrono_collapse(accept),
+            _ => self.state.apply_command(&cmd),
+        };
+        Ok(applied)
     }
 
     /// 7σ Gameplay #5: Buy a priority piece using Piece Economy credits.
@@ -580,6 +607,39 @@ pub fn validate_ruleset(ruleset_json: &str) -> Result<String, JsValue> {
     ruleset
         .canonical_json()
         .map_err(|e| JsValue::from_str(&format!("{e}")))
+}
+
+#[derive(Serialize)]
+struct ResolvedMatchSpec {
+    spec_hash: String,
+    ruleset_hash: String,
+    ruleset_json: String,
+}
+
+/// 7σ Phase B: Resolves a delta-patched `MatchSpec` against a base ruleset JSON.
+#[wasm_bindgen]
+pub fn resolve_match_spec_json(
+    base_ruleset_json: &str,
+    match_spec_json: &str,
+) -> Result<String, JsValue> {
+    let spec: MatchSpec = serde_json::from_str(match_spec_json)
+        .map_err(|e| JsValue::from_str(&format!("invalid match spec json: {e}")))?;
+    let ruleset = spec
+        .resolve_ruleset(base_ruleset_json)
+        .map_err(|e| JsValue::from_str(&e))?;
+    let ruleset_json = ruleset
+        .canonical_json()
+        .map_err(|e| JsValue::from_str(&format!("{e}")))?;
+    let ruleset_hash = ruleset
+        .hash()
+        .map_err(|e| JsValue::from_str(&format!("{e}")))?;
+    let out = ResolvedMatchSpec {
+        spec_hash: spec.canonical_hash_hex(),
+        ruleset_hash,
+        ruleset_json,
+    };
+    serde_json::to_string(&out)
+        .map_err(|e| JsValue::from_str(&format!("serialize resolved match spec: {e}")))
 }
 
 #[wasm_bindgen]

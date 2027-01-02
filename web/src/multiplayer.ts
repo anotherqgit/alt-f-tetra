@@ -10,7 +10,6 @@ import {
   type NeuralBotCartridge,
 } from "./neuralBot";
 import { eventBus } from "./eventBus";
-import { gossipMesh } from "./gossipMesh";
 import {
   commitSigningPayload,
   hexToBytes,
@@ -26,6 +25,7 @@ import { encodeAltftReplay } from "./replayCodec";
 import { RollbackTimeline } from "./rollback";
 import { BUILTIN_RULESETS } from "./rulesets";
 import type { RenderSnapshot, Ruleset, ScenarioConfig } from "./types";
+import { pushToast } from "./ui/overlays/OverlayHost";
 
 export interface PlayerConfig {
   callsign: string;
@@ -103,10 +103,14 @@ export class MultiplayerController {
   private ws: WebSocket | null = null;
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
+  private pendingIceCandidates: RTCIceCandidateInit[] = [];
   private roomId = "";
   private hostPubkey = "";
   private remotePubkey: string | null = null;
   private pendingNonceHex: string | null = null;
+  private commitGen = 0;
+  private commitSent = false;
+  private pendingAllCommitted = false;
   private revealSent = false;
   private roundActive = false;
   private amSpectatingRound = false;
@@ -115,6 +119,8 @@ export class MultiplayerController {
   private botManager = new BotSwarmManager();
   private currentWsUrl = "";
   private latestLocalHeight = 0;
+  private p2pShadowBatch: [number, number, number][] = [];
+  private lastShadowFlushMs = 0;
 
   /** Connects directly to the shared ALT-TOWER Quickplay live room in the background (never opens regular lobby). */
   public joinQuickplayTower(): void {
@@ -188,7 +194,6 @@ export class MultiplayerController {
   private perPlayerRulesets: Map<string, string> = new Map();
   private directorAutoFocus = true;
   private directorFocusedPubkey: string | null = null;
-  private rollbackDelayFrames = 0;
   private maxPlayers = 8;
   private matchmakingActive = false;
   /** Multi-round, multi-player (2-3+ players) versus set recorder for `/savereplay`. */
@@ -226,6 +231,25 @@ export class MultiplayerController {
 
   private isHost(): boolean {
     return Boolean(this.hostPubkey && this.hostPubkey === this.identity?.pubkeyHex);
+  }
+
+  private activePlayerCount(): number {
+    let n = 0;
+    for (const cfg of this.players.values()) {
+      if (!cfg.spectator) n++;
+    }
+    return n;
+  }
+
+  private cleanupOpponentGames(): void {
+    for (const opp of this.opponentGames.values()) {
+      try {
+        opp.game.free();
+      } catch {
+        // ignore if already freed
+      }
+    }
+    this.opponentGames.clear();
   }
 
   private isCasualMatchmakingRoom(): boolean {
@@ -328,6 +352,7 @@ export class MultiplayerController {
         }
       }
       this.myConfig.spectator = wantSpec;
+      if (!this.roundActive) this.resetCommitState();
       if (this.ws?.readyState === WebSocket.OPEN) this.syncMyConfigToServer();
       this.renderRoster();
     });
@@ -430,18 +455,12 @@ export class MultiplayerController {
         this.log("Hot-Swap Auto-Fill spawned 1 BestBot backfill seat.");
       }
     });
-    document.getElementById("mp-ghost-replay-input")?.addEventListener("change", async (e) => {
-      const f = (e.target as HTMLInputElement).files?.[0];
+    document.getElementById("mp-ghost-replay-input")?.addEventListener("change", (e) => {
+      const inp = e.target as HTMLInputElement;
+      const f = inp.files?.[0];
       if (!f) return;
-      try {
-        const txt = await f.text();
-        const parsed = JSON.parse(txt) as { seed?: string; ruleset_json?: string; rounds?: Array<{ seed: string; ruleset_json: string; players: Array<{ callsign: string; inputs: number[] }> }> };
-        const round0 = parsed.rounds?.[0];
-        const ghostName = round0?.players?.[0]?.callsign ?? f.name.replace(/\.[^.]+$/, "");
-        this.log(`Loaded Async Ghost Rival "${ghostName}" (${round0?.players?.[0]?.inputs?.length ?? 0} ticks) into room seat.`);
-      } catch {
-        this.log("Loaded Ghost Replay file (compressed .altftreplay ready for async race).");
-      }
+      inp.value = "";
+      this.log(`Async ghost replay racing ("${f.name}") is not yet supported in live multiplayer seats — open it in the Replay tab to watch or race locally.`);
     });
     document.getElementById("btn-mp-spectator-bid")?.addEventListener("click", () => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.roomId) return;
@@ -640,13 +659,6 @@ export class MultiplayerController {
         : rawLines;
       if (outLines <= 0) return;
       this.sendGamePacket({ type: "attack", lines: outLines });
-      void gossipMesh.emitLocalEvent(
-        this.identity.pubkeyHex,
-        Math.floor(performance.now()),
-        "attack",
-        { lines: outLines, room: this.roomId },
-        ""
-      );
     };
 
     this.host.onLocalTurnCompleted = () => {
@@ -664,11 +676,19 @@ export class MultiplayerController {
     this.host.onLocalToppedOut = () => {
       if (!this.roundActive || this.amSpectatingRound || !this.ws || this.ws.readyState !== WebSocket.OPEN || this.roundLostSent) return;
       this.roundLostSent = true;
+      this.flushP2pShadowBatch();
       this.sendWs({
         type: "round_lost",
         room_id: this.roomId,
       });
     };
+
+    window.addEventListener("altft:join-queue", (ev) => {
+      const detail = (ev as CustomEvent<{ queueId?: string; queue_id?: string }>).detail;
+      const queueId = String(detail?.queueId ?? detail?.queue_id ?? "").trim();
+      if (!queueId) return;
+      void this.findCasual1v1Match(queueId);
+    });
 
     this.host.onLeaveToMenu = () => {
       if (this.ws) {
@@ -713,45 +733,77 @@ export class MultiplayerController {
     if (teamEl) teamEl.value = this.myConfig.team || "FFA";
   }
 
-  /** Casual 1v1 Matchmaking (Unranked · FT5 Standard Modern): joins an open 1-player Casual queue or opens one. */
-  private async findCasual1v1Match(): Promise<void> {
-    if (this.matchmakingActive) return;
-    this.matchmakingActive = true;
-    this.setStatus("Searching for Casual 1v1 (FT5 · Standard Modern)...");
-    try {
-      const wsUrl =
-        (document.getElementById("mp-server-url-pre") as HTMLInputElement)?.value.trim() ||
-        "wss://alt-f-tetra-relay-server.hostless.app/ws";
-      const httpBase = wsUrl
-        .replace(/^wss:\/\//i, "https://")
-        .replace(/^ws:\/\//i, "http://")
-        .replace(/\/ws\/?$/i, "");
-      const resp = await fetch(`${httpBase}/rooms/public`);
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          rooms?: Array<{ room_id: string; player_count: number; max_players: number }>;
-        };
-        const candidate = (data.rooms ?? []).find(
-          (r) => r.room_id.startsWith("CASUAL-") && r.player_count === 1
-        );
-        if (candidate) {
-          (document.getElementById("mp-room-name") as HTMLInputElement).value = candidate.room_id;
-          await this.connectAndJoin(candidate.room_id);
-          this.setStatus("Opponent found! Starting FT5 Standard Modern...");
-          this.log("Matched into Casual 1v1 (FT5 · Standard Modern)!");
-          return;
-        }
-      }
-    } catch {
-      // fallback to opening a public casual matchmaking slot
-    } finally {
+  /** Casual 1v1 & Ranked Matchmaking: uses server matchmaking_join/cancel, passing optional queue_id through. */
+  private async findCasual1v1Match(queueId?: string): Promise<void> {
+    if (this.matchmakingActive && !queueId) {
       this.matchmakingActive = false;
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.sendWs({ type: "matchmaking_cancel", pubkey: this.identity.pubkeyHex });
+      }
+      this.setStatus("Cancelled Casual 1v1 matchmaking.");
+      this.log("Left Casual 1v1 matchmaking queue.");
+      return;
     }
-    const casualCode = `CASUAL-${generateRoomCode().slice(0, 4)}`;
-    (document.getElementById("mp-room-name") as HTMLInputElement).value = casualCode;
-    await this.connectAndJoin(casualCode);
-    this.setStatus("In Casual 1v1 queue (FT5 · Standard Modern) — waiting for opponent...");
-    this.log("Queued for Casual 1v1 (FT5 · Standard Modern). Waiting for an opponent...");
+
+    this.readConfigInputs();
+    const preUrl = (document.getElementById("mp-server-url-pre") as HTMLInputElement)?.value.trim();
+    const inUrl = (document.getElementById("mp-server-url") as HTMLInputElement)?.value.trim();
+    const wsUrl = preUrl || inUrl || "wss://alt-f-tetra-relay-server.hostless.app/ws";
+    this.currentWsUrl = wsUrl;
+
+    const queueLabel = queueId ? `queue "${queueId}"` : "Casual 1v1 (FT5 · Standard Modern)";
+    const joinPayload: Record<string, unknown> = queueId
+      ? {
+          type: "matchmaking_join",
+          pubkey: this.identity.pubkeyHex,
+          queue_id: queueId,
+          config: this.myConfig,
+          player_config: this.myConfig,
+        }
+      : {
+          type: "matchmaking_join",
+          pubkey: this.identity.pubkeyHex,
+          player_config: this.myConfig,
+        };
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.matchmakingActive = true;
+      this.setStatus(`Queued for ${queueLabel} — waiting for opponent...`);
+      this.sendWs(joinPayload);
+      this.log(`Joined server matchmaking (${queueLabel}).`);
+      return;
+    }
+
+    this.matchmakingActive = true;
+    this.setStatus(`Connecting to ${queueLabel} matchmaking...`);
+    const ws = new WebSocket(wsUrl);
+    this.ws = ws;
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.setTransportBadge("queue", true);
+      this.sendWs(joinPayload);
+      this.setStatus(`In ${queueLabel} — waiting for opponent...`);
+      this.log(`Queued for ${queueLabel}.`);
+    };
+    ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
+      try {
+        void this.handleServerMessage(JSON.parse(String(ev.data)));
+      } catch {
+        // ignore malformed payload
+      }
+    };
+    ws.onerror = () => {
+      if (this.ws !== ws) return;
+      this.matchmakingActive = false;
+      this.setStatus("Could not reach matchmaking server.");
+    };
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      this.matchmakingActive = false;
+      this.setTransportBadge("offline", false);
+    };
   }
 
   private async refreshPublicRooms(): Promise<void> {
@@ -830,8 +882,13 @@ export class MultiplayerController {
   }
 
   private resetCommitState(): void {
+    this.commitGen++;
     this.pendingNonceHex = null;
+    this.commitSent = false;
+    this.pendingAllCommitted = false;
     this.revealSent = false;
+    this.p2pShadowBatch = [];
+    this.lastShadowFlushMs = 0;
     if (this.nextRoundTimer !== null) {
       window.clearTimeout(this.nextRoundTimer);
       this.nextRoundTimer = null;
@@ -902,7 +959,7 @@ export class MultiplayerController {
     rs.combat.garbage_messiness = Number((document.getElementById("mp-vs-mess") as HTMLInputElement).value);
     rs.combat.messiness_per_attack = (document.getElementById("mp-vs-per-attack") as HTMLInputElement | null)?.checked ?? false;
     const turnPieces = Number((document.getElementById("mp-vs-turn") as HTMLInputElement).value);
-    const ft = Math.max(1, Math.min(999, Number((document.getElementById("mp-vs-ft") as HTMLInputElement).value) || 3));
+    const ft = Math.max(1, Math.min(20, Number((document.getElementById("mp-vs-ft") as HTMLInputElement).value) || 3));
     const maxP = Math.max(2, Math.min(64, Number((document.getElementById("mp-vs-max-players") as HTMLInputElement | null)?.value) || 8));
     this.maxPlayers = maxP;
     const maxPLbl = document.getElementById("val-mp-maxp");
@@ -995,7 +1052,7 @@ export class MultiplayerController {
           this.sendModCommand(cmd, arg);
           return;
         case "ft": {
-          const n = Math.max(1, Math.min(999, Number(arg) || 3));
+          const n = Math.max(1, Math.min(20, Number(arg) || 3));
           (document.getElementById("mp-vs-ft") as HTMLInputElement).value = String(n);
           document.getElementById("val-mp-ft")!.textContent = `FT${n}`;
           this.applyVersusRules();
@@ -1077,7 +1134,8 @@ export class MultiplayerController {
   }
 
   private hostMovePlayerSpectator(targetPk: string, makeSpectator: boolean): void {
-    if (!this.isHost()) return;
+    if (!this.isHost() || this.roundActive) return;
+    this.resetCommitState();
     if (targetPk === this.identity.pubkeyHex) {
       this.myConfig.spectator = makeSpectator;
       const specEl = document.getElementById("mp-cfg-spectator") as HTMLInputElement | null;
@@ -1088,13 +1146,7 @@ export class MultiplayerController {
     }
     const cfg = this.players.get(targetPk);
     if (cfg) cfg.spectator = makeSpectator;
-    this.sendWs({
-      type: "room_chat",
-      room_id: this.roomId,
-      pubkey: this.identity.pubkeyHex,
-      callsign: this.myConfig.callsign,
-      text: `@@SPEC:${targetPk}:${makeSpectator ? "1" : "0"}`,
-    });
+    this.sendModCommand(makeSpectator ? "spectate" : "play", targetPk);
     this.renderRoster();
   }
 
@@ -1319,12 +1371,17 @@ export class MultiplayerController {
       if (this.ws !== ws) return;
       this.ws = null;
       this.roundActive = false;
+      this.matchmakingActive = false;
       this.resetCommitState();
       this.botManager.removeAll();
       this.dc?.close();
       this.dc = null;
       this.pc?.close();
       this.pc = null;
+      this.pendingIceCandidates = [];
+      this.cleanupOpponentGames();
+      const gridEl = document.getElementById("opp-boards-grid");
+      if (gridEl) gridEl.innerHTML = "";
       this.setStatus("Left room.");
       this.setTransportBadge("offline", false);
       this.setInRoomUI(false);
@@ -1337,15 +1394,18 @@ export class MultiplayerController {
   }
 
   disconnect(): void {
+    this.flushP2pShadowBatch();
     this.botManager.removeAll();
     this.resetCommitState();
     this.roundActive = false;
+    this.matchmakingActive = false;
     this.amSpectatingRound = false;
     document.getElementById("board-stage")!.style.display = "flex";
     this.dc?.close();
     this.dc = null;
     this.pc?.close();
     this.pc = null;
+    this.pendingIceCandidates = [];
     if (this.ws) {
       if (this.ws.readyState === WebSocket.OPEN && this.roomId) {
         this.sendWs({ type: "leave_room", room_id: this.roomId });
@@ -1355,14 +1415,7 @@ export class MultiplayerController {
     }
     this.hostPubkey = "";
     this.remotePubkey = null;
-    for (const opp of this.opponentGames.values()) {
-      try {
-        opp.game.free();
-      } catch {
-        // ignore if already freed
-      }
-    }
-    this.opponentGames.clear();
+    this.cleanupOpponentGames();
     this.perPlayerRulesets.clear();
     this.setRoundsHistory = [];
     const gridEl = document.getElementById("opp-boards-grid");
@@ -1392,15 +1445,45 @@ export class MultiplayerController {
     }
   }
 
+  private flushP2pShadowBatch(): void {
+    if (this.p2pShadowBatch.length === 0) return;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.roomId) {
+      for (let i = 0; i < this.p2pShadowBatch.length; i += 120) {
+        const entries = this.p2pShadowBatch.slice(i, i + 120);
+        this.sendWs({
+          type: "shadow_input_batch",
+          room_id: this.roomId,
+          entries,
+        });
+      }
+    }
+    this.p2pShadowBatch = [];
+    this.lastShadowFlushMs = performance.now();
+  }
+
   private sendGamePacket(
     packet:
       | { type: "input"; tick: number; bits: number; state_hash?: string; garbage_queued?: number; board_height?: number }
       | { type: "attack"; lines: number }
   ): void {
     if (this.canUseDirectP2P() && this.dc) {
-      if (packet.type === "input" && !packet.state_hash && !packet.garbage_queued) {
-        const bin = encodeBinaryInputFrame({ tick: packet.tick, bits: packet.bits, flags: 0 });
-        if (decodeBinaryInputFrame(bin)) {
+      if (packet.type === "input") {
+        if (this.roundActive) {
+          this.p2pShadowBatch.push([packet.tick, packet.bits, packet.garbage_queued ?? 0]);
+          if (
+            this.p2pShadowBatch.length >= 30 ||
+            (this.p2pShadowBatch.length > 0 && performance.now() - this.lastShadowFlushMs >= 500)
+          ) {
+            this.flushP2pShadowBatch();
+          }
+        }
+        if (!packet.state_hash) {
+          const bin = encodeBinaryInputFrame({
+            tick: packet.tick,
+            inputBits: packet.bits,
+            garbageQueued: packet.garbage_queued ?? 0,
+            boardHeight: packet.board_height ?? 0,
+          });
           this.dc.send(bin.buffer as ArrayBuffer);
           return;
         }
@@ -1429,16 +1512,38 @@ export class MultiplayerController {
     }
   }
 
+  private async sendSeedReveal(gen: number): Promise<void> {
+    if (!this.pendingNonceHex || this.revealSent) return;
+    this.revealSent = true;
+    const nonce = this.pendingNonceHex;
+    const sig = await this.identity.signHex(revealSigningPayload(this.roomId, nonce));
+    if (gen !== this.commitGen || this.roundActive || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    this.sendWs({
+      type: "seed_reveal",
+      room_id: this.roomId,
+      pubkey: this.identity.pubkeyHex,
+      nonce_hex: nonce,
+      signature_hex: sig,
+    });
+  }
+
   async startCommitReveal(autoResponse = false): Promise<void> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     if (this.pendingNonceHex || this.roundActive) return;
     if (!autoResponse && !this.isHost()) return;
 
+    const gen = this.commitGen;
     const nonceHex = randomHex(32);
     this.pendingNonceHex = nonceHex;
+    this.commitSent = false;
     this.revealSent = false;
     const commitHex = await sha256Hex(hexToBytes(nonceHex));
     const sig = await this.identity.signHex(commitSigningPayload(this.roomId, commitHex));
+    if (gen !== this.commitGen || this.roundActive || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
     this.sendWs({
       type: "seed_commit",
       room_id: this.roomId,
@@ -1446,8 +1551,12 @@ export class MultiplayerController {
       commit_hex: commitHex,
       signature_hex: sig,
     });
+    this.commitSent = true;
     if (!autoResponse) {
       this.log("Starting match (syncing seed with room)...");
+    }
+    if (this.pendingAllCommitted && !this.revealSent) {
+      await this.sendSeedReveal(gen);
     }
   }
 
@@ -1567,6 +1676,7 @@ export class MultiplayerController {
               first_to: 5,
               time_control_secs: 0,
               is_public: true,
+              room_topology: "standard",
             });
             this.setStatus("In Casual 1v1 queue (FT5 · Standard Modern) — waiting for opponent...");
           } else if (peers.length >= 2 && !this.roundActive) {
@@ -1619,6 +1729,32 @@ export class MultiplayerController {
         this.updateHostPermissions();
         this.renderRoster();
         this.log(this.isHost() ? "You are now the room host." : "Room host changed.");
+        if (
+          !this.roundActive &&
+          this.isHost() &&
+          this.activePlayerCount() >= 2 &&
+          Object.keys(this.scores).length > 0 &&
+          this.nextRoundTimer === null
+        ) {
+          this.nextRoundTimer = window.setTimeout(() => {
+            this.nextRoundTimer = null;
+            if (this.ws && this.ws.readyState === WebSocket.OPEN && !this.roundActive && this.activePlayerCount() >= 2) {
+              void this.startCommitReveal(false);
+            }
+          }, 1500);
+        }
+        break;
+      }
+
+      case "match_found": {
+        this.matchmakingActive = false;
+        const matchedRoomId = String(msg.room_id ?? "").trim().toUpperCase();
+        if (matchedRoomId) {
+          (document.getElementById("mp-room-name") as HTMLInputElement).value = matchedRoomId;
+          this.setStatus(`Opponent found! Joining ${matchedRoomId}...`);
+          this.log(`Match found! Auto-joining ${matchedRoomId} (Casual 1v1 FT5)...`);
+          void this.connectAndJoin(matchedRoomId);
+        }
         break;
       }
 
@@ -1628,14 +1764,7 @@ export class MultiplayerController {
         this.amSpectatingRound = false;
         document.getElementById("board-stage")!.style.display = "flex";
         this.scores = {};
-        for (const opp of this.opponentGames.values()) {
-      try {
-        opp.game.free();
-      } catch {
-        // ignore if already freed
-      }
-    }
-    this.opponentGames.clear();
+        this.cleanupOpponentGames();
         const gridEl = document.getElementById("opp-boards-grid");
         if (gridEl) gridEl.innerHTML = "";
         document.getElementById("opp-ingame-wrap")!.style.display = "none";
@@ -1783,7 +1912,12 @@ export class MultiplayerController {
           this.pc = null;
           this.remotePubkey =
             Array.from(this.players.keys()).find((id) => id !== this.identity.pubkeyHex) ?? null;
-          if (this.remotePubkey && this.players.size <= 2) {
+          if (
+            this.remotePubkey &&
+            this.players.size === 2 &&
+            !this.myConfig.spectator &&
+            !this.players.get(this.remotePubkey)?.spectator
+          ) {
             void this.initiateWebRtcIfOfferer(this.remotePubkey);
           }
         }
@@ -1807,25 +1941,21 @@ export class MultiplayerController {
         // Spectators do not participate in commit-reveal
         if (this.myConfig.spectator) break;
         if (!this.pendingNonceHex && !this.roundActive) {
-          await this.startCommitReveal(true);
+          void this.startCommitReveal(true);
         }
-        if (msg.all_committed && this.pendingNonceHex && !this.revealSent) {
-          this.revealSent = true;
-          const nonce = this.pendingNonceHex;
-          const sig = await this.identity.signHex(revealSigningPayload(this.roomId, nonce));
-          this.sendWs({
-            type: "seed_reveal",
-            room_id: this.roomId,
-            pubkey: this.identity.pubkeyHex,
-            nonce_hex: nonce,
-            signature_hex: sig,
-          });
+        if (msg.all_committed) {
+          if (this.commitSent && this.pendingNonceHex && !this.revealSent) {
+            await this.sendSeedReveal(this.commitGen);
+          } else {
+            this.pendingAllCommitted = true;
+          }
         }
         break;
       }
 
       case "seed_agreed": {
         this.resetCommitState();
+        this.lastShadowFlushMs = performance.now();
         this.roundActive = true;
         const waitBanner = document.getElementById("mp-waiting-banner");
         if (waitBanner) waitBanner.style.display = "none";
@@ -1859,19 +1989,16 @@ export class MultiplayerController {
           this.host.resetMatch(seedHex, myEffectiveRs);
           this.host.setMultiplayerMatchState(true, this.timeControlSecs);
           this.host.setChessTurnState(this.turnBasedPieces, this.turnBasedPieces === 0);
+          if ((this.myConfig.start_garbage_lines ?? 0) > 0) {
+            const startLines = Math.min(20, Math.floor(this.myConfig.start_garbage_lines));
+            if (startLines > 0) this.host.queueIncomingGarbage(startLines);
+          }
         } else {
           this.host.setMultiplayerMatchState(false, 0);
         }
         this.updateFtDisplay();
 
-        for (const opp of this.opponentGames.values()) {
-      try {
-        opp.game.free();
-      } catch {
-        // ignore if already freed
-      }
-    }
-    this.opponentGames.clear();
+        this.cleanupOpponentGames();
         const oppPeers = amSpectating
           ? activePeers
           : activePeers.filter((pk) => pk !== this.identity.pubkeyHex);
@@ -1901,9 +2028,10 @@ export class MultiplayerController {
             forkBtn.textContent = "Fork";
             forkBtn.title = "Play a local What-If branch from this player's exact seed & ruleset";
             forkBtn.onclick = () => {
-              this.amSpectatingRound = false;
+              this.amSpectatingRound = true;
               document.getElementById("board-stage")!.style.display = "flex";
               this.host.resetMatch(seedHex, peerRs);
+              this.host.setLocalBoardPaused?.(false);
               this.host.showCalloutText(`FORKED: ${(peerCfg?.callsign ?? "PLAYER").toUpperCase()}`);
             };
             nameEl.appendChild(forkBtn);
@@ -1915,7 +2043,6 @@ export class MultiplayerController {
           card.append(nameEl, cv);
           gridEl.appendChild(card);
           const rb = new RollbackTimeline(pk, peerRs, seedHex);
-          rb.inputDelayFrames = this.rollbackDelayFrames;
           this.opponentGames.set(pk, {
             game: new WasmGame(peerRs, seedHex),
             rollback: rb,
@@ -1960,6 +2087,7 @@ export class MultiplayerController {
       }
 
       case "round_ended": {
+        this.flushP2pShadowBatch();
         this.resetCommitState();
         this.roundActive = false;
         this.amSpectatingRound = false;
@@ -2002,17 +2130,25 @@ export class MultiplayerController {
           const retBtn = document.getElementById("btn-ingame-return-lobby");
           if (retBtn) retBtn.style.display = "none";
           document.getElementById("board-stage")!.style.display = "flex";
-          for (const opp of this.opponentGames.values()) {
-            try {
-              opp.game.free();
-            } catch {
-              // ignore
-            }
-          }
-          this.opponentGames.clear();
+          this.cleanupOpponentGames();
           this.host.setMultiplayerMatchState(false, 0);
-          this.host.showCalloutText(iWon ? `VICTORY (FT${this.firstTo})!` : `${winnerName.toUpperCase()} WINS (FT${this.firstTo})`);
-          this.log(iWon ? `You won the FT${this.firstTo} set!` : `${winnerName} won the FT${this.firstTo} set.`);
+          const isMyTeamMatchWinner =
+            this.myConfig.team !== "FFA" &&
+            this.players.get(matchWinner)?.team === this.myConfig.team;
+          this.host.showCalloutText(
+            iWon
+              ? `VICTORY (FT${this.firstTo})!`
+              : isMyTeamMatchWinner
+                ? `TEAM VICTORY (FT${this.firstTo})!`
+                : `${winnerName.toUpperCase()} WINS (FT${this.firstTo})`
+          );
+          this.log(
+            iWon
+              ? `You won the FT${this.firstTo} set!`
+              : isMyTeamMatchWinner
+                ? `Your team (${this.myConfig.team}) won the FT${this.firstTo} set!`
+                : `${winnerName} won the FT${this.firstTo} set.`
+          );
           this.scores = {};
           this.updateFtDisplay();
           // Return to multiplayer lobby menu automatically after victory banner
@@ -2025,12 +2161,22 @@ export class MultiplayerController {
           }, 1800);
         } else {
           const iWonRound = roundWinner === this.identity.pubkeyHex;
-          this.host.showCalloutText(iWonRound ? "ROUND WON! NEXT ROUND..." : "ROUND LOST! NEXT ROUND...");
-          // Only Host initiates the next round's commit; other peers auto-commit on seed_committed
-          if (this.isHost()) {
+          const isMyTeamWinner =
+            this.myConfig.team !== "FFA" &&
+            Boolean(roundWinner) &&
+            this.players.get(roundWinner!)?.team === this.myConfig.team;
+          this.host.showCalloutText(
+            iWonRound
+              ? "ROUND WON! NEXT ROUND..."
+              : isMyTeamWinner
+                ? "TEAM VICTORY! NEXT ROUND..."
+                : "ROUND LOST! NEXT ROUND..."
+          );
+          // Only Host initiates the next round's commit when >= 2 active players remain
+          if (this.isHost() && this.activePlayerCount() >= 2) {
             this.nextRoundTimer = window.setTimeout(() => {
               this.nextRoundTimer = null;
-              if (this.ws && this.ws.readyState === WebSocket.OPEN && !this.roundActive) {
+              if (this.ws && this.ws.readyState === WebSocket.OPEN && !this.roundActive && this.activePlayerCount() >= 2) {
                 void this.startCommitReveal(false);
               }
             }, 1500);
@@ -2109,10 +2255,7 @@ export class MultiplayerController {
         const peerInputs = (msg.peer_inputs as Record<string, Array<[number, number, number]>>) ?? {};
         const gridEl = document.getElementById("opp-boards-grid");
         if (gridEl && seedHex) {
-          for (const opp of this.opponentGames.values()) {
-            try { opp.game.free(); } catch { /* ignore */ }
-          }
-          this.opponentGames.clear();
+          this.cleanupOpponentGames();
           this.amSpectatingRound = true;
           document.getElementById("board-stage")!.style.display = "none";
           const retBtn = document.getElementById("btn-ingame-return-lobby");
@@ -2145,9 +2288,10 @@ export class MultiplayerController {
             forkBtn.className = "btn btn-sm";
             forkBtn.textContent = "Fork";
             forkBtn.onclick = () => {
-              this.amSpectatingRound = false;
+              this.amSpectatingRound = true;
               document.getElementById("board-stage")!.style.display = "flex";
               this.host.resetMatch(seedHex, peerRs);
+              this.host.setLocalBoardPaused?.(false);
               this.host.showCalloutText(`FORKED: ${(this.players.get(pk)?.callsign ?? "PLAYER").toUpperCase()}`);
             };
             header.append(nameSpan, forkBtn);
@@ -2190,10 +2334,34 @@ export class MultiplayerController {
         break;
       }
 
+      case "match_receipt": {
+        const receiptId = String(msg.receipt_id ?? "");
+        const verified = Boolean(msg.verified);
+        const ticks = Number(msg.ticks ?? 0);
+        const summary = `[Audit] Match Receipt ${receiptId.slice(0, 8)} — ${verified ? "VERIFIED" : "UNVERIFIED"} (${ticks} ticks)`;
+        this.log(summary);
+        pushToast(summary, verified ? "ok" : "warn");
+        break;
+      }
+
+      case "relay_command": {
+        const fromPk = String(msg.from_pubkey ?? "");
+        const opp = this.opponentGames.get(fromPk);
+        if (opp && msg.command_json !== undefined && msg.command_json !== null) {
+          try {
+            (opp.game as unknown as { apply_command_json?: (json: string) => boolean }).apply_command_json?.(
+              String(msg.command_json)
+            );
+          } catch {
+            // ignore invalid command payload
+          }
+        }
+        break;
+      }
+
       case "error": {
         if (!this.roundActive) {
-          this.pendingNonceHex = null;
-          this.revealSent = false;
+          this.resetCommitState();
         }
         this.log(`Error: ${String(msg.message)}`);
         break;
@@ -2349,11 +2517,13 @@ export class MultiplayerController {
 
   private createPeerConnection(remotePk: string): RTCPeerConnection {
     this.pc?.close();
+    this.pendingIceCandidates = [];
     const pc = new RTCPeerConnection({
       iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
     });
     this.pc = pc;
     pc.onicecandidate = (ev) => {
+      if (this.pc !== pc) return;
       if (ev.candidate) {
         this.sendWs({
           type: "rtc_signal",
@@ -2364,22 +2534,45 @@ export class MultiplayerController {
         });
       }
     };
-    pc.ondatachannel = (ev) => this.attachDataChannel(ev.channel);
+    pc.ondatachannel = (ev) => {
+      if (this.pc !== pc) return;
+      this.attachDataChannel(ev.channel);
+    };
     return pc;
+  }
+
+  private async flushPendingIceCandidates(pc: RTCPeerConnection): Promise<void> {
+    if (this.pc !== pc || !pc.remoteDescription) return;
+    const queued = this.pendingIceCandidates.splice(0, this.pendingIceCandidates.length);
+    for (const candidate of queued) {
+      if (this.pc !== pc) return;
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // ignore stale ICE candidate
+      }
+    }
   }
 
   private attachDataChannel(channel: RTCDataChannel): void {
     this.dc = channel;
     channel.binaryType = "arraybuffer";
-    channel.onopen = () => this.setTransportBadge("P2P Direct", true);
-    channel.onclose = () => this.setTransportBadge("Server Relay", true);
+    channel.onopen = () => {
+      if (this.dc !== channel) return;
+      this.setTransportBadge("P2P Direct", true);
+    };
+    channel.onclose = () => {
+      if (this.dc !== channel) return;
+      this.setTransportBadge("Server Relay", true);
+    };
     channel.onmessage = (ev) => {
+      if (this.dc !== channel) return;
       if (!this.roundActive || this.amSpectatingRound) return;
       if (ev.data instanceof ArrayBuffer) {
         const frame = decodeBinaryInputFrame(new Uint8Array(ev.data));
         if (frame) {
           const pk = this.remotePubkey ?? this.opponentGames.keys().next().value ?? "";
-          this.applyRemoteInput(pk, frame.tick, frame.bits, undefined, 0);
+          this.applyRemoteInput(pk, frame.tick, frame.inputBits, undefined, frame.garbageQueued);
         }
         return;
       }
@@ -2401,11 +2594,14 @@ export class MultiplayerController {
 
   private async initiateWebRtcIfOfferer(remotePk: string): Promise<void> {
     if (this.identity.pubkeyHex >= remotePk) return;
+    if (this.players.size !== 2 || this.myConfig.spectator || this.players.get(remotePk)?.spectator) return;
     const pc = this.createPeerConnection(remotePk);
     const dc = pc.createDataChannel("alt-f-tetra", { ordered: true });
     this.attachDataChannel(dc);
     const offer = await pc.createOffer();
+    if (this.pc !== pc) return;
     await pc.setLocalDescription(offer);
+    if (this.pc !== pc) return;
     this.sendWs({
       type: "rtc_signal",
       room_id: this.roomId,
@@ -2416,11 +2612,18 @@ export class MultiplayerController {
   }
 
   private async handleRtcSignal(fromPk: string, signalType: string, payload: unknown): Promise<void> {
+    if (this.players.size !== 2 || this.myConfig.spectator || this.players.get(fromPk)?.spectator) return;
     if (signalType === "offer") {
+      this.remotePubkey = fromPk;
       const pc = this.createPeerConnection(fromPk);
       await pc.setRemoteDescription(new RTCSessionDescription(payload as RTCSessionDescriptionInit));
+      if (this.pc !== pc) return;
+      await this.flushPendingIceCandidates(pc);
+      if (this.pc !== pc) return;
       const answer = await pc.createAnswer();
+      if (this.pc !== pc) return;
       await pc.setLocalDescription(answer);
+      if (this.pc !== pc) return;
       this.sendWs({
         type: "rtc_signal",
         room_id: this.roomId,
@@ -2429,9 +2632,21 @@ export class MultiplayerController {
         payload: answer,
       });
     } else if (signalType === "answer" && this.pc) {
-      await this.pc.setRemoteDescription(new RTCSessionDescription(payload as RTCSessionDescriptionInit));
+      const pc = this.pc;
+      await pc.setRemoteDescription(new RTCSessionDescription(payload as RTCSessionDescriptionInit));
+      if (this.pc !== pc) return;
+      await this.flushPendingIceCandidates(pc);
     } else if (signalType === "ice" && this.pc) {
-      await this.pc.addIceCandidate(new RTCIceCandidate(payload as RTCIceCandidateInit));
+      const candidate = payload as RTCIceCandidateInit;
+      if (!this.pc.remoteDescription) {
+        this.pendingIceCandidates.push(candidate);
+        return;
+      }
+      try {
+        await this.pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // ignore stale ICE candidate
+      }
     }
   }
 }

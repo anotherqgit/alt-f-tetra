@@ -105,6 +105,100 @@ export function hash_ruleset(ruleset_json) {
 }
 
 /**
+ * Uncharted Expanse: Synthesizes a quality-gated, auto-calibrated infinite Frontier World.
+ * @param {string} base_ruleset_json
+ * @param {string} seed_hex
+ * @param {number} epoch
+ * @param {string} dna_bias_json
+ * @param {string} recent_fingerprints_json
+ * @returns {string}
+ */
+export function generate_frontier_world_json(base_ruleset_json, seed_hex, epoch, dna_bias_json, recent_fingerprints_json) {
+    let deferred6_0;
+    let deferred6_1;
+    try {
+        const ptr0 = passStringToWasm0(base_ruleset_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(seed_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(dna_bias_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(recent_fingerprints_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ret = wasm.generate_frontier_world_json(ptr0, len0, ptr1, len1, epoch, ptr2, len2, ptr3, len3);
+        var ptr5 = ret[0];
+        var len5 = ret[1];
+        if (ret[3]) {
+            ptr5 = 0; len5 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred6_0 = ptr5;
+        deferred6_1 = len5;
+        return getStringFromWasm0(ptr5, len5);
+    } finally {
+        wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
+    }
+}
+
+let cachedUint32ArrayMemory0 = null;
+
+function getUint32ArrayMemory0() {
+    if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
+        cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
+    }
+    return cachedUint32ArrayMemory0;
+}
+
+function passArray32ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 4, 4) >>> 0;
+    getUint32ArrayMemory0().set(arg, ptr / 4);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+/**
+ * Rust/WASM 64-Dim Trained Spatial NNUE + Zero-Proxy Bitboard BFS & DAG/MCTS Futures Search.
+ * Runs 20x-50x faster than JS with zero proxy reward hacking and real self-play trained weights!
+ * @param {Uint32Array} bitboard_rows
+ * @param {number} width
+ * @param {number} height
+ * @param {Uint32Array} visible_queue
+ * @param {number} hold_piece
+ * @param {number} b2b
+ * @param {number} combo
+ * @param {number} pending_garbage
+ * @param {number} pieces_locked
+ * @param {string} ruleset_json
+ * @param {string} config_json
+ * @returns {string}
+ */
+export function wasm_neural_futures_search_json(bitboard_rows, width, height, visible_queue, hold_piece, b2b, combo, pending_garbage, pieces_locked, ruleset_json, config_json) {
+    let deferred6_0;
+    let deferred6_1;
+    try {
+        const ptr0 = passArray32ToWasm0(bitboard_rows, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(visible_queue, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passStringToWasm0(ruleset_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passStringToWasm0(config_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ret = wasm.wasm_neural_futures_search_json(ptr0, len0, width, height, ptr1, len1, hold_piece, b2b, combo, pending_garbage, pieces_locked, ptr2, len2, ptr3, len3);
+        var ptr5 = ret[0];
+        var len5 = ret[1];
+        if (ret[3]) {
+            ptr5 = 0; len5 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred6_0 = ptr5;
+        deferred6_1 = len5;
+        return getStringFromWasm0(ptr5, len5);
+    } finally {
+        wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
+    }
+}
+
+/**
  * @param {string} ruleset_json
  * @returns {string}
  */
@@ -126,6 +220,35 @@ export function validate_ruleset(ruleset_json) {
         return getStringFromWasm0(ptr2, len2);
     } finally {
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * 7σ Phase B: Resolves a delta-patched `MatchSpec` against a base ruleset JSON.
+ * @param {string} base_ruleset_json
+ * @param {string} match_spec_json
+ * @returns {string}
+ */
+export function resolve_match_spec_json(base_ruleset_json, match_spec_json) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const ptr0 = passStringToWasm0(base_ruleset_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(match_spec_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.resolve_match_spec_json(ptr0, len0, ptr1, len1);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
 }
 
@@ -310,100 +433,6 @@ export function verify_zk_receipt_json(receipt_json) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return ret[0] !== 0;
-}
-
-/**
- * Uncharted Expanse: Synthesizes a quality-gated, auto-calibrated infinite Frontier World.
- * @param {string} base_ruleset_json
- * @param {string} seed_hex
- * @param {number} epoch
- * @param {string} dna_bias_json
- * @param {string} recent_fingerprints_json
- * @returns {string}
- */
-export function generate_frontier_world_json(base_ruleset_json, seed_hex, epoch, dna_bias_json, recent_fingerprints_json) {
-    let deferred6_0;
-    let deferred6_1;
-    try {
-        const ptr0 = passStringToWasm0(base_ruleset_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(seed_hex, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passStringToWasm0(dna_bias_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len2 = WASM_VECTOR_LEN;
-        const ptr3 = passStringToWasm0(recent_fingerprints_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len3 = WASM_VECTOR_LEN;
-        const ret = wasm.generate_frontier_world_json(ptr0, len0, ptr1, len1, epoch, ptr2, len2, ptr3, len3);
-        var ptr5 = ret[0];
-        var len5 = ret[1];
-        if (ret[3]) {
-            ptr5 = 0; len5 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred6_0 = ptr5;
-        deferred6_1 = len5;
-        return getStringFromWasm0(ptr5, len5);
-    } finally {
-        wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
-    }
-}
-
-let cachedUint32ArrayMemory0 = null;
-
-function getUint32ArrayMemory0() {
-    if (cachedUint32ArrayMemory0 === null || cachedUint32ArrayMemory0.byteLength === 0) {
-        cachedUint32ArrayMemory0 = new Uint32Array(wasm.memory.buffer);
-    }
-    return cachedUint32ArrayMemory0;
-}
-
-function passArray32ToWasm0(arg, malloc) {
-    const ptr = malloc(arg.length * 4, 4) >>> 0;
-    getUint32ArrayMemory0().set(arg, ptr / 4);
-    WASM_VECTOR_LEN = arg.length;
-    return ptr;
-}
-/**
- * Rust/WASM 64-Dim Trained Spatial NNUE + Zero-Proxy Bitboard BFS & DAG/MCTS Futures Search.
- * Runs 20x-50x faster than JS with zero proxy reward hacking and real self-play trained weights!
- * @param {Uint32Array} bitboard_rows
- * @param {number} width
- * @param {number} height
- * @param {Uint32Array} visible_queue
- * @param {number} hold_piece
- * @param {number} b2b
- * @param {number} combo
- * @param {number} pending_garbage
- * @param {number} pieces_locked
- * @param {string} ruleset_json
- * @param {string} config_json
- * @returns {string}
- */
-export function wasm_neural_futures_search_json(bitboard_rows, width, height, visible_queue, hold_piece, b2b, combo, pending_garbage, pieces_locked, ruleset_json, config_json) {
-    let deferred6_0;
-    let deferred6_1;
-    try {
-        const ptr0 = passArray32ToWasm0(bitboard_rows, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passArray32ToWasm0(visible_queue, wasm.__wbindgen_malloc);
-        const len1 = WASM_VECTOR_LEN;
-        const ptr2 = passStringToWasm0(ruleset_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len2 = WASM_VECTOR_LEN;
-        const ptr3 = passStringToWasm0(config_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len3 = WASM_VECTOR_LEN;
-        const ret = wasm.wasm_neural_futures_search_json(ptr0, len0, width, height, ptr1, len1, hold_piece, b2b, combo, pending_garbage, pieces_locked, ptr2, len2, ptr3, len3);
-        var ptr5 = ret[0];
-        var len5 = ret[1];
-        if (ret[3]) {
-            ptr5 = 0; len5 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred6_0 = ptr5;
-        deferred6_1 = len5;
-        return getStringFromWasm0(ptr5, len5);
-    } finally {
-        wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
-    }
 }
 
 function getArrayU16FromWasm0(ptr, len) {
@@ -696,6 +725,20 @@ export class WasmGame {
         return WasmGame.__wrap(ret[0]);
     }
     /**
+     * 7σ Phase B: Apply a deterministic non-movement command from JSON.
+     * @param {string} cmd_json
+     * @returns {boolean}
+     */
+    apply_command_json(cmd_json) {
+        const ptr0 = passStringToWasm0(cmd_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmgame_apply_command_json(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] !== 0;
+    }
+    /**
      * 7σ Gameplay #5: Short-sell S/Z flood for +120 credits and 3× T-piece payout in 8 locks.
      * @returns {boolean}
      */
@@ -720,6 +763,20 @@ export class WasmGame {
         var v1 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
         return v1;
+    }
+    /**
+     * 7σ Phase B: Number of retained warm checkpoints in the StateDag ring.
+     * @returns {number}
+     */
+    warm_checkpoint_count() {
+        const ret = wasm.wasmgame_warm_checkpoint_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @param {boolean} enabled
+     */
+    set_rollback_snapshots(enabled) {
+        wasm.wasmgame_set_rollback_snapshots(this.__wbg_ptr, enabled);
     }
     /**
      * 7σ Gameplay #1: Retroactively injects `lines` of garbage `ticks_ago` in the past and re-simulates forward!

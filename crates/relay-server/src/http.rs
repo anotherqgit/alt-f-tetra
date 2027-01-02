@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 use tracing::{debug, info, warn};
 
+use crate::matchmaking::top_leaderboard;
 use crate::state::{AppState, FrontierBountyRecord};
 use crate::ws::ws_handler;
 
@@ -66,6 +68,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(list_frontier_bounties_handler).post(publish_frontier_bounty_handler),
         )
         .route("/api/frontier/upvote", post(upvote_frontier_bounty_handler))
+        .route("/api/queues", get(queues_handler))
+        .route("/api/leaderboard", get(leaderboard_handler))
+        .route("/api/receipts/recent", get(recent_receipts_handler))
         .route("/ws", get(ws_handler))
         .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
         .layer(TraceLayer::new_for_http())
@@ -195,9 +200,10 @@ async fn upvote_frontier_bounty_handler(
         if voters_for_seed.contains(&voter) {
             return Json(serde_json::json!({ "ok": false, "error": "already upvoted" }));
         }
-        if voters_for_seed.len() < MAX_UPVOTERS_PER_BOUNTY {
-            voters_for_seed.insert(voter);
+        if voters_for_seed.len() >= MAX_UPVOTERS_PER_BOUNTY {
+            return Json(serde_json::json!({ "ok": false, "error": "upvote cap reached" }));
         }
+        voters_for_seed.insert(voter);
     }
 
     let mut guard = state.frontier_bounties.write().await;
@@ -244,4 +250,61 @@ pub async fn federation_rooms_handler(State(state): State<Arc<AppState>>) -> imp
         server_id: state.config.server_id.clone(),
         rooms,
     })
+}
+
+pub async fn queues_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    {
+        let mm = state.matchmaking_queue.read().await;
+        for ticket in mm.iter() {
+            if !ticket.control_tx.is_closed() {
+                *counts.entry(ticket.queue_id.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    let queues: Vec<serde_json::Value> = state
+        .matchmaking_rules
+        .queues
+        .iter()
+        .map(|q| {
+            let live_players = counts.get(&q.id).copied().unwrap_or(0);
+            serde_json::json!({
+                "id": q.id,
+                "name": q.name,
+                "description": q.description,
+                "match_spec": q.match_spec,
+                "first_to": q.first_to,
+                "max_players": q.max_players,
+                "rating_system": q.rating_system,
+                "match_window": q.match_window,
+                "anti_cheat": q.anti_cheat,
+                "queued_players": live_players,
+            })
+        })
+        .collect();
+    Json(serde_json::json!({
+        "schema_version": state.matchmaking_rules.schema_version,
+        "queues": queues,
+    }))
+}
+
+pub async fn leaderboard_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let entries = {
+        let lb = state.leaderboard.read().await;
+        top_leaderboard(&lb, 50)
+    };
+    Json(serde_json::json!({
+        "players": entries,
+    }))
+}
+
+pub async fn recent_receipts_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let receipts: Vec<_> = {
+        let guard = state.recent_receipts.read().await;
+        guard.iter().rev().cloned().collect()
+    };
+    Json(serde_json::json!({
+        "server_pubkey_hex": state.server_identity.pubkey_hex(),
+        "receipts": receipts,
+    }))
 }

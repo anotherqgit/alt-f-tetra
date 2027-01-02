@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "default_schema_id": "competitive-minimal",
+  "schemas": [
+    {
+      "id": "competitive-minimal",
+      "name": "Competitive Minimal",
+      "description": "Low-clutter tournament HUD focused on PPS, attack cadence, and imminent top-out warnings.",
+      "zones": {
+        "left": ["hold", "garbage_meter", "b2b_badge"],
+        "right": ["next_queue_5", "pps", "apm"],
+        "top": ["timer", "vs_score"]
+      },
+      "danger": {
+        "spawn_x_threshold_row": 16,
+        "lock_reset_pips": true
+      },
+      "vfx_preset": "minimal"
+    },
+    {
+      "id": "pro-telemetry",
+      "name": "Pro Telemetry",
+      "description": "Full high-frequency telemetry with finesse, spike counter, efficiency, and lock-reset pips.",
+      "zones": {
+        "left": ["hold", "garbage_meter", "b2b_badge", "combo_badge", "finesse_faults"],
+        "right": ["next_queue_6", "pps", "apm", "vs_score", "app_efficiency", "spike_meter"],
+        "top": ["timer", "lines", "score", "seed_badge"]
+      },
+      "danger": {
+        "spawn_x_threshold_row": 15,
+        "lock_reset_pips": true
+      },
+      "vfx_preset": "tactical"
+    },
+    {
+      "id": "streamer-clean",
+      "name": "Streamer Clean",
+      "description": "Broadcast-ready layout with clean sidebars, generous safe margins, and high-visibility callouts.",
+      "zones": {
+        "left": ["hold", "garbage_meter", "combo_badge"],
+        "right": ["next_queue_5", "pps", "apm", "score"],
+        "top": ["timer", "match_banner"]
+      },
+      "danger": {
+        "spawn_x_threshold_row": 17,
+        "lock_reset_pips": false
+      },
+      "vfx_preset": "broadcast"
+    }
+  ]
+}
