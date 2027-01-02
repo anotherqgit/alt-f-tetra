@@ -11,7 +11,16 @@ import {
 } from "./neuralBot";
 import { eventBus } from "./eventBus";
 import { gossipMesh } from "./gossipMesh";
-import { hexToBytes, loadOrCreateIdentity, randomHex, sha256Hex, type BrowserIdentity } from "./identity";
+import {
+  commitSigningPayload,
+  hexToBytes,
+  joinSigningPayload,
+  loadOrCreateIdentity,
+  randomHex,
+  revealSigningPayload,
+  sha256Hex,
+  type BrowserIdentity,
+} from "./identity";
 import { renderGame } from "./renderer";
 import { encodeAltftReplay } from "./replayCodec";
 import { RollbackTimeline } from "./rollback";
@@ -1278,7 +1287,7 @@ export class MultiplayerController {
       this.setStatus(`In room ${this.roomId}`);
       this.setTransportBadge("connected", true);
       const rsHash = this.host.getRulesetHash();
-      const sig = await this.identity.signHex(`alt-f-tetra:join:${this.roomId}:${rsHash}`);
+      const sig = await this.identity.signHex(joinSigningPayload(this.roomId, rsHash));
       if (this.ws !== ws) return;
       this.sendWs({
         type: "join_room",
@@ -1429,7 +1438,7 @@ export class MultiplayerController {
     this.pendingNonceHex = nonceHex;
     this.revealSent = false;
     const commitHex = await sha256Hex(hexToBytes(nonceHex));
-    const sig = await this.identity.signHex(`alt-f-tetra:commit:${this.roomId}:${commitHex}`);
+    const sig = await this.identity.signHex(commitSigningPayload(this.roomId, commitHex));
     this.sendWs({
       type: "seed_commit",
       room_id: this.roomId,
@@ -1803,7 +1812,7 @@ export class MultiplayerController {
         if (msg.all_committed && this.pendingNonceHex && !this.revealSent) {
           this.revealSent = true;
           const nonce = this.pendingNonceHex;
-          const sig = await this.identity.signHex(`alt-f-tetra:reveal:${this.roomId}:${nonce}`);
+          const sig = await this.identity.signHex(revealSigningPayload(this.roomId, nonce));
           this.sendWs({
             type: "seed_reveal",
             room_id: this.roomId,

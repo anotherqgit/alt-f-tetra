@@ -1,14 +1,21 @@
 import { WasmGame } from "./wasm/alt_f_tetra_core_wasm.js";
 import { buildBotInputSequence, findBestEngineMove } from "./botEngine";
 import { botWorkerClient } from "./botWorkerClient";
-import { hexToBytes, randomHex, sha256Hex } from "./identity";
+import {
+  commitSigningPayload,
+  hexToBytes,
+  joinSigningPayload,
+  randomHex,
+  revealSigningPayload,
+  sha256Hex,
+} from "./identity";
 import type { PlayerConfig } from "./multiplayer";
 import { computeMacroTickDelay, createDefaultCartridge, type NeuralBotCartridge } from "./neuralBot";
 import type { RenderSnapshot, Ruleset, SimEvent } from "./types";
 
 interface BotIdentity {
   pubkeyHex: string;
-  signHex(message: string): Promise<string | undefined>;
+  signHex(message: string | Uint8Array): Promise<string | undefined>;
 }
 
 async function createEphemeralBotIdentity(): Promise<BotIdentity> {
@@ -24,9 +31,11 @@ async function createEphemeralBotIdentity(): Promise<BotIdentity> {
       .join("");
     return {
       pubkeyHex,
-      async signHex(message: string): Promise<string> {
+      async signHex(message: string | Uint8Array): Promise<string> {
+        const bytes =
+          typeof message === "string" ? new TextEncoder().encode(message) : new Uint8Array(message);
         const sig = new Uint8Array(
-          await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, new TextEncoder().encode(message))
+          await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, bytes)
         );
         return Array.from(sig)
           .map((b) => b.toString(16).padStart(2, "0"))
@@ -113,7 +122,7 @@ export class QuadBotClient {
     this.ws = ws;
 
     ws.onopen = async () => {
-      const sig = await this.identity.signHex(`alt-f-tetra:join:${this.roomId}:${this.rulesetHash}`);
+      const sig = await this.identity.signHex(joinSigningPayload(this.roomId, this.rulesetHash));
       this.sendWs({
         type: "join_room",
         room_id: this.roomId,
@@ -187,7 +196,7 @@ export class QuadBotClient {
     try {
       const nonce = randomHex(32);
       const commitHex = await sha256Hex(hexToBytes(nonce));
-      const sig = await this.identity.signHex(`alt-f-tetra:commit:${this.roomId}:${commitHex}`);
+      const sig = await this.identity.signHex(commitSigningPayload(this.roomId, commitHex));
       if (this.disposed || this.roundActive) return;
       this.pendingNonceHex = nonce;
       this.revealSent = false;
@@ -299,7 +308,7 @@ export class QuadBotClient {
         if (msg.all_committed && this.pendingNonceHex && !this.revealSent) {
           this.revealSent = true;
           const nonce = this.pendingNonceHex;
-          const sig = await this.identity.signHex(`alt-f-tetra:reveal:${this.roomId}:${nonce}`);
+          const sig = await this.identity.signHex(revealSigningPayload(this.roomId, nonce));
           this.sendWs({
             type: "seed_reveal",
             room_id: this.roomId,

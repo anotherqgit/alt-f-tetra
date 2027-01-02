@@ -27,10 +27,52 @@ export function hexToBytes(hex: string): Uint8Array {
   return out;
 }
 
+export const PROTOCOL_VERSION = 1;
+
+const textEncoder = new TextEncoder();
+
+function buildSigningPayload(domain: string, ...fields: string[]): Uint8Array {
+  const domainBytes = textEncoder.encode(domain);
+  const encodedFields = fields.map((f) => textEncoder.encode(f));
+  let totalLen = domainBytes.length + 4;
+  for (const f of encodedFields) totalLen += 4 + f.length;
+
+  const out = new Uint8Array(totalLen);
+  const view = new DataView(out.buffer);
+  let offset = 0;
+
+  out.set(domainBytes, offset);
+  offset += domainBytes.length;
+
+  view.setUint32(offset, PROTOCOL_VERSION, true);
+  offset += 4;
+
+  for (const f of encodedFields) {
+    view.setUint32(offset, f.length, true);
+    offset += 4;
+    out.set(f, offset);
+    offset += f.length;
+  }
+
+  return out;
+}
+
+export function joinSigningPayload(roomId: string, rulesetHash: string): Uint8Array {
+  return buildSigningPayload("alt-f-tetra:join", roomId, rulesetHash);
+}
+
+export function commitSigningPayload(roomId: string, commitHex: string): Uint8Array {
+  return buildSigningPayload("alt-f-tetra:commit", roomId, commitHex);
+}
+
+export function revealSigningPayload(roomId: string, nonceHex: string): Uint8Array {
+  return buildSigningPayload("alt-f-tetra:reveal", roomId, nonceHex);
+}
+
 export interface BrowserIdentity {
   pubkeyHex: string;
   canSign: boolean;
-  signHex(message: string): Promise<string | undefined>;
+  signHex(message: string | Uint8Array): Promise<string | undefined>;
 }
 
 /**
@@ -70,8 +112,8 @@ export async function loadOrCreateIdentity(): Promise<BrowserIdentity> {
     return {
       pubkeyHex,
       canSign: true,
-      async signHex(message: string): Promise<string> {
-        const bytes = new TextEncoder().encode(message);
+      async signHex(message: string | Uint8Array): Promise<string> {
+        const bytes = typeof message === "string" ? textEncoder.encode(message) : new Uint8Array(message);
         const sig = await crypto.subtle.sign({ name: "Ed25519" }, privateKey, bytes);
         return toHex(sig);
       },
