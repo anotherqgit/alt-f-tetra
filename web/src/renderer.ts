@@ -2,7 +2,8 @@ import themesData from "../../data/themes.json";
 import hudDefaultsData from "../../data/hud-defaults.json";
 import { assetPacks } from "./packs";
 import { gameplayFx } from "./fxEngine";
-import { getBoardTheme, type BoardMaterialId } from "./state/settingsStore";
+import { getBoardTheme, settingsSignal, type BoardMaterialId } from "./state/settingsStore";
+import { drawAtlasTile, type TileVariant } from "./renderer/tileAtlas";
 import { REVERSE_PIECE_SHAPES, type SolutionStep } from "./reversePuzzleEngine";
 import type { PaletteId, PieceDef, RenderSnapshot, Ruleset } from "./types";
 
@@ -93,98 +94,28 @@ function drawBevelCell(
   alpha = 1,
   patternIdx = -1,
   neighborMask = 0,
-  semanticPatterns = false
+  semanticPatterns = false,
+  variant: TileVariant = "piece"
 ): void {
   const boardTheme = getBoardTheme();
   const mat = boardTheme.material;
   const connected = boardTheme.connectedAutotile;
   const colors = getCachedCellColors(fill, mat);
-  // neighborMask bits: 1=Up, 2=Right, 4=Down, 8=Left
-  const hasU = connected && (neighborMask & 1) !== 0;
-  const hasR = connected && (neighborMask & 2) !== 0;
-  const hasD = connected && (neighborMask & 4) !== 0;
-  const hasL = connected && (neighborMask & 8) !== 0;
 
-  ctx.save();
-  ctx.globalAlpha = alpha;
-
-  // 1. Full-bleed colorified mino fill (zero black borders / zero dark trenches between cells!)
-  if (mat === "matte") {
+  const blitted = drawAtlasTile(ctx, px, py, size, fill, mat, connected, neighborMask, variant, alpha);
+  if (!blitted) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
     ctx.fillStyle = colors.main;
     ctx.fillRect(px, py, size, size);
-  } else if (mat === "obsidian") {
-    ctx.fillStyle = colors.obsidianBase;
-    ctx.fillRect(px, py, size, size);
-    if (!hasU) {
-      ctx.fillStyle = colors.main;
-      ctx.fillRect(px, py, size, Math.max(2, Math.floor(size * 0.24)));
-    }
-  } else {
-    ctx.fillStyle = colors.main;
-    ctx.fillRect(px, py, size, size);
-    // Color-matched luminous top sheen & rich deep-hue bottom bevel ONLY on exposed edges (zero black mud!)
-    if (size >= 12) {
-      const edgeH = Math.max(2, Math.floor(size * 0.14));
-      if (!hasU) {
-        ctx.fillStyle = colors.tint;
-        ctx.fillRect(px, py, size, edgeH);
-      }
-      if (!hasD) {
-        ctx.fillStyle = colors.shade;
-        ctx.fillRect(px, py + size - edgeH, size, edgeH);
-      }
-    }
+    ctx.restore();
   }
 
-  // 2. Colorified crisp outer border on exposed edges (light-tinted top/left, deep-colored bottom/right — NO black!)
-  const lightRim = alpha < 0.5 ? colors.main : colors.lightRim;
-  const darkRim = alpha < 0.5 ? colors.main : colors.darkRim;
-
-  ctx.lineWidth = 1;
-  if (!hasU || !hasL) {
-    ctx.strokeStyle = lightRim;
-    ctx.beginPath();
-    if (!hasU) {
-      ctx.moveTo(px, py + 0.5);
-      ctx.lineTo(px + size, py + 0.5);
-    }
-    if (!hasL) {
-      ctx.moveTo(px + 0.5, py);
-      ctx.lineTo(px + 0.5, py + size);
-    }
-    ctx.stroke();
-  }
-  if (!hasR || !hasD) {
-    ctx.strokeStyle = darkRim;
-    ctx.beginPath();
-    if (!hasR) {
-      ctx.moveTo(px + size - 0.5, py);
-      ctx.lineTo(px + size - 0.5, py + size);
-    }
-    if (!hasD) {
-      ctx.moveTo(px, py + size - 0.5);
-      ctx.lineTo(px + size, py + size - 0.5);
-    }
-    ctx.stroke();
-  }
-  // Ultra-subtle internal cell-seam hint on connected edges so row/col counting remains effortless
-  if (connected && alpha > 0.5 && size >= 14 && (hasR || hasD)) {
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
-    ctx.beginPath();
-    if (hasR) {
-      ctx.moveTo(px + size - 0.5, py + 2);
-      ctx.lineTo(px + size - 0.5, py + size - 2);
-    }
-    if (hasD) {
-      ctx.moveTo(px + 2, py + size - 0.5);
-      ctx.lineTo(px + size - 2, py + size - 0.5);
-    }
-    ctx.stroke();
-  }
-
-  // 3. Semantic shape-pattern overlay (enabled by colorblind palette OR Pro Settings Semantic Patterns)
+  // Semantic shape-pattern overlay (enabled by colorblind palette OR Pro Settings Semantic Patterns)
   const effectivePat = patternIdx >= 0 ? patternIdx : semanticPatterns ? colors.patternHash : -1;
   if (effectivePat >= 0 && alpha > 0.5 && size >= 14) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
     ctx.strokeStyle = "rgba(0,0,0,0.55)";
     ctx.lineWidth = 1.5;
     const midX = px + size / 2;
@@ -214,8 +145,8 @@ function drawBevelCell(
         ctx.stroke();
         break;
     }
+    ctx.restore();
   }
-  ctx.restore();
 }
 
 function computeOffsetNeighborMasks(offsets: { x: number; y: number }[]): number[] {
@@ -381,7 +312,7 @@ function getBoardThemeColors(): {
   frameBorder: string;
   gridLine: string;
 } {
-  const arch = typeof document !== "undefined" ? document.body.dataset.uiArchetype : "orbital";
+  const arch = settingsSignal.value.archetype;
   const themes = themesData.boardThemes as Record<string, {
     outerBg: string;
     wellBg: string;
@@ -557,29 +488,55 @@ export function renderGame(
   }
   const gridAlpha = compact ? 0.55 : boardGraphics.gridOpacity;
   if (gridAlpha > 0.01) {
-    // Clean, uniform low-glare hairline grid + crisp intersection dots (no column striping)
+    // Low-glare crosshair dot-matrix grid (+ intersection ticks + ultra-faint column hairlines)
     const useCustomGrid = boardGraphics.gridColor && boardGraphics.gridColor !== "#1f2630";
-    ctx.strokeStyle = hexToRgba(compact || !useCustomGrid ? theme.gridLine : boardGraphics.gridColor, Math.min(1, gridAlpha * 0.45));
+    const baseGridHex = compact || !useCustomGrid ? theme.gridLine : boardGraphics.gridColor;
+    ctx.strokeStyle = hexToRgba(baseGridHex, Math.min(1, gridAlpha * 0.22));
     ctx.lineWidth = 1;
     for (let x = 1; x < snap.width; x++) {
+      const gx = boardX + x * cellSize + 0.5;
       ctx.beginPath();
-      ctx.moveTo(boardX + x * cellSize + 0.5, boardY);
-      ctx.lineTo(boardX + x * cellSize + 0.5, boardY + boardH);
-      ctx.stroke();
-    }
-    for (let y = 1; y < snap.height; y++) {
-      ctx.beginPath();
-      ctx.moveTo(boardX, boardY + y * cellSize + 0.5);
-      ctx.lineTo(boardX + boardW, boardY + y * cellSize + 0.5);
+      ctx.moveTo(gx, boardY);
+      ctx.lineTo(gx, boardY + boardH);
       ctx.stroke();
     }
     if (!compact) {
-      ctx.fillStyle = `rgba(255, 255, 255, ${(0.1 * gridAlpha).toFixed(3)})`;
+      const tickHalf = Math.max(2, Math.floor(cellSize * 0.1));
+      ctx.strokeStyle = hexToRgba(baseGridHex, Math.min(1, gridAlpha * 0.72));
+      ctx.beginPath();
       for (let y = 1; y < snap.height; y++) {
+        const gy = boardY + y * cellSize + 0.5;
         for (let x = 1; x < snap.width; x++) {
-          ctx.fillRect(boardX + x * cellSize, boardY + y * cellSize, 1, 1);
+          const gx = boardX + x * cellSize + 0.5;
+          ctx.moveTo(gx - tickHalf, gy);
+          ctx.lineTo(gx + tickHalf, gy);
+          ctx.moveTo(gx, gy - tickHalf);
+          ctx.lineTo(gx, gy + tickHalf);
         }
       }
+      ctx.stroke();
+    }
+  }
+
+  // Subtle top-4 spawn-zone danger gradient when stack climbs into top 4 rows
+  if (!compact && snap.status === "playing") {
+    let stackHigh = false;
+    const topStart = Math.max(0, snap.height - 4);
+    for (let y = topStart; y < snap.height && !stackHigh; y++) {
+      for (let x = 0; x < snap.width; x++) {
+        if (snap.cells[y * snap.width + x]) {
+          stackHigh = true;
+          break;
+        }
+      }
+    }
+    if (stackHigh) {
+      const dangerH = Math.min(4, snap.height) * cellSize;
+      const dGrad = ctx.createLinearGradient(boardX, boardY, boardX, boardY + dangerH);
+      dGrad.addColorStop(0, "rgba(239, 68, 68, 0.2)");
+      dGrad.addColorStop(1, "rgba(239, 68, 68, 0)");
+      ctx.fillStyle = dGrad;
+      ctx.fillRect(boardX, boardY, boardW, dangerH);
     }
   }
 
@@ -675,44 +632,44 @@ export function renderGame(
       const py = boardY + (snap.height - 1 - y) * cellSize;
       if (val >= 65501 && val <= 65520) {
         // 20 Extended Special Garbage Types (loaded from data/themes.json)
-        drawBevelCell(ctx, px, py, cellSize, SPECIAL_GARBAGE_COLORS[val - 65501] ?? "#6e7681", 1, -1, 0, semanticPatterns);
+        drawBevelCell(ctx, px, py, cellSize, SPECIAL_GARBAGE_COLORS[val - 65501] ?? "#6e7681", 1, -1, 0, semanticPatterns, "hazard");
       } else if (val === 65527) {
         // Frozen Ice Garbage (2-hit thaw + slippery)
-        drawBevelCell(ctx, px, py, cellSize, "#67e8f9", 1, -1, 0, semanticPatterns);
+        drawBevelCell(ctx, px, py, cellSize, "#67e8f9", 1, -1, 0, semanticPatterns, "armored");
         ctx.strokeStyle = "#ecfeff";
         ctx.strokeRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
       } else if (val === 65528) {
         // Heavy Gravity-Well Garbage (2x gravity while present)
-        drawBevelCell(ctx, px, py, cellSize, "#581c87", 1, -1, 0, semanticPatterns);
+        drawBevelCell(ctx, px, py, cellSize, "#581c87", 1, -1, 0, semanticPatterns, "hazard");
       } else if (val === 65529) {
         // Spark Counter Garbage (+1 bonus counter-attack)
-        drawBevelCell(ctx, px, py, cellSize, "#eab308", 1, -1, 0, semanticPatterns);
+        drawBevelCell(ctx, px, py, cellSize, "#eab308", 1, -1, 0, semanticPatterns, "hazard");
       } else if (val === 65530) {
         // Stealth Phantom Garbage
-        drawBevelCell(ctx, px, py, cellSize, "#1e293b", 1, -1, 0, semanticPatterns);
+        drawBevelCell(ctx, px, py, cellSize, "#1e293b", 1, -1, 0, semanticPatterns, "garbage");
       } else if (val === 65531) {
         // Shifting-Hole Garbage
-        drawBevelCell(ctx, px, py, cellSize, "#d97706", 1, -1, 0, semanticPatterns);
+        drawBevelCell(ctx, px, py, cellSize, "#d97706", 1, -1, 0, semanticPatterns, "hazard");
       } else if (val === 65532) {
         // Split-board indestructible Divider
-        drawBevelCell(ctx, px, py, cellSize, "#27272a", 1, -1, 0, semanticPatterns);
+        drawBevelCell(ctx, px, py, cellSize, "#27272a", 1, -1, 0, semanticPatterns, "armored");
       } else if (val === 65533) {
         // Bomb core block
-        drawBevelCell(ctx, px, py, cellSize, "#dc2626", 1, -1, 0, semanticPatterns);
+        drawBevelCell(ctx, px, py, cellSize, "#dc2626", 1, -1, 0, semanticPatterns, "hazard");
         ctx.fillStyle = "#ffffff";
         ctx.beginPath();
         ctx.arc(px + cellSize / 2, py + cellSize / 2, cellSize * 0.22, 0, Math.PI * 2);
         ctx.fill();
       } else if (val === 65534) {
         // 2-hit Armored Garbage
-        drawBevelCell(ctx, px, py, cellSize, "#9ca3af", 1, -1, 0, semanticPatterns);
+        drawBevelCell(ctx, px, py, cellSize, "#9ca3af", 1, -1, 0, semanticPatterns, "armored");
         ctx.strokeStyle = "#ffffff";
         ctx.lineWidth = 2;
         ctx.strokeRect(px + 2, py + 2, cellSize - 4, cellSize - 4);
         ctx.lineWidth = 1;
       } else if (val === 65535) {
         if (!assetPacks.drawTexturedCell(ctx, px, py, cellSize, "garbage", "G", 7, 1)) {
-          drawBevelCell(ctx, px, py, cellSize, "#6e7681", 1, -1, 0, semanticPatterns);
+          drawBevelCell(ctx, px, py, cellSize, "#6e7681", 1, -1, 0, semanticPatterns, "garbage");
         }
       } else {
         const pieceIdx = val - 1;
@@ -800,22 +757,44 @@ export function renderGame(
               0.42
             )
           ) {
-            // Seamless hollow luminous ghost outline + light 10% tint (zero internal seams!)
+            // Crisp hollow ghost silhouette + corner brackets + luminous landing contact bar
             const gm = gMasks[i];
-            const gT = (gm & 1) !== 0 ? 0 : 1;
-            const gR = (gm & 2) !== 0 ? 0 : 1;
-            const gB = (gm & 4) !== 0 ? 0 : 1;
-            const gL = (gm & 8) !== 0 ? 0 : 1;
-            ctx.fillStyle = hexToRgba(fill, 0.11);
+            const hasU = (gm & 1) !== 0;
+            const hasR = (gm & 2) !== 0;
+            const hasD = (gm & 4) !== 0;
+            const hasL = (gm & 8) !== 0;
+            const gT = hasU ? 0 : 1;
+            const gR = hasR ? 0 : 1;
+            const gB = hasD ? 0 : 1;
+            const gL = hasL ? 0 : 1;
+            ctx.fillStyle = hexToRgba(fill, 0.08);
             ctx.fillRect(px + gL, py + gT, cellSize - gL - gR, cellSize - gT - gB);
-            ctx.strokeStyle = hexToRgba(fill, 0.85);
-            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = hexToRgba(fill, 0.72);
+            ctx.lineWidth = 1.25;
             ctx.beginPath();
-            if ((gm & 1) === 0) { ctx.moveTo(px + gL, py + 1); ctx.lineTo(px + cellSize - gR, py + 1); }
-            if ((gm & 2) === 0) { ctx.moveTo(px + cellSize - 1, py + gT); ctx.lineTo(px + cellSize - 1, py + cellSize - gB); }
-            if ((gm & 4) === 0) { ctx.moveTo(px + gL, py + cellSize - 1); ctx.lineTo(px + cellSize - gR, py + cellSize - 1); }
-            if ((gm & 8) === 0) { ctx.moveTo(px + 1, py + gT); ctx.lineTo(px + 1, py + cellSize - gB); }
+            if (!hasU) { ctx.moveTo(px + gL, py + 0.75); ctx.lineTo(px + cellSize - gR, py + 0.75); }
+            if (!hasR) { ctx.moveTo(px + cellSize - 0.75, py + gT); ctx.lineTo(px + cellSize - 0.75, py + cellSize - gB); }
+            if (!hasD) { ctx.moveTo(px + gL, py + cellSize - 0.75); ctx.lineTo(px + cellSize - gR, py + cellSize - 0.75); }
+            if (!hasL) { ctx.moveTo(px + 0.75, py + gT); ctx.lineTo(px + 0.75, py + cellSize - gB); }
             ctx.stroke();
+            // Bright landing-contact accent bar on exposed bottom edge
+            if (!hasD) {
+              ctx.fillStyle = hexToRgba(fill, 0.92);
+              ctx.fillRect(px + gL, py + cellSize - 2, cellSize - gL - gR, 2);
+            }
+            // Subtle precision corner ticks on outer corners
+            if (cellSize >= 16) {
+              const tick = Math.max(3, Math.floor(cellSize * 0.18));
+              ctx.fillStyle = hexToRgba(fill, 0.95);
+              if (!hasU && !hasL) {
+                ctx.fillRect(px + 1, py + 1, tick, 1.5);
+                ctx.fillRect(px + 1, py + 1, 1.5, tick);
+              }
+              if (!hasU && !hasR) {
+                ctx.fillRect(px + cellSize - 1 - tick, py + 1, tick, 1.5);
+                ctx.fillRect(px + cellSize - 2.5, py + 1, 1.5, tick);
+              }
+            }
           }
         }
       }

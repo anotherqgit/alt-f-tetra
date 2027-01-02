@@ -76,12 +76,12 @@ export const VFX_PRESETS: Record<VfxPreset, VfxSettings> = {
     callouts: "compact",
     dangerCue: "skyline",
     pcCelebration: "clean",
-    vfxIntensity: 1.5,
-    shakeMultiplier: 1.2,
-    trailMultiplier: 1.5,
-    particleCap: 120,
-    shakeIntensity: 35,
-    trailOpacity: 60,
+    vfxIntensity: 1.2,
+    shakeMultiplier: 0.9,
+    trailMultiplier: 1.2,
+    particleCap: 90,
+    shakeIntensity: 28,
+    trailOpacity: 50,
   },
   arcade: {
     preset: "arcade",
@@ -338,7 +338,8 @@ export class GameplayFxEngine {
   ): void {
     const sh = this.shakeScale;
     if (sh > 0.01) {
-      this.velY += Math.min(240, 54 * sh);
+      // Crisp directional downward micro-recoil (tight tactile thump, zero eye-blurring earthquake)
+      this.velY += Math.min(130, 38 * sh);
     }
     const tr = this.trailScale;
     const vx = this.vfxScale;
@@ -423,7 +424,7 @@ export class GameplayFxEngine {
   public onWallBump(dir: -1 | 1): void {
     const s = this.shakeScale;
     if (s <= 0.01) return;
-    this.velX += dir * Math.min(200, 60 * s);
+    this.velX += dir * Math.min(110, 38 * s);
   }
 
   /** 2. Spin Rotation Arc & Kick Shockwave */
@@ -803,9 +804,11 @@ export class GameplayFxEngine {
       if (w.row < 0 || w.row >= gridRows) continue;
       const py = boardY + (gridRows - 1 - w.row) * cellH;
       if (this.settings.clearStyle === "flash") {
-        ctx.globalAlpha = (1 - w.t) * 0.55;
+        const collapse = Math.max(1, cellH * (1 - w.t * 0.72));
+        const cy = py + (cellH - collapse) * 0.5;
+        ctx.globalAlpha = (1 - w.t) * 0.7;
         ctx.fillStyle = "#ffffff";
-        ctx.fillRect(boardX, py, boardW, cellH);
+        ctx.fillRect(boardX, cy, boardW, collapse);
       } else {
         const sweepW = boardW * Math.min(1, w.t * 1.6);
         const alpha = (1 - w.t) * 0.9;

@@ -1,5 +1,8 @@
 import { useState } from "preact/hooks";
 import settingsSchemaData from "../../../../data/settings-schema.json";
+import { gameplayFx } from "../../fxEngine";
+import { setGlobalSfxVolume } from "../../audio";
+import { musicPlayer } from "../../music";
 import {
   setArchetype,
   setBoardTheme,
@@ -51,7 +54,40 @@ export function SchemaSettingsDrawer({ onToast }: SchemaSettingsDrawerProps) {
   const hudSchema = activeHudSchema.value;
   const hudSchemas = availableHudSchemas.value;
   const [jsonText, setJsonText] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
+
+  const applyStarterPreset = (preset: "pro" | "arcade" | "broadcast") => {
+    if (preset === "pro") {
+      updateSettings({ archetype: "orbital", hudCompact: false, tournamentLock: false, boardTheme: { material: "neon", connectedAutotile: true } });
+      gameplayFx.applyPreset("pro");
+      onToast?.("Preset applied: Competitive Pro (Monolith + Satin)", "ok");
+    } else if (preset === "arcade") {
+      updateSettings({ archetype: "crt", hudCompact: false, tournamentLock: false, boardTheme: { material: "glass", connectedAutotile: true } });
+      gameplayFx.applyPreset("arcade");
+      onToast?.("Preset applied: Arcade (Phosphor + Acrylic)", "ok");
+    } else {
+      updateSettings({ archetype: "tournament", hudCompact: true, tournamentLock: true, boardTheme: { material: "matte", connectedAutotile: true } });
+      gameplayFx.applyPreset("tournament");
+      onToast?.("Preset applied: Broadcast (Zero Distraction)", "ok");
+    }
+  };
+
+  const resetDefaults = () => {
+    updateSettings({
+      archetype: "orbital",
+      reducedMotion: false,
+      semanticPatterns: false,
+      hudCompact: false,
+      audioVolume: 0.8,
+      tournamentLock: false,
+      boardTheme: { material: "neon", connectedAutotile: true },
+    });
+    gameplayFx.applyPreset("pro");
+    setGlobalSfxVolume(0.35);
+    musicPlayer.setVolume(0.35);
+    onToast?.("Restored default settings", "info");
+  };
 
   const readValue = (key: string): string | boolean | number => {
     const map: Record<string, string | boolean | number> = {
@@ -88,7 +124,10 @@ export function SchemaSettingsDrawer({ onToast }: SchemaSettingsDrawerProps) {
     } else if (key === "semanticPatterns") {
       updateSettings({ semanticPatterns: Boolean(value) });
     } else if (key === "audioVolume") {
-      updateSettings({ audioVolume: Number(value) });
+      const vol = Number(value);
+      updateSettings({ audioVolume: vol });
+      setGlobalSfxVolume(vol * 0.6);
+      musicPlayer.setVolume(vol * 0.5);
     }
   };
 
@@ -111,9 +150,43 @@ export function SchemaSettingsDrawer({ onToast }: SchemaSettingsDrawerProps) {
     onToast?.(`Imported HUD schema: ${res.schema.name}`, "ok");
   };
 
+  const q = searchQuery.trim().toLowerCase();
+  const visibleSections = SECTIONS.map((sec) => ({
+    ...sec,
+    controls: q
+      ? sec.controls.filter(
+          (c) =>
+            c.label.toLowerCase().includes(q) ||
+            c.description.toLowerCase().includes(q) ||
+            sec.title.toLowerCase().includes(q)
+        )
+      : sec.controls,
+  })).filter((sec) => sec.controls.length > 0);
+
   return (
     <div class="hm-drawer-body">
-      {SECTIONS.map((section) => (
+      <div class="hm-schema-section">
+        <div class="hm-schema-section-head">
+          <h4 class="hm-schema-section-title">Quick Presets &amp; Search</h4>
+          <p class="hm-schema-section-desc">Apply a calibrated profile in one click or filter settings below.</p>
+        </div>
+        <div class="hm-hud-io-actions">
+          <button type="button" class="hm-btn hm-btn--active" onClick={() => applyStarterPreset("pro")}>Competitive Pro</button>
+          <button type="button" class="hm-btn" onClick={() => applyStarterPreset("arcade")}>Arcade</button>
+          <button type="button" class="hm-btn" onClick={() => applyStarterPreset("broadcast")}>Broadcast</button>
+          <button type="button" class="hm-btn" onClick={resetDefaults}>Reset</button>
+        </div>
+        <input
+          type="search"
+          class="hm-palette-input"
+          placeholder="Filter settings (theme, material, hud, volume, motion)..."
+          aria-label="Filter settings"
+          value={searchQuery}
+          onInput={(e) => setSearchQuery((e.currentTarget as HTMLInputElement).value)}
+        />
+      </div>
+
+      {visibleSections.map((section) => (
         <section key={section.id} class="hm-schema-section">
           <div class="hm-schema-section-head">
             <h4 class="hm-schema-section-title">{section.title}</h4>
@@ -182,7 +255,7 @@ export function SchemaSettingsDrawer({ onToast }: SchemaSettingsDrawerProps) {
 
       <section class="hm-schema-section">
         <div class="hm-schema-section-head">
-          <h4 class="hm-schema-section-title">HUD Schema JSON (Export / Import)</h4>
+          <h4 class="hm-schema-section-title">HUD Layout Profile (Export / Import)</h4>
           <p class="hm-schema-section-desc">
             Active: <strong>{hudSchema.name}</strong> · VFX: {hudSchema.vfx_preset} · Danger Row: {hudSchema.danger.spawn_x_threshold_row}
           </p>
@@ -195,15 +268,15 @@ export function SchemaSettingsDrawer({ onToast }: SchemaSettingsDrawerProps) {
         <textarea
           class="hm-textarea"
           rows={5}
-          placeholder="Click Export to inspect active HUD schema JSON, or paste custom schema JSON..."
-          aria-label="HUD Schema JSON"
+          placeholder="Click Export to copy your active HUD layout, or paste one here..."
+          aria-label="HUD Layout Profile"
           value={jsonText}
           onInput={(e) => setJsonText((e.currentTarget as HTMLTextAreaElement).value)}
         />
         {importError && <div class="hm-form-error" role="alert">{importError}</div>}
         <div class="hm-hud-io-actions">
-          <button type="button" class="hm-btn" onClick={handleExport}>Export Active HUD JSON</button>
-          <button type="button" class="hm-btn hm-btn--active" onClick={handleImport}>Import HUD JSON</button>
+          <button type="button" class="hm-btn" onClick={handleExport}>Export Layout</button>
+          <button type="button" class="hm-btn hm-btn--active" onClick={handleImport}>Import Layout</button>
         </div>
       </section>
     </div>

@@ -3,32 +3,32 @@
   "sections": [
     {
       "id": "appearance-archetype",
-      "title": "Appearance & Archetype",
-      "description": "Visual token theme and deterministic board material presets.",
+      "title": "Appearance & Theme",
+      "description": "Visual theme and block surface materials.",
       "controls": [
         {
           "key": "archetype",
-          "label": "UI Archetype",
+          "label": "Visual Theme",
           "type": "select",
           "options": [
-            { "value": "orbital", "label": "Orbital (Glass HUD)" },
-            { "value": "obsidian", "label": "Obsidian (Dark Matte)" },
-            { "value": "crt", "label": "CRT (Phosphor Vector)" },
-            { "value": "tournament", "label": "Tournament (High Contrast)" }
+            { "value": "orbital", "label": "Monolith (Graphite)" },
+            { "value": "obsidian", "label": "Draft (Warm Paper Light)" },
+            { "value": "crt", "label": "Phosphor (Amber Scope)" },
+            { "value": "tournament", "label": "Broadcast (Pure Contrast)" }
           ],
-          "description": "Switches all CSS design tokens across overlays, drawers, and HUD surfaces."
+          "description": "Changes the color palette and surface style across menus, overlays, and the board."
         },
         {
           "key": "boardTheme.material",
-          "label": "Board Block Material",
+          "label": "Block Material",
           "type": "select",
           "options": [
-            { "value": "neon", "label": "Neon Edge" },
-            { "value": "glass", "label": "Frosted Glass" },
-            { "value": "obsidian", "label": "Obsidian Ceramic" },
-            { "value": "matte", "label": "Tournament Matte" }
+            { "value": "neon", "label": "Satin Precision" },
+            { "value": "matte", "label": "PBT Keycap (Ceramic)" },
+            { "value": "glass", "label": "Machined Acrylic" },
+            { "value": "obsidian", "label": "Anodized Brushed Metal" }
           ],
-          "description": "Controls offscreen tile-atlas rendering style for active and locked minos."
+          "description": "Sets the surface finish and texture for falling and locked blocks."
         },
         {
           "key": "boardTheme.connectedAutotile",
@@ -41,18 +41,18 @@
     {
       "id": "gameplay-hud",
       "title": "Gameplay & HUD",
-      "description": "Declarative HUD layout schema, compactness, and tournament guardrails.",
+      "description": "HUD layout presets, compactness, and tournament focus mode.",
       "controls": [
         {
           "key": "hudSchemaId",
-          "label": "HUD Layout Schema",
+          "label": "HUD Layout",
           "type": "select",
           "options": [
             { "value": "competitive-minimal", "label": "Competitive Minimal" },
-            { "value": "pro-telemetry", "label": "Pro Telemetry" },
+            { "value": "pro-telemetry", "label": "Pro Stats" },
             { "value": "streamer-clean", "label": "Streamer Clean" }
           ],
-          "description": "Selects which telemetry zones, danger thresholds, and VFX presets are active."
+          "description": "Chooses which stats, danger cues, and visual effects appear around the board."
         },
         {
           "key": "hudCompact",
@@ -77,7 +77,7 @@
           "key": "reducedMotion",
           "label": "Reduced Motion",
           "type": "toggle",
-          "description": "Disables non-essential CSS transitions and UI animations."
+          "description": "Disables non-essential animations and screen shake."
         },
         {
           "key": "semanticPatterns",

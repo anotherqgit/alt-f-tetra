@@ -249,13 +249,8 @@ export class SoloPrestartModal {
             </select>
           </label>
           <label class="field" style="margin:0">
-            <span>AI Director APM</span>
-            <select id="ps-eff-apm">
-              <option value="40">40 APM</option>
-              <option value="60" selected>60 APM (Standard)</option>
-              <option value="80">80 APM</option>
-              <option value="100">100 APM</option>
-            </select>
+            <span>Incoming APM (0+)</span>
+            <input type="number" id="ps-eff-apm" min="0" max="500" step="1" value="30" style="padding:4px 6px" />
           </label>
           <label class="field" style="margin:0;grid-column:span 2">
             <span>AI Director Style</span>
@@ -295,6 +290,14 @@ export class SoloPrestartModal {
       }
       case "blueprint-forge":
         return `
+          <label class="field" style="margin:0;grid-column:span 2">
+            <span>Duration</span>
+            <select id="ps-duration">
+              <option value="120">2 Minutes</option>
+              <option value="420" selected>7 Minutes (Standard)</option>
+              <option value="720">12 Minutes</option>
+            </select>
+          </label>
           <label class="field" style="margin:0">
             <span>Gravity Speed</span>
             <select id="ps-grav">
@@ -413,7 +416,7 @@ export class SoloPrestartModal {
       cheeseTargetLines: val("ps-cheese-lines") ? Number(val("ps-cheese-lines")) : undefined,
       cheeseVisibleHeight: val("ps-cheese-vis") ? Number(val("ps-cheese-vis")) : undefined,
       efficiencyTargetPieces: val("ps-eff-pieces") ? Number(val("ps-eff-pieces")) : undefined,
-      efficiencyApm: val("ps-eff-apm") ? Number(val("ps-eff-apm")) : undefined,
+      efficiencyApm: val("ps-eff-apm") !== "" ? Math.max(0, Number(val("ps-eff-apm"))) : undefined,
       efficiencyStyle: val("ps-eff-style") || undefined,
       rhythmTrackId: val("ps-rhythm-track") || undefined,
       rhythmSyncSong: true,

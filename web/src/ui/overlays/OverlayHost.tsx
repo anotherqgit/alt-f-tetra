@@ -1,8 +1,10 @@
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
-import { setArchetype, settingsSignal, updateSettings, type ArchetypeId } from "../../state/settingsStore";
+import settingsSchemaData from "../../../../data/settings-schema.json";
+import { setArchetype, setBoardTheme, settingsSignal, updateSettings, type ArchetypeId } from "../../state/settingsStore";
 import { activeHudSchema, cycleHudSchema } from "../../state/hudSchemaStore";
+import { musicPlayer } from "../../music";
 import { SchemaSettingsDrawer } from "../components/SchemaSettingsDrawer";
 import { RankedQueuesModal } from "../components/RankedQueuesModal";
 
@@ -48,12 +50,22 @@ export function pushToast(message: string, tone: ToastTone = "info", durationMs 
   }, durationMs);
 }
 
-const ARCHETYPES: Array<{ id: ArchetypeId; label: string }> = [
-  { id: "orbital", label: "Orbital" },
-  { id: "obsidian", label: "Obsidian" },
-  { id: "crt", label: "CRT" },
-  { id: "tournament", label: "Tournament" },
-];
+interface SchemaControlDef {
+  key: string;
+  label: string;
+  type: "select" | "toggle" | "range";
+  options?: Array<{ value: string; label: string }>;
+}
+
+const SCHEMA_SECTIONS = settingsSchemaData.sections as Array<{
+  id: string;
+  title: string;
+  controls: SchemaControlDef[];
+}>;
+
+const ARCHETYPES: Array<{ id: ArchetypeId; label: string }> = (
+  SCHEMA_SECTIONS.flatMap((s) => s.controls).find((c) => c.key === "archetype")?.options ?? []
+).map((opt) => ({ id: opt.value as ArchetypeId, label: opt.label.replace(/\s*\(.*?\)\s*/g, "") }));
 
 export function OverlayHost() {
   const [query, setQuery] = useState("");
@@ -70,6 +82,7 @@ export function OverlayHost() {
   const hasActiveModal = paletteOpen || stack.length > 0;
 
   useEffect(() => {
+    musicPlayer.setMuffled(hasActiveModal);
     if (hasActiveModal) {
       if (!prevFocusRef.current && document.activeElement instanceof HTMLElement) {
         prevFocusRef.current = document.activeElement;
@@ -85,6 +98,12 @@ export function OverlayHost() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "]" && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLSelectElement)) {
+        musicPlayer.next();
+        const t = musicPlayer.currentTrack();
+        if (t) pushToast(`♪ ${t.title}`, "info", 2200);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "p") {
         e.preventDefault();
         toggleCommandPalette();
@@ -125,10 +144,35 @@ export function OverlayHost() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const schemaToggleCommands: ShellCommand[] = SCHEMA_SECTIONS.flatMap((sec) =>
+    sec.controls
+      .filter((c) => c.type === "toggle")
+      .map((c) => {
+        const current =
+          c.key === "boardTheme.connectedAutotile"
+            ? settings.boardTheme.connectedAutotile
+            : Boolean((settings as unknown as Record<string, unknown>)[c.key]);
+        return {
+          id: `toggle-schema-${c.key}`,
+          label: `${c.label}: ${current ? "ON" : "OFF"}`,
+          hint: sec.title,
+          run: () => {
+            const next = !current;
+            if (c.key === "boardTheme.connectedAutotile") {
+              setBoardTheme({ connectedAutotile: next });
+            } else {
+              updateSettings({ [c.key]: next } as Partial<typeof settings>);
+            }
+            pushToast(`${c.label} ${next ? "enabled" : "disabled"}`, next ? "ok" : "info");
+          },
+        };
+      })
+  );
+
   const builtInCommands: ShellCommand[] = [
     {
-      id: "open-schema-settings-drawer", label: "Open Schema Settings Drawer", hint: "Settings",
-      run: () => openOverlay({ id: "schema-settings-drawer", title: "Schema Settings", variant: "drawer", render: () => <SchemaSettingsDrawer onToast={pushToast} /> }),
+      id: "open-schema-settings-drawer", label: "Open Quick Settings Drawer", hint: "Settings",
+      run: () => openOverlay({ id: "schema-settings-drawer", title: "Quick Settings", variant: "drawer", render: () => <SchemaSettingsDrawer onToast={pushToast} /> }),
     },
     {
       id: "open-ranked-queues-modal", label: "Open Ranked Queues & Leaderboard", hint: "Ranked",
@@ -138,24 +182,17 @@ export function OverlayHost() {
       }),
     },
     {
-      id: "cycle-hud-schema", label: `Cycle HUD Schema (${hudSchema.name})`, hint: "HUD",
-      run: () => pushToast(`HUD Schema: ${cycleHudSchema().name}`, "ok"),
+      id: "cycle-hud-schema", label: `Cycle HUD Layout (${hudSchema.name})`, hint: "HUD",
+      run: () => pushToast(`HUD Layout: ${cycleHudSchema().name}`, "ok"),
+    },
+    ...schemaToggleCommands,
+    {
+      id: "toggle-music-playback", label: `Music: ${musicPlayer.playing ? "Pause / Mute" : "Play"}`, hint: "Audio",
+      run: () => { musicPlayer.toggle(); pushToast(musicPlayer.playing ? `♪ ${musicPlayer.currentTrack().title}` : "Music paused", "info", 2200); },
     },
     {
-      id: "toggle-compact-hud", label: `Compact HUD: ${settings.hudCompact ? "ON" : "OFF"}`, hint: "Settings",
-      run: () => { updateSettings({ hudCompact: !settings.hudCompact }); pushToast(`Compact HUD ${!settings.hudCompact ? "enabled" : "disabled"}`, "ok"); },
-    },
-    {
-      id: "toggle-reduced-motion", label: `Reduced Motion: ${settings.reducedMotion ? "ON" : "OFF"}`, hint: "Accessibility",
-      run: () => { updateSettings({ reducedMotion: !settings.reducedMotion }); pushToast(`Reduced Motion ${!settings.reducedMotion ? "enabled" : "disabled"}`, "ok"); },
-    },
-    {
-      id: "toggle-semantic-patterns", label: `Semantic Block Patterns: ${settings.semanticPatterns ? "ON" : "OFF"}`, hint: "Accessibility",
-      run: () => { const n = !settings.semanticPatterns; updateSettings({ semanticPatterns: n }); document.body.classList.toggle("semantic-patterns-on", n); pushToast(`Semantic Patterns ${n ? "enabled" : "disabled"}`, "ok"); },
-    },
-    {
-      id: "toggle-tournament-lock", label: `Tournament Lock: ${settings.tournamentLock ? "ON" : "OFF"}`, hint: "Competitive",
-      run: () => { const n = !settings.tournamentLock; updateSettings({ tournamentLock: n }); document.body.classList.toggle("tournament-locked", n); pushToast(`Tournament Lock ${n ? "enabled" : "disabled"}`, "warn"); },
+      id: "next-music-track", label: "Next Music Track ( ] )", hint: "Audio",
+      run: () => { musicPlayer.next(); pushToast(`♪ ${musicPlayer.currentTrack().title}`, "info", 2200); },
     },
     ...commands,
   ];

@@ -274,36 +274,57 @@ export async function buildSoloModeConfig(mode: SoloModeId): Promise<{
   switch (mode) {
     case "sprint-40": {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
-      rs.name = "40-Line Sprint";
+      rs.name = "Sprint";
       rs.gravity.curve = [{ at: 0, rows_per_tick: 1092 }];
       rs.win_condition = { type: "sprint_lines", target_lines: 40 };
-      return { ruleset: rs, label: "40-Line Sprint" };
+      return { ruleset: rs, label: "Sprint" };
     }
     case "blitz-2m": {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
-      rs.name = "2-Minute Blitz";
+      rs.name = "Blitz";
       rs.win_condition = { type: "blitz_ticks", max_ticks: 7200 };
-      return { ruleset: rs, label: "2-Minute Blitz" };
+      return { ruleset: rs, label: "Blitz" };
     }
     case "cheese-20": {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
-      rs.name = "Cheese Dig (100L)";
+      rs.name = "Cheese Dig";
       rs.combat.garbage_messiness = 100;
       rs.win_condition = { type: "cheese_race", target_garbage_lines: 100 };
       return {
         ruleset: rs,
         scenario: { initial_board: makeCheeseRows(10, 10, Date.now() & 0xffff) },
-        label: "Cheese Dig (100L)",
+        label: "Cheese Dig",
       };
     }
     case "efficiency-run": {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
-      rs.name = "Efficiency Run (240P · 60 APM)";
+      rs.name = "Efficiency Run (240P · 30 APM)";
       rs.win_condition = { type: "survival" };
       rs.hud_stats = ["time", "attack", "pieces", "apm", "pps", "b2b"];
       return {
         ruleset: rs,
         label: "Efficiency Run (240 Pieces)",
+      };
+    }
+    case "four-wide-3res": {
+      const rs = structuredClone(BUILTIN_RULESETS["four-wide"]);
+      rs.name = "4-Wide";
+      const shapes: string[][] = [
+        ["#...", "##.."],
+        ["...#", "..##"],
+        ["..#.", ".##."],
+        [".#..", ".##."],
+        ["....", "###."],
+        ["....", ".###"],
+        ["#...", "#.#."],
+        ["...#", ".#.#"],
+      ];
+      const pick = shapes[Math.floor(Math.random() * shapes.length)];
+      const padRows = Array(Math.max(0, rs.board.height - pick.length)).fill("....");
+      return {
+        ruleset: rs,
+        scenario: { initial_board: [...padRows, ...pick] },
+        label: "4-Wide",
       };
     }
     case "master-20g": {
@@ -353,14 +374,14 @@ export async function buildSoloModeConfig(mode: SoloModeId): Promise<{
     }
     case "blueprint-forge": {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);
-      rs.name = "Blueprint Forge (Colored Setups)";
-      rs.win_condition = { type: "survival" };
+      rs.name = "Blueprint Forge (7m)";
+      rs.win_condition = { type: "blitz_ticks", max_ticks: 25200 }; // 7 minutes @ 60Hz
       rs.gravity.curve = [{ at: 0, rows_per_tick: 546 }];
       rs.mechanics = {
         colored_setup_mode: true,
       };
       rs.hud_stats = ["time", "attack", "score", "lines", "pps", "pieces"];
-      return { ruleset: rs, label: "Blueprint Forge" };
+      return { ruleset: rs, label: "Blueprint Forge (7m)" };
     }
     case "altrs-ospin": {
       const rs = structuredClone(BUILTIN_RULESETS["standard-modern"]);

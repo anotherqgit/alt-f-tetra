@@ -490,7 +490,7 @@ impl GameState {
             tier: u8,
             cells: Vec<(usize, usize, u16)>,
         }
-        const BLUEPRINTS_JSON: &str = include_str!("../../../rulesets/blueprints.json");
+        const BLUEPRINTS_JSON: &str = include_str!("../../../data/blueprints.json");
 
         let num_pieces = self.ruleset.pieces.len() as u16;
         if num_pieces < 7 || self.board.width < 4 || self.board.height < 6 {

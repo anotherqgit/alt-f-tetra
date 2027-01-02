@@ -1,3 +1,4 @@
+import themesData from "../../data/themes.json";
 import { gameplayFx, type VfxPreset, type VfxSettings } from "./fxEngine";
 import { boardGraphics, type LockBarPosition } from "./renderer";
 import { uiToast } from "./uiEngine";
@@ -7,6 +8,26 @@ import { uiToast } from "./uiEngine";
  * settings in the Settings modal (extracted from `main.ts` for clean modularity).
  */
 export function bindVfxAndHudSettings(): void {
+  // Dynamically populate Piece Colors palette dropdown from data/themes.json (zero hard-coded options)
+  const paletteSel = document.getElementById("opt-palette") as HTMLSelectElement | null;
+  if (paletteSel) {
+    const prevVal = paletteSel.value;
+    const labelMap: Record<string, string> = {
+      default: "Standard",
+      neon: "Bright Neon",
+      pastel: "Soft Pastel",
+      colorblind: "Colorblind Friendly (Patterns)",
+    };
+    const keys = Object.keys(themesData.palettes);
+    paletteSel.innerHTML = keys
+      .map((k) => {
+        const lbl = labelMap[k] ?? k.charAt(0).toUpperCase() + k.slice(1);
+        return `<option value="${k}">${lbl}</option>`;
+      })
+      .join("");
+    if (prevVal && keys.includes(prevVal)) paletteSel.value = prevVal;
+  }
+
   const fxSel = document.getElementById("opt-fx-mode") as HTMLSelectElement | null;
   const syncVfxControls = () => {
     const s = gameplayFx.settings;

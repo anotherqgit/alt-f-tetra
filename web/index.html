@@ -5,11 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ALT-F-TETRA</title>
     <link rel="manifest" href="./manifest.json" />
-    <meta name="theme-color" content="#080809" />
+    <meta name="theme-color" content="#0c0d0f" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Orbitron:wght@700;900&family=Rajdhani:wght@500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@600;700&display=swap"
       rel="stylesheet"
     />
   </head>
@@ -24,15 +24,17 @@
     </div>
 
     <div id="app">
-      <!-- 1. MAIN MENU (No top navbar — pure full-screen menu) -->
+      <!-- 1. MAIN MENU (Asymmetric 2-Zone Tactile Launchpad) -->
       <section class="screen active" id="tab-menu">
-        <div class="menu-shell">
-          <div class="hero-header">
-            <div class="hero-title-wrap">
-              <h1 class="hero-title">ALT-F-TETRA</h1>
-              <div class="title-splash" id="title-splash">Place ALL the blocks!</div>
+        <div class="menu-shell menu-shell--launchpad">
+          <div class="hero-header hero-header--split">
+            <div class="hero-brand-col">
+              <div class="hero-title-wrap">
+                <h1 class="hero-title">ALT-F-TETRA</h1>
+                <div class="title-splash" id="title-splash">Place ALL the blocks!</div>
+              </div>
+              <p class="hero-sub">Fast, crisp competitive block stacker</p>
             </div>
-            <p class="hero-sub">block stacker with very many features</p>
             <div class="hero-pills">
               <span class="pill" id="menu-stars-pill">0 / 2000 Levels · ★ 0</span>
               <span class="pill" id="menu-pack-pill">Skin: Default</span>
@@ -40,62 +42,73 @@
             </div>
           </div>
 
-          <div class="menu-grid">
-            <button class="menu-card menu-card-hero" data-goto="modes">
-              <span class="menu-tag">SOLO · 53 MODES</span>
-              <h2>PLAY</h2>
-              <p>Sprint, Blitz, Cheese 100L, Efficiency Run, 4-Wide, or custom modes.</p>
-            </button>
+          <div class="menu-launchpad">
+            <!-- Primary Play Stage (Left ~58%) -->
+            <div class="menu-primary-stage">
+              <button class="menu-card menu-card--flagship" data-goto="modes" data-menu-icon="modes">
+                <span class="menu-tag">SOLO · 53 MODES</span>
+                <h2>PLAY SOLO</h2>
+                <p>Sprint 40L, Blitz, Cheese 100L, Efficiency Run, 4-Wide, or custom modes.</p>
+                <span class="menu-card-cue">ENTER SOLO →</span>
+              </button>
 
-            <button class="menu-card menu-card-hero" data-goto="multiplayer">
-              <span class="menu-tag">ONLINE &amp; BOTS</span>
-              <h2>MULTIPLAYER</h2>
-              <p>Casual 1v1 matchmaking, 7σ custom rooms, teams, or AI bots.</p>
-            </button>
+              <button class="menu-card menu-card--flagship" data-goto="multiplayer" data-menu-icon="multiplayer">
+                <span class="menu-tag">ONLINE &amp; BOTS</span>
+                <h2>MULTIPLAYER</h2>
+                <p>Casual 1v1 matchmaking, custom rooms, teams, or bot duels.</p>
+                <span class="menu-card-cue">JOIN MATCH →</span>
+              </button>
 
-            <button class="menu-card menu-card-hero" id="btn-menu-freeplay">
-              <span class="menu-tag">0G NEURAL SANDBOX</span>
-              <h2>SANDBOX</h2>
-              <p>0G board painter, Configurable Neural Bot Studio, WebGPU Evolution &amp; AI Director.</p>
-            </button>
+              <button class="menu-card menu-card--wide" id="btn-menu-freeplay" data-menu-icon="sandbox">
+                <span class="menu-tag">FREEPLAY &amp; PRACTICE</span>
+                <h2>SANDBOX</h2>
+                <p>Freeplay board painter, custom queues, hold editor, and practice bots.</p>
+              </button>
+            </div>
 
-            <button class="menu-card indev-card" data-goto="campaign">
-              <span class="indev-tape" aria-hidden="true">UNSTABLE</span>
-              <span class="menu-tag">18+1 WORLDS · ∞ EXPANSE</span>
-              <h2>CAMPAIGN</h2>
-              <p>Conquer 18+1 living worlds, craft VM Chip decks, and unlock the ∞ Uncharted Expanse.</p>
-            </button>
+            <!-- Utility & Labs Rail (Right ~42%) -->
+            <div class="menu-utility-rail">
+              <div class="menu-rail-group">
+                <button class="menu-row-btn" data-goto="training" data-menu-icon="training">
+                  <div class="menu-row-main">
+                    <strong>TRAINING &amp; PUZZLES</strong>
+                    <span>Finesse, openers, 4-Wide, Puzzle Streak</span>
+                  </div>
+                </button>
 
-            <button class="menu-card indev-card" data-goto="quickplay">
-              <span class="indev-tape" aria-hidden="true">UNSTABLE</span>
-              <span class="menu-tag">14 FLOORS · 22 MODS</span>
-              <h2>QUICKPLAY</h2>
-              <p>Climb ALT-TOWER with floor-scaled mods and custom floor music.</p>
-            </button>
+                <button class="menu-row-btn" data-goto="ruleset" data-menu-icon="ruleset">
+                  <div class="menu-row-main">
+                    <strong>RULESET STUDIO</strong>
+                    <span>Customize rules &amp; share with a link</span>
+                  </div>
+                </button>
 
-            <button class="menu-card" data-goto="training">
-              <span class="menu-tag">PRACTICE &amp; PUZZLES</span>
-              <h2>TRAINING &amp; PUZZLES</h2>
-              <p>Finesse, openers, 4-Wide, Puzzle Streak, or make your own puzzles.</p>
-            </button>
+                <button class="menu-row-btn" data-goto="config" data-menu-icon="config">
+                  <div class="menu-row-main">
+                    <strong>SETTINGS &amp; PACKS</strong>
+                    <span>Handling, controls, music &amp; custom skins</span>
+                  </div>
+                </button>
+              </div>
 
-            <button class="menu-card" data-goto="ruleset">
-              <span class="menu-tag">CUSTOM RULES</span>
-              <h2>RULESET STUDIO</h2>
-              <p>Tweak any rule and share it with a short link.</p>
-            </button>
-
-            <button class="menu-card" data-goto="config">
-              <span class="menu-tag">CONTROLS &amp; MEDIA</span>
-              <h2>SETTINGS &amp; PACKS</h2>
-              <p>Handling, keybinds, touch controls, music, and skins.</p>
-            </button>
-
-            <button class="menu-card" data-goto="replay">
-              <span class="menu-tag">COLLECTION &amp; 105 STATS</span>
-              <h2>REPLAYS</h2>
-              <p>Watch saved games, multi-round versus sets, and 105 advanced stats.</p>
-            </button>
+              <div class="menu-labs-strip">
+                <div class="menu-labs-label">LABS · EXPERIMENTAL</div>
+                <div class="menu-labs-grid">
+                  <button class="menu-lab-btn" data-goto="campaign" data-menu-icon="campaign">
+                    <strong>CAMPAIGN</strong>
+                    <span>18+1 Worlds</span>
+                  </button>
+                  <button class="menu-lab-btn" data-goto="quickplay" data-menu-icon="quickplay">
+                    <strong>QUICKPLAY</strong>
+                    <span>14-Floor Tower</span>
+                  </button>
+                  <button class="menu-lab-btn" data-goto="replay" data-menu-icon="replay">
+                    <strong>REPLAYS</strong>
+                    <span>Saved Matches</span>
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
 
           <footer class="menu-footer">
@@ -103,7 +116,6 @@
             <div class="btn-row" style="margin:0;flex-wrap:wrap">
               <button class="btn btn-sm" id="btn-menu-coach-lab">Bot &amp; Coach Lab</button>
               <button class="btn btn-sm primary" id="btn-menu-palette">⌘K Palette</button>
-              <button class="btn btn-sm" id="btn-menu-orbital">⚙ Live Theme</button>
               <button class="btn btn-sm" id="btn-about-game">About</button>
             </div>
           </footer>
@@ -121,7 +133,7 @@
           <div class="postgame-card" style="max-width:420px;text-align:left">
             <h3 style="margin:0 0 8px 0;letter-spacing:0.04em">About ALT-F-TETRA</h3>
             <p class="status-msg" style="margin:0 0 12px 0;line-height:1.45">
-              Deterministic Rust + WebAssembly block-stacking engine with custom rulesets, replays, campaign bosses, and multiplayer.
+              Fast competitive block stacker with custom rulesets, replays, campaign bosses, and online multiplayer.
             </p>
             <p class="status-msg" style="margin:0 0 12px 0;line-height:1.45">
               <strong>Controls:</strong> Arrows move/soft-drop · Space hard-drop · Z / X / A rotate · C / Shift hold · R restart · Hold Esc for menu.
@@ -144,7 +156,7 @@
               <span>Mute Music</span>
             </label>
             <div class="btn-row" style="justify-content:center;gap:10px;flex-wrap:wrap">
-              <button id="btn-welcome-freeplay" class="btn primary">Play 40-Line Sprint</button>
+              <button id="btn-welcome-freeplay" class="btn primary">Play Sprint</button>
               <button id="btn-welcome-menu" class="btn">Main Menu</button>
             </div>
           </div>
@@ -173,29 +185,29 @@
 
           <div class="mode-grid">
             <button class="mode-card" data-solo="sandbox">
-              <span class="menu-tag">NEURAL SANDBOX</span>
+              <span class="menu-tag">FREEPLAY</span>
               <h3>Sandbox</h3>
-              <p>Endless stacking with Neural Bot Studio, LoRA tuning, Spatial Masks, Board Painter &amp; Queue Editor.</p>
+              <p>Endless stacking with practice bots, board painter &amp; custom queue editor.</p>
             </button>
             <button class="mode-card" data-solo="sprint-40">
               <span class="menu-tag">SPEEDRUN</span>
-              <h3>40-Line Sprint</h3>
+              <h3>Sprint</h3>
               <p>Clear 40 lines as fast as you can.</p>
             </button>
             <button class="mode-card" data-solo="blitz-2m">
               <span class="menu-tag">HIGH SCORE</span>
-              <h3>2-Minute Blitz</h3>
+              <h3>Blitz</h3>
               <p>Rack up your highest score before time runs out.</p>
             </button>
             <button class="mode-card" data-solo="cheese-20">
-              <span class="menu-tag">DOWNSTACK · 100L</span>
-              <h3>Cheese Dig (100L)</h3>
+              <span class="menu-tag">DOWNSTACK</span>
+              <h3>Cheese Dig</h3>
               <p>Excavate 100 lines of regenerating proper messy cheese garbage.</p>
             </button>
             <button class="mode-card" data-solo="efficiency-run">
               <span class="menu-tag">EFFICIENCY · 240P</span>
               <h3>Efficiency Run</h3>
-              <p>60 APM AI Director Assassin from Sandbox — scored by Attack Per Piece in 240 pieces.</p>
+              <p>30 APM AI Director Assassin from Sandbox — scored by Attack Per Piece in 240 pieces.</p>
             </button>
             <button class="mode-card" data-solo="grid-run">
               <span class="menu-tag">ROGUELIKE DRAFT</span>
@@ -227,10 +239,10 @@
               <h3>Tetra League S2</h3>
               <p>1:1 Season 2 rules: SRS+, All-Spin, B2B Surge Bank, PC 5, Cap 8, 2m Margin Time.</p>
             </button>
-            <button class="mode-card" data-solo="four-wide">
-              <span class="menu-tag">4W COMBO</span>
-              <h3>4-Wide Arena (4W)</h3>
-              <p>Pure 4×20 combo well with SRS+, 180° flips, and high-scaling combo attack.</p>
+            <button class="mode-card" data-solo="four-wide-3res">
+              <span class="menu-tag">4W · 3-RESIDUE</span>
+              <h3>4-Wide</h3>
+              <p>Pure 4×20 combo well starting with a random 3-cell bottom residue every run.</p>
             </button>
             <button class="mode-card" data-solo="randomizer-chaos">
               <span class="menu-tag">RANDOMIZER</span>
@@ -243,9 +255,9 @@
               <p>Build glowing piece arrangements for 7 minutes! Completed patterns vanish &amp; send escalating attack.</p>
             </button>
             <button class="mode-card" data-solo="blueprint-forge">
-              <span class="menu-tag">COLORED SETUPS</span>
-              <h3>Blueprint Forge</h3>
-              <p>Build colored premade piece setups anywhere on the board—matched setups vanish &amp; fire escalating attack.</p>
+              <span class="menu-tag">COLORED SETUPS · 7M</span>
+              <h3>Blueprint Forge (7m)</h3>
+              <p>7-minute timed challenge: build colored piece setups anywhere on the board to fire escalating attack.</p>
             </button>
             <button class="mode-card" data-solo="guideline-classic">
               <span class="menu-tag">REGULAR · SRS</span>
@@ -850,7 +862,7 @@
 
               <!-- 7. CONFIGURABLE NEURAL BOT STUDIO (PHASES 1, 2 & 3) -->
               <details class="fp-cat" id="sandbox-neural-studio">
-                <summary style="color:#e9d5ff">🧠 Neural Bot Studio (FiLM NNUE)</summary>
+                <summary style="color:#e9d5ff">Bot Studio</summary>
                 <div class="fp-cat-body" style="gap:6px">
                   <!-- Quick Launch Neural Autoplay/Ghost -->
                   <div class="btn-row" style="margin:0;gap:4px">
@@ -999,7 +1011,7 @@
                   </div>
 
                   <!-- Phase 3: WebGPU Evolution -->
-                  <div class="mono-sm" style="color:#f472b6;font-weight:700;margin-top:2px">6. WebGPU Evolution</div>
+                  <div class="mono-sm" style="color:#f472b6;font-weight:700;margin-top:2px">6. Bot Training</div>
                   <div class="btn-row" style="margin:0;gap:3px">
                     <select id="nn-evo-objective" style="flex:1;font-size:10px;padding:2px">
                       <option value="MAX_APM">Max APM / Attack</option>
@@ -1016,7 +1028,7 @@
                     </select>
                   </div>
                   <div class="btn-row" style="margin:0;gap:3px">
-                    <button id="btn-nn-evolve-start" class="btn primary btn-sm" style="flex:1">⚡ Evolve on WebGPU</button>
+                    <button id="btn-nn-evolve-start" class="btn primary btn-sm" style="flex:1">Start Bot Training</button>
                     <button id="btn-nn-evolve-stop" class="btn btn-sm" style="display:none;border-color:#f87171">Stop</button>
                   </div>
                   <div style="height:6px;background:#0f172a;border-radius:3px;overflow:hidden">
@@ -1750,7 +1762,7 @@
               <div class="list-item-card" style="margin-bottom:8px">
                 <div>
                   <strong>Sandbox</strong>
-                  <div class="status-msg" style="margin:0">Endless board painter, Neural Bot Studio, queue/hold editor, AI Director &amp; Bot Ghost Helper.</div>
+                  <div class="status-msg" style="margin:0">Endless board painter, queue/hold editor, practice bots &amp; placement helper.</div>
                 </div>
                 <button id="btn-practice-freeplay" class="btn primary btn-sm">Launch</button>
               </div>
@@ -2278,6 +2290,9 @@
               </div>
 
               <h3 style="margin-top:14px">Display &amp; Sound Effects</h3>
+              <div class="btn-row" style="margin:0 0 8px 0">
+                <button type="button" class="btn btn-sm primary" id="btn-menu-orbital">⚙ Live Theme &amp; Material Drawer</button>
+              </div>
               <label class="field">
                 <span>Piece Colors</span>
                 <select id="opt-palette">

@@ -33,17 +33,14 @@ export class MenuReworkController {
     this.observeConfigTab();
   }
 
-  /** 2. Interactive Mode Gallery: hover-animated micro-preview canvas on solo mode cards. */
+  /** 2. Interactive Mode Gallery: hover-animated micro-preview canvas on solo & main menu cards. */
   private mountModeGalleryPreviews(): void {
-    const tabModes = document.getElementById("tab-modes");
-    if (!tabModes) return;
-    tabModes.querySelectorAll<HTMLElement>("[data-solo]").forEach((card) => {
+    const attachPreview = (card: HTMLElement, id: string, w = 56, h = 36) => {
       if (card.querySelector(".mode-micro-preview")) return;
-      const id = card.dataset.solo ?? "";
       const cv = document.createElement("canvas");
       cv.className = "mode-micro-preview";
-      cv.width = 56;
-      cv.height = 36;
+      cv.width = w;
+      cv.height = h;
       card.appendChild(cv);
       this.drawModeMicroPreview(cv, id, 0);
       let hoverRaf: number | null = null;
@@ -61,6 +58,17 @@ export class MenuReworkController {
         if (hoverRaf !== null) cancelAnimationFrame(hoverRaf);
         hoverRaf = null;
       });
+    };
+
+    const tabModes = document.getElementById("tab-modes");
+    tabModes?.querySelectorAll<HTMLElement>("[data-solo]").forEach((card) => {
+      attachPreview(card, card.dataset.solo ?? "");
+    });
+
+    document.querySelectorAll<HTMLElement>("[data-menu-icon]").forEach((card) => {
+      const iconId = card.dataset.menuIcon ?? "";
+      const isCompact = card.classList.contains("menu-lab-btn");
+      attachPreview(card, `menu:${iconId}`, isCompact ? 38 : 52, isCompact ? 24 : 34);
     });
   }
 
@@ -75,6 +83,126 @@ export class MenuReworkController {
     ctx.fillRect(0, 0, w, h);
 
     switch (modeId) {
+      case "menu:modes": {
+        // Solo falling mino + crisp stack
+        ctx.fillStyle = "#ff4d1a";
+        ctx.fillRect(6, h - 8, w - 12, 5);
+        ctx.fillStyle = "#00f0f0";
+        ctx.fillRect(10, h - 14, 18, 5);
+        ctx.fillStyle = "#f0a000";
+        ctx.fillRect(30, h - 14, 12, 5);
+        const dropY = 3 + ((frame * 0.7) % Math.max(8, h - 22));
+        ctx.fillStyle = "#a000f0";
+        ctx.fillRect(20, dropY, 12, 4);
+        ctx.fillRect(24, dropY - 4, 4, 4);
+        break;
+      }
+      case "menu:multiplayer": {
+        // Twin versus wells + attack arc
+        ctx.strokeStyle = "rgba(255,255,255,0.28)";
+        ctx.strokeRect(5, 4, 16, h - 8);
+        ctx.strokeRect(w - 21, 4, 16, h - 8);
+        ctx.fillStyle = "#38bdf8";
+        ctx.fillRect(7, h - 13, 12, 7);
+        ctx.fillStyle = "#ff4d1a";
+        ctx.fillRect(w - 19, h - 16, 12, 10);
+        const p = (frame % 36) / 36;
+        const ax = 21 + (w - 42) * p;
+        const ay = h * 0.5 - Math.sin(p * Math.PI) * 9;
+        ctx.fillStyle = "#facc15";
+        ctx.beginPath();
+        ctx.arc(ax, ay, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case "menu:training": {
+        // Precision T-spin target reticle
+        ctx.strokeStyle = "rgba(255,255,255,0.2)";
+        ctx.strokeRect(w * 0.5 - 11, 5, 22, h - 10);
+        ctx.fillStyle = "#a000f0";
+        ctx.fillRect(w * 0.5 - 7, h * 0.5 - 2, 14, 5);
+        ctx.fillRect(w * 0.5 - 2.5, h * 0.5 - 7, 5, 5);
+        ctx.strokeStyle = "#22c55e";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(w * 0.5, h * 0.5, 9 + Math.sin(t) * 1.5, 0, Math.PI * 2);
+        ctx.stroke();
+        break;
+      }
+      case "menu:ruleset": {
+        // Live mechanical sliders
+        const vals = [0.35 + Math.sin(t) * 0.2, 0.7 - Math.cos(t * 0.8) * 0.18, 0.5 + Math.sin(t * 1.2) * 0.22];
+        vals.forEach((v, idx) => {
+          const y = 8 + idx * 9;
+          ctx.fillStyle = "rgba(255,255,255,0.18)";
+          ctx.fillRect(8, y, w - 16, 2);
+          ctx.fillStyle = idx === 0 ? "#ff4d1a" : "#e2e8f0";
+          ctx.fillRect(8 + (w - 20) * v, y - 2.5, 4, 7);
+        });
+        break;
+      }
+      case "menu:config": {
+        // Precision dial & equalizer bars
+        ctx.strokeStyle = "rgba(255,255,255,0.3)";
+        ctx.beginPath();
+        ctx.arc(16, h * 0.5, 8, 0, Math.PI * 2);
+        ctx.stroke();
+        const ang = -0.8 + Math.sin(t) * 1.2;
+        ctx.strokeStyle = "#ff4d1a";
+        ctx.beginPath();
+        ctx.moveTo(16, h * 0.5);
+        ctx.lineTo(16 + Math.cos(ang) * 7, h * 0.5 + Math.sin(ang) * 7);
+        ctx.stroke();
+        for (let i = 0; i < 4; i++) {
+          const bh = 6 + ((Math.sin(t + i * 1.1) + 1) * 7);
+          ctx.fillStyle = i === 2 ? "#ff4d1a" : "#94a3b8";
+          ctx.fillRect(30 + i * 4.5, h - 6 - bh, 3, bh);
+        }
+        break;
+      }
+      case "menu:campaign": {
+        // Orbiting world node
+        ctx.fillStyle = "#38bdf8";
+        ctx.beginPath();
+        ctx.arc(w * 0.5, h * 0.5, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.28)";
+        ctx.beginPath();
+        ctx.ellipse(w * 0.5, h * 0.5, 13, 6, -0.3, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = "#facc15";
+        ctx.beginPath();
+        ctx.arc(w * 0.5 + Math.cos(t) * 13, h * 0.5 + Math.sin(t) * 6, 2, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case "menu:quickplay": {
+        // Ascending tower floors
+        for (let i = 0; i < 4; i++) {
+          const y = h - 5 - i * 5;
+          const active = i === Math.floor(frame / 10) % 4;
+          ctx.fillStyle = active ? "#ff4d1a" : "rgba(255,255,255,0.25)";
+          ctx.fillRect(9 + i * 2, y, w - 18 - i * 4, 3);
+        }
+        break;
+      }
+      case "menu:replay": {
+        // Playback triangle + scrubber timeline
+        ctx.fillStyle = "#e2e8f0";
+        ctx.beginPath();
+        ctx.moveTo(w * 0.5 - 3, 5);
+        ctx.lineTo(w * 0.5 + 5, 9.5);
+        ctx.lineTo(w * 0.5 - 3, 14);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.22)";
+        ctx.fillRect(6, h - 6, w - 12, 2);
+        const prog = ((frame % 40) / 40) * (w - 12);
+        ctx.fillStyle = "#ff4d1a";
+        ctx.fillRect(6, h - 6, prog, 2);
+        break;
+      }
+      case "menu:sandbox":
       case "sandbox":
       case "free-play": {
         // Sandbox grid + painting brush placing colored cells
@@ -247,7 +375,8 @@ export class MenuReworkController {
         ctx.beginPath(); ctx.moveTo(4, h - 19); ctx.lineTo(w - 4, h - 19); ctx.stroke();
         break;
       }
-      case "four-wide": {
+      case "four-wide":
+      case "four-wide-3res": {
         // Iconic 4-column center well with solid outer walls
         ctx.fillStyle = "#334155";
         ctx.fillRect(4, 4, 14, 28);

@@ -10,85 +10,112 @@
     --z-palette: 1250;
     --z-toast: 1350;
 
-    /* Default (Orbital) Archetype Tokens */
-    --surface-0: #060913;
-    --surface-1: rgba(14, 21, 38, 0.86);
-    --surface-2: rgba(24, 34, 58, 0.92);
-    --surface-3: rgba(36, 50, 82, 0.96);
-    --border-subtle: rgba(148, 163, 184, 0.18);
-    --border-strong: rgba(56, 189, 248, 0.45);
-    --text-primary: #f1f5f9;
-    --text-muted: #94a3b8;
-    --accent-primary: #38bdf8;
-    --accent-secondary: #818cf8;
-    --accent-ok: #34d399;
-    --accent-warn: #fbbf24;
-    --accent-danger: #f87171;
-    --blur-panel: 16px;
-    --radius-sm: 6px;
-    --radius-md: 12px;
-    --radius-lg: 18px;
-    --shadow-panel: 0 18px 48px rgba(0, 0, 0, 0.55);
-    --font-ui: "Rajdhani", system-ui, -apple-system, sans-serif;
+    /* Default (Monolith / orbital) Archetype Tokens — Tactile Precision Instrument */
+    --surface-0: #0c0d0f;
+    --surface-1: #131518;
+    --surface-2: #1b1e23;
+    --surface-3: #242830;
+    --border-subtle: rgba(238, 240, 243, 0.12);
+    --border-strong: rgba(255, 77, 26, 0.58);
+    --text-primary: #eef0f3;
+    --text-muted: #939aa6;
+    --accent-primary: #ff4d1a;
+    --accent-secondary: #e2e8f0;
+    --accent-ok: #22c55e;
+    --accent-warn: #f59e0b;
+    --accent-danger: #ef4444;
+    --blur-panel: 4px;
+    --radius-sm: 4px;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+    --shadow-panel: 0 20px 50px rgba(0, 0, 0, 0.62);
+    --font-display: "Space Grotesk", system-ui, -apple-system, sans-serif;
+    --font-ui: "Inter", system-ui, -apple-system, sans-serif;
     --font-mono-ui: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    --font-mono: var(--font-mono-ui);
+    --ease-mech: cubic-bezier(0.2, 0, 0, 1);
+
+    /* Bridge legacy styles.css variables to unified token system */
+    --bg: var(--surface-0);
+    --surface: var(--surface-1);
+    --border: var(--border-subtle);
+    --text: var(--text-primary);
+    --muted: var(--text-muted);
+    --white: var(--text-primary);
+    --ink-inv: #0c0d0f;
+    --ok: var(--accent-ok);
+    --danger: var(--accent-danger);
   }
 }
 
 @layer archetypes {
+  /* Monolith: Warm graphite hardware + International Orange signal accent */
   :root[data-archetype="orbital"] {
-    --surface-0: #060913;
-    --surface-1: rgba(14, 21, 38, 0.86);
-    --surface-2: rgba(24, 34, 58, 0.92);
-    --surface-3: rgba(36, 50, 82, 0.96);
-    --border-subtle: rgba(148, 163, 184, 0.2);
-    --border-strong: rgba(56, 189, 248, 0.52);
-    --accent-primary: #38bdf8;
-    --accent-secondary: #a78bfa;
-    --blur-panel: 16px;
-    --radius-md: 12px;
-  }
-
-  :root[data-archetype="obsidian"] {
-    --surface-0: #050507;
-    --surface-1: rgba(14, 14, 18, 0.94);
-    --surface-2: rgba(24, 24, 30, 0.96);
-    --surface-3: rgba(38, 38, 46, 0.98);
-    --border-subtle: rgba(255, 255, 255, 0.1);
-    --border-strong: rgba(226, 232, 240, 0.32);
-    --accent-primary: #e2e8f0;
-    --accent-secondary: #94a3b8;
-    --blur-panel: 6px;
+    --surface-0: #0c0d0f;
+    --surface-1: #131518;
+    --surface-2: #1b1e23;
+    --surface-3: #242830;
+    --border-subtle: rgba(238, 240, 243, 0.12);
+    --border-strong: rgba(255, 77, 26, 0.58);
+    --text-primary: #eef0f3;
+    --text-muted: #939aa6;
+    --accent-primary: #ff4d1a;
+    --accent-secondary: #e2e8f0;
+    --blur-panel: 4px;
     --radius-md: 8px;
+    --ink-inv: #0c0d0f;
   }
 
-  :root[data-archetype="crt"] {
-    --surface-0: #040b06;
-    --surface-1: rgba(6, 20, 10, 0.94);
-    --surface-2: rgba(10, 32, 16, 0.96);
-    --surface-3: rgba(16, 48, 24, 0.98);
-    --border-subtle: rgba(74, 222, 128, 0.24);
-    --border-strong: rgba(74, 222, 128, 0.65);
-    --text-primary: #dcfce7;
-    --text-muted: #86efac;
-    --accent-primary: #4ade80;
-    --accent-secondary: #22d3ee;
+  /* Draft: Architectural warm-paper daylight theme with carbon ink & vermilion */
+  :root[data-archetype="obsidian"] {
+    --surface-0: #f2f0ea;
+    --surface-1: #eae6dd;
+    --surface-2: #dfd9cc;
+    --surface-3: #d2cab9;
+    --border-subtle: rgba(18, 19, 22, 0.16);
+    --border-strong: rgba(18, 19, 22, 0.55);
+    --text-primary: #121316;
+    --text-muted: #525660;
+    --accent-primary: #d9381e;
+    --accent-secondary: #1d4ed8;
     --blur-panel: 2px;
     --radius-md: 4px;
+    --shadow-panel: 0 16px 40px rgba(18, 19, 22, 0.16);
+    --ink-inv: #f2f0ea;
   }
 
+  /* Phosphor: Authentic P31/amber oscilloscope instrument */
+  :root[data-archetype="crt"] {
+    --surface-0: #070806;
+    --surface-1: #0e100b;
+    --surface-2: #161a12;
+    --surface-3: #20261a;
+    --border-subtle: rgba(255, 176, 32, 0.22);
+    --border-strong: rgba(255, 176, 32, 0.68);
+    --text-primary: #ffebc2;
+    --text-muted: #b59457;
+    --accent-primary: #ffb020;
+    --accent-secondary: #4ade80;
+    --blur-panel: 0px;
+    --radius-md: 2px;
+    --ink-inv: #070806;
+  }
+
+  /* Broadcast: Pure #000 esports zero-distraction contrast */
   :root[data-archetype="tournament"] {
     --surface-0: #000000;
-    --surface-1: #0b0d12;
-    --surface-2: #141822;
-    --surface-3: #1e2433;
-    --border-subtle: rgba(255, 255, 255, 0.28);
+    --surface-1: #0a0b0e;
+    --surface-2: #12141a;
+    --surface-3: #1c2029;
+    --border-subtle: rgba(255, 255, 255, 0.26);
     --border-strong: #facc15;
     --text-primary: #ffffff;
-    --text-muted: #cbd5e1;
+    --text-muted: #c2c8d2;
     --accent-primary: #facc15;
     --accent-secondary: #38bdf8;
     --blur-panel: 0px;
-    --radius-md: 4px;
+    --radius-md: 2px;
+    --ink-inv: #000000;
   }
 }
 

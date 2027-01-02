@@ -143,7 +143,8 @@ export class UiOverhaulController {
       "blitz-2m",
       "cheese-20",
       "efficiency-run",
-      "four-wide",
+      "four-wide-3res",
+      "pentomino-chaos",
       "rhythm-pulse",
       "blueprint-forge",
     ]);
@@ -212,15 +213,13 @@ export class UiOverhaulController {
     if (this.diffBarEl.dataset.sig !== sig) {
       this.diffBarEl.dataset.sig = sig;
       this.diffBarEl.innerHTML =
-        `<button type="button" class="fh-btn fh-toggle-btn" id="btn-toggle-diffbar" title="Show/Hide Ruleset Diff & Live Theme">⚙</button>` +
+        `<button type="button" class="fh-btn fh-toggle-btn" id="btn-toggle-diffbar" title="Show/Hide Ruleset Diff">⚙</button>` +
         `<div class="fh-collapsible">` +
         pills.map((p) => `<span class="fh-pill">${p}</span>`).join("") +
-        `<button type="button" class="fh-btn" id="btn-open-orbital" title="Live Orbital Drawer (Ctrl+,)">Live Theme</button>` +
         `</div>`;
       this.diffBarEl.querySelector("#btn-toggle-diffbar")?.addEventListener("click", () => {
         this.diffBarEl?.classList.toggle("collapsed");
       });
-      this.diffBarEl.querySelector("#btn-open-orbital")?.addEventListener("click", () => this.toggleOrbitalDrawer());
     }
   }
 
@@ -239,24 +238,24 @@ export class UiOverhaulController {
     el.className = "orbital-drawer";
     el.innerHTML = `
       <div class="frontier-modal-head">
-        <h3>Orbital Live Drawer</h3>
+        <h3>Live Theme &amp; Material</h3>
         <button type="button" class="fh-btn" id="orb-close">Close</button>
       </div>
       <div class="orb-section">
         <label>Interface Archetype
           <select id="orb-archetype">
-            <option value="orbital">Orbital Glass</option>
-            <option value="obsidian">Obsidian Minimal</option>
-            <option value="crt">CRT Telemetry</option>
-            <option value="tournament">High-Contrast Tournament</option>
+            <option value="orbital">Monolith (Graphite)</option>
+            <option value="obsidian">Draft (Warm Paper Light)</option>
+            <option value="crt">Phosphor (Amber Scope)</option>
+            <option value="tournament">Broadcast (Pure Contrast)</option>
           </select>
         </label>
-        <label>SDF Board Material
+        <label>Tile Texture Material
           <select id="orb-material">
-            <option value="glass">Glass Specular</option>
-            <option value="neon">Neon Core</option>
-            <option value="obsidian">Obsidian Matte</option>
-            <option value="matte">Clean Matte</option>
+            <option value="neon">Satin Precision</option>
+            <option value="matte">PBT Keycap (Ceramic Grain)</option>
+            <option value="glass">Machined Acrylic</option>
+            <option value="obsidian">Anodized Brushed Metal</option>
           </select>
         </label>
         <label class="field checkbox"><input type="checkbox" id="orb-autotile" checked /><span>Connected-Mino Autotiling</span></label>

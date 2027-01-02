@@ -57,7 +57,14 @@ export class AssetPackManager {
   public soundBuffer: AudioBuffer | null = null;
   public packName = "Default (Procedural)";
   private audioCtx: AudioContext | null = null;
+  private audioDest: AudioNode | null = null;
   private skinTileRects: Array<{ sx: number; sy: number; sw: number; sh: number }> | null = null;
+
+  /** Connects the single shared AudioContext + master compressor bus from SoundEngine. */
+  public attachSharedAudio(ctx: AudioContext, destination: AudioNode): void {
+    this.audioCtx = ctx;
+    this.audioDest = destination;
+  }
   private ghostTileRect: { sx: number; sy: number; sw: number; sh: number } | null = null;
   private persistedSkinSrc: string | null = null;
   private persistedGhostSrc: string | null = null;
@@ -504,7 +511,7 @@ export class AssetPackManager {
           const gain = this.audioCtx.createGain();
           gain.gain.value = safeVol;
           src.connect(gain);
-          gain.connect(this.audioCtx.destination);
+          gain.connect(this.audioDest ?? this.audioCtx.destination);
           src.start(0, offsetMs / 1000, durationMs / 1000);
           return true;
         } catch {

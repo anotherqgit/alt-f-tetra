@@ -254,6 +254,7 @@ export type SoloModeId =
   | "daily-mutator"
   | "tetra-league-s2"
   | "four-wide"
+  | "four-wide-3res"
   | "randomizer-chaos"
   | "arrangement-rush"
   | "blueprint-forge"

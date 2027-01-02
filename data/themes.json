@@ -14,28 +14,36 @@
   ],
   "boardThemes": {
     "orbital": {
-      "outerBg": "#080809",
-      "wellBg": "#0c0c0e",
-      "panelBg": "#111113",
-      "panelBorder": "rgba(255, 255, 255, 0.14)",
-      "frameBorder": "rgba(255, 255, 255, 0.3)",
-      "gridLine": "#222228"
+      "outerBg": "#0c0d0f",
+      "wellBg": "#101215",
+      "panelBg": "#14161a",
+      "panelBorder": "rgba(238, 240, 243, 0.12)",
+      "frameBorder": "rgba(238, 240, 243, 0.28)",
+      "gridLine": "#252932"
+    },
+    "obsidian": {
+      "outerBg": "#f2f0ea",
+      "wellBg": "#e7e3d9",
+      "panelBg": "#dfd9cc",
+      "panelBorder": "rgba(18, 19, 22, 0.18)",
+      "frameBorder": "rgba(18, 19, 22, 0.65)",
+      "gridLine": "#b8b1a3"
     },
     "tournament": {
       "outerBg": "#000000",
       "wellBg": "#000000",
-      "panelBg": "#050506",
+      "panelBg": "#060709",
       "panelBorder": "rgba(255, 255, 255, 0.45)",
       "frameBorder": "#ffffff",
       "gridLine": "#26262a"
     },
     "crt": {
-      "outerBg": "#050807",
-      "wellBg": "#070c0a",
-      "panelBg": "#0a100e",
-      "panelBorder": "rgba(52, 211, 153, 0.24)",
-      "frameBorder": "rgba(52, 211, 153, 0.55)",
-      "gridLine": "#162620"
+      "outerBg": "#070806",
+      "wellBg": "#0b0d09",
+      "panelBg": "#10130d",
+      "panelBorder": "rgba(255, 176, 32, 0.26)",
+      "frameBorder": "rgba(255, 176, 32, 0.62)",
+      "gridLine": "#2a2515"
     }
   }
 }

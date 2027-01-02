@@ -8,12 +8,14 @@
 
 import audioData from "../../data/audio.json";
 
+export type MusicContext = "menu" | "victory" | "defeat" | "gameplay" | "calm" | "intense" | "sandbox" | "replay";
+
 export interface MusicTrack {
   id: string;
   title: string;
   artist: string;
   mood: string;
-  context: "menu" | "victory" | "gameplay" | "custom";
+  context: MusicContext | "custom";
   url: string;
   bpm?: number;
   beatOffsetMs?: number;
@@ -88,11 +90,15 @@ export class MusicPlayer {
     loadTrackMetaOverrides();
   public volume = Number(localStorage.getItem("alt-f-tetra.bgmVol") ?? "0.35");
 
-  private currentContext: "menu" | "victory" | "gameplay" | null = null;
+  private currentContext: MusicContext | null = null;
   private audio = new Audio();
   private loadedUrl = "";
   private gapTimer: number | null = null;
   private unlocked = false;
+  private duckFactor = 1;
+  private muffleFactor = 1;
+  private fadeRaf: number | null = null;
+  private duckTimer: number | null = null;
   public onTrackChange?: (track: MusicTrack, playing: boolean, fallback: boolean) => void;
 
   constructor() {
@@ -156,9 +162,58 @@ export class MusicPlayer {
     this.play(this.currentIndex, true);
   }
 
+  private effectiveVolume(): number {
+    return Math.max(0, Math.min(1, this.volume * this.duckFactor * this.muffleFactor));
+  }
+
+  private rampAudioVolume(from: number, to: number, durationMs: number): void {
+    if (this.fadeRaf !== null) {
+      cancelAnimationFrame(this.fadeRaf);
+      this.fadeRaf = null;
+    }
+    const start = performance.now();
+    const clampedFrom = Math.max(0, Math.min(1, from));
+    const clampedTo = Math.max(0, Math.min(1, to));
+    if (durationMs <= 16 || Math.abs(clampedTo - clampedFrom) < 0.005) {
+      this.audio.volume = clampedTo;
+      return;
+    }
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / durationMs);
+      const eased = t * (2 - t);
+      this.audio.volume = Math.max(0, Math.min(1, clampedFrom + (clampedTo - clampedFrom) * eased));
+      if (t < 1) {
+        this.fadeRaf = requestAnimationFrame(tick);
+      } else {
+        this.fadeRaf = null;
+      }
+    };
+    this.fadeRaf = requestAnimationFrame(tick);
+  }
+
+  /** Temporarily ducks BGM (e.g. during countdowns, Perfect Clears, or KO impacts). */
+  public duck(durationMs = 850, factor = 0.4): void {
+    this.duckFactor = Math.max(0.1, Math.min(1, factor));
+    this.rampAudioVolume(this.audio.volume, this.effectiveVolume(), 90);
+    if (this.duckTimer !== null) window.clearTimeout(this.duckTimer);
+    this.duckTimer = window.setTimeout(() => {
+      this.duckTimer = null;
+      this.duckFactor = 1;
+      this.rampAudioVolume(this.audio.volume, this.effectiveVolume(), 420);
+    }, durationMs);
+  }
+
+  /** Gently attenuates BGM when paused or behind an overlay drawer. */
+  public setMuffled(muffled: boolean): void {
+    const next = muffled ? 0.55 : 1;
+    if (this.muffleFactor === next) return;
+    this.muffleFactor = next;
+    this.rampAudioVolume(this.audio.volume, this.effectiveVolume(), 260);
+  }
+
   public setVolume(v: number): void {
     this.volume = Math.max(0, Math.min(1, v));
-    this.audio.volume = this.volume;
+    this.audio.volume = this.effectiveVolume();
     localStorage.setItem("alt-f-tetra.bgmVol", String(this.volume));
   }
 
@@ -284,8 +339,8 @@ export class MusicPlayer {
     return finalPool[finalPool.length - 1];
   }
 
-  /** Switches music to match the current screen/state (menu, victory, gameplay). */
-  public playContext(ctx: "menu" | "victory" | "gameplay"): void {
+  /** Switches music to match the current screen/state (menu, victory, gameplay, calm, intense). */
+  public playContext(ctx: MusicContext): void {
     const curTrack = this.currentTrack();
     const curDisabled = curTrack ? this.getTrackFrequency(curTrack.id) === "disable" : false;
     const alreadyInCtx = this.currentContext === ctx && this.playing && !curDisabled;
@@ -367,8 +422,12 @@ export class MusicPlayer {
         // ignore if metadata not yet loaded
       }
     }
-    this.audio.volume = this.volume;
-    this.audio.play().catch((err: unknown) => {
+    const targetVol = this.effectiveVolume();
+    this.audio.volume = sameUrl ? targetVol : Math.min(0.02, targetVol);
+    this.audio.play().then(() => {
+      if (seq !== this.playSeq) return;
+      if (!sameUrl) this.rampAudioVolume(this.audio.volume, this.effectiveVolume(), 520);
+    }).catch((err: unknown) => {
       if (seq !== this.playSeq) return;
       if (err && typeof err === "object" && "name" in err && (err as { name: string }).name === "AbortError") {
         return;

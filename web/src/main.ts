@@ -476,7 +476,7 @@ class AltFTetraApp {
   private cheeseLastHole = -1;
   private isEfficiencyRun = false;
   private efficiencyTargetPieces = 240;
-  private efficiencyApm = 60;
+  private efficiencyApm = 30;
   private efficiencyStyle = "assassin";
   private efficiencyBestApp = Number(localStorage.getItem("alt-f-tetra.efficiencyBestApp") ?? "0") || 0;
   private instantReset = localStorage.getItem("alt-f-tetra.instantReset") === "1";
@@ -1462,7 +1462,7 @@ class AltFTetraApp {
         }
       }
       if (!this.isTowerRun && !this.activeMission && !this.activeRhythmMode) {
-        musicPlayer.playContext("gameplay");
+        musicPlayer.playContext(this.resolvePlayMusicContext());
       }
     } else {
       this.paused = true;
@@ -1483,7 +1483,14 @@ class AltFTetraApp {
       if (target === "menu") {
         // Going to menu automatically leaves any active multiplayer room
         this.onLeaveToMenu?.();
-        musicPlayer.playContext("menu");
+        // Only switch back to menu music when returning from gameplay (not when browsing Settings/Ruleset Studio)
+        if (prevTab === "play") {
+          musicPlayer.playContext("menu");
+        }
+      } else if (target === "training") {
+        musicPlayer.playContext("calm");
+      } else if (target === "replay") {
+        musicPlayer.playContext("replay");
       }
     }
 
@@ -1934,7 +1941,7 @@ class AltFTetraApp {
     this.cheeseLastHole = -1;
     this.isEfficiencyRun = modeId === "efficiency-run";
     this.efficiencyTargetPieces = opts?.efficiencyTargetPieces ?? 240;
-    this.efficiencyApm = opts?.efficiencyApm ?? 60;
+    this.efficiencyApm = opts?.efficiencyApm ?? 30;
     this.efficiencyStyle = opts?.efficiencyStyle ?? "assassin";
     if (this.isEfficiencyRun) {
       rs.name = `Efficiency Run (${this.efficiencyTargetPieces}P · ${this.efficiencyApm} APM)`;
@@ -4232,9 +4239,44 @@ class AltFTetraApp {
       overlay.classList.remove("active");
       this.isRestarting = false;
       if (this.activeTab === "play" && !this.isTowerRun) {
-        musicPlayer.playContext("gameplay");
+        musicPlayer.playContext(this.resolvePlayMusicContext());
       }
     }, RESTART_COOLDOWN_MS);
+  }
+
+  private resolvePlayMusicContext(): "calm" | "gameplay" | "intense" | "sandbox" | "replay" {
+    if (this.playbackMode) return "replay";
+    if (this.isFreePlay) return "sandbox";
+    if (this.activePuzzle || this.activeOpener || this.finesseGuide) {
+      return "calm";
+    }
+    const mode = `${this.ruleset.name ?? ""} ${this.currentScenario?.boss ? "boss" : ""}`.toLowerCase();
+    if (
+      mode.includes("zen") ||
+      mode.includes("sandbox") ||
+      mode.includes("puzzle") ||
+      mode.includes("sculptor") ||
+      mode.includes("practice") ||
+      mode.includes("chill")
+    ) {
+      return "calm";
+    }
+    if (
+      this.inMultiplayerMatch ||
+      mode.includes("sprint") ||
+      mode.includes("blitz") ||
+      mode.includes("20g") ||
+      mode.includes("master") ||
+      mode.includes("survival") ||
+      mode.includes("efficiency") ||
+      mode.includes("boss") ||
+      mode.includes("lava") ||
+      mode.includes("ultra") ||
+      mode.includes("cheese")
+    ) {
+      return "intense";
+    }
+    return "gameplay";
   }
 
   /** Trigger gameboard CSS state-change animations on #board-stage. */
@@ -7750,14 +7792,16 @@ class AltFTetraApp {
             this.stepCheeseRegen(snap);
           }
           if (this.isEfficiencyRun) {
-            this.stepAiDirectorGarbage(snap, dt, this.efficiencyApm, this.efficiencyStyle, "standard", 30, false);
+            if (this.efficiencyApm > 0) {
+              this.stepAiDirectorGarbage(snap, dt, this.efficiencyApm, this.efficiencyStyle, "standard", 30, false);
+            }
             if (snap.stats.pieces_locked >= this.efficiencyTargetPieces) {
               this.matchOutcomeHandled = true;
               this.paused = true;
               this.triggerBoardAnim("victory");
               musicPlayer.playContext("victory");
               const app = snap.stats.attack_sent / Math.max(1, snap.stats.pieces_locked);
-              if (this.efficiencyTargetPieces === 240 && this.efficiencyApm === 60 && this.efficiencyStyle === "assassin" && app > this.efficiencyBestApp) {
+              if (this.efficiencyTargetPieces === 240 && this.efficiencyApm === 30 && this.efficiencyStyle === "assassin" && app > this.efficiencyBestApp) {
                 this.efficiencyBestApp = app;
                 localStorage.setItem("alt-f-tetra.efficiencyBestApp", app.toFixed(4));
               }
@@ -8358,6 +8402,7 @@ class AltFTetraApp {
           } else {
             this.matchOutcomeHandled = true;
             this.triggerBoardAnim("fall-out");
+            musicPlayer.playContext("defeat");
             this.onLocalToppedOut?.();
             if (this.isPuzzleStreak) {
               this.isPuzzleStreak = false;

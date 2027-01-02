@@ -6,7 +6,22 @@ import type { SimEvent } from "./types";
  * Zero external network dependencies (100% offline PWA-ready) and zero coupling to core simulation.
  * Falls back cleanly whenever a custom .tpse sound pack is not loaded.
  */
+let activeSoundEngine: SoundEngine | null = null;
+
+export function setGlobalSfxVolume(v: number): void {
+  const clamped = Math.max(0, Math.min(1, v));
+  try {
+    localStorage.setItem("alt-f-tetra.vol", String(clamped));
+  } catch {
+    // ignore
+  }
+  if (activeSoundEngine) activeSoundEngine.volume = clamped;
+}
+
 export class SoundEngine {
+  constructor() {
+    activeSoundEngine = this;
+  }
   private ctx: AudioContext | null = null;
   private masterBus: DynamicsCompressorNode | null = null;
   private noiseBuf: AudioBuffer | null = null;
@@ -18,6 +33,16 @@ export class SoundEngine {
   public hearOpponent1v1 = localStorage.getItem("alt-f-tetra.hearOpp") !== "off";
   /** Stereo pan for local board (-0.25 in 1v1 duels so local sits left and opponent sits right). */
   public localPan = 0;
+  private lastMoveSfxTs = 0;
+  private lastRotateSfxTs = 0;
+  private lastB2bStreak = 0;
+
+  /** Exposes the single shared AudioContext + master compressor bus for `.tpse` packs. */
+  public getSharedAudioBus(): { ctx: AudioContext; destination: AudioNode } | null {
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+    return { ctx, destination: this.masterBus ?? ctx.destination };
+  }
 
   private ensureContext(): AudioContext | null {
     if (!this.enabled) return null;
@@ -203,16 +228,45 @@ export class SoundEngine {
     src.stop(start + duration + 0.015);
   }
 
-  /** Crisp mechanical tactile key-tick for horizontal moves. */
+  /** Crisp mechanical tactile key-tick for horizontal moves (18ms anti-fatigue debounce + ±3% micro-pitch). */
   private sfxMove(): void {
-    this.playFilteredNoise(2100, 3.2, 0.022, 0.22, "bandpass");
-    this.playTone(310, 0.024, "sine", 0.16, 220);
+    const now = performance.now();
+    if (now - this.lastMoveSfxTs < 18) return;
+    this.lastMoveSfxTs = now;
+    const jitter = 0.97 + Math.random() * 0.06;
+    this.playFilteredNoise(2100 * jitter, 3.2, 0.02, 0.2, "bandpass");
+    this.playTone(310 * jitter, 0.022, "sine", 0.14, 220 * jitter);
   }
 
-  /** Clean woody snap + bright overtone for rotations. */
+  /** Clean woody snap + bright overtone for rotations (±2.5% pitch variation). */
   private sfxRotate(): void {
-    this.playFilteredNoise(2800, 2.5, 0.026, 0.24, "bandpass");
-    this.playTone(440, 0.038, "triangle", 0.28, 560);
+    const now = performance.now();
+    if (now - this.lastRotateSfxTs < 16) return;
+    this.lastRotateSfxTs = now;
+    const jitter = 0.975 + Math.random() * 0.05;
+    this.playFilteredNoise(2800 * jitter, 2.5, 0.024, 0.22, "bandpass");
+    this.playTone(440 * jitter, 0.036, "triangle", 0.26, 560 * jitter);
+  }
+
+  /** Damped wooden wall-contact tap for blind 0-ARR wall-charge confirmation. */
+  public playWallHit(): void {
+    if (!this.enabled) return;
+    this.playFilteredNoise(950, 2.8, 0.022, 0.2, "bandpass");
+    this.playTone(175, 0.026, "triangle", 0.18, 120);
+  }
+
+  /** Subtle muted descending fifth when a Back-to-Back streak breaks. */
+  public playB2bBreak(): void {
+    if (!this.enabled) return;
+    this.playTone(330, 0.09, "triangle", 0.22, 247);
+    this.playTone(220, 0.12, "sine", 0.18, 185, 0.045);
+  }
+
+  /** Crisp rim-click for finesse faults in Training / Sprint. */
+  public playFinesseFault(): void {
+    if (!this.enabled) return;
+    this.playFilteredNoise(4600, 5.0, 0.018, 0.22, "bandpass");
+    this.playTone(920, 0.025, "square", 0.09, 640);
   }
 
   /** Luminous crystalline dual-bell shimmer for T-Spins & All-Spins. */
@@ -271,6 +325,8 @@ export class SoundEngine {
 
   public playEvents(events: SimEvent[]): void {
     if (!this.enabled) return;
+    const bus = this.getSharedAudioBus();
+    if (bus) assetPacks.attachSharedAudio(bus.ctx, bus.destination);
     for (const ev of events) {
       switch (ev.type) {
         case "piece_moved":
@@ -300,6 +356,9 @@ export class SoundEngine {
           break;
         case "lines_cleared": {
           const combo = ev.combo ?? 0;
+          const b2b = ev.b2b ?? 0;
+          const brokeB2b = this.lastB2bStreak >= 2 && b2b === 0;
+          this.lastB2bStreak = b2b;
           const atlasKeys = [
             ev.perfect_clear ? "allclear" : "",
             (ev.count ?? 0) >= 4 ? "clearquad" : "",
@@ -307,7 +366,10 @@ export class SoundEngine {
             "clearline",
           ].filter(Boolean);
           if (!assetPacks.playAtlasSfx(atlasKeys, this.volume)) {
-            this.sfxClear(ev.count ?? 1, combo, Boolean(ev.perfect_clear), ev.b2b ?? 0);
+            this.sfxClear(ev.count ?? 1, combo, Boolean(ev.perfect_clear), b2b);
+          }
+          if (brokeB2b) {
+            this.playB2bBreak();
           }
           break;
         }
